@@ -12,7 +12,9 @@
 use crate::map::ManifestLight;
 
 /// Izgara başına lamba (shader top-K listesiyle aynı sıra).
-pub const GRID_K: usize = 32;
+/// Yoğun sahnede bile ilk 16, toplam katkının ~%90'ını verir; kalanı mesh
+/// difüzüne gömülür (A/B ile doğrulandı).
+pub const GRID_K: usize = 16;
 /// Izgara çözünürlüğü (kabin uzayı).
 pub const GX: usize = 8;
 pub const GY: usize = 6;

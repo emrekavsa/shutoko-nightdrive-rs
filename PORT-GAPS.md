@@ -121,6 +121,14 @@ Açık görsel maddeler (checklist kodları): A3 dış kamera cam/tint, A4 cam o
 
 ## 7. Performans (hedef 120 FPS, kalite düşmeden)
 
+- [~] **Optimizasyon turu (2026-12-13, devam ediyor).** Yöntem: kare-içi GPU span + çift sayaçlı interleaved tezgâh (`scripts/bench-full.mjs`, rAF + __stats + span, gürültü aralıklı). Taban (park, kokpit, 1440×900@2): ~16,2 ms span. Kapananlar:
+  - Kabin lamba görünürlüğü CPU ızgarası (`src/cabin_grid.rs`): pencere testleri fragmentten CPU'ya (top-32 + 8×6×10 ızgara + ay/güneş). ~-3,4 ms. Gece/gündüz A/B temiz.
+  - Camda `world_lamps` yok (~-2,5 ms, PA + tünel A/B temiz).
+  - EASU düz-alan kısayolu (~-0,3 ms, A/B temiz).
+  - FSR 1.0 denetimi: birebir port (limit 0.1875, keskinlik 0.2, sıra FXAA→EASU→RCAS, gama tutarlı), sorun yok. FSR 2/3: büyük entegrasyon (hareket vektörleri + haftalar), ertelendi.
+  - Trafik uzak kuadları denendi ve **geri alındı** (plakayı kapatıyordu); sade mesh ışığı kaldı.
+  - Tezgâh dersi: tekil ölçümler ve rAF sayacı güvenilmez (tavan + ısınma); span + interleaved esas.
+
 - [ ] **120 FPS hedefine ulaşılmadı.** FAZ 1 GPU raporu: `outputs/bench/gpu-faz1-1212.md` (2026-12-12).
   Pass tablosu (Shibaura, timestamp): main ~14 ms (%77), ayna ~2,3→1,8 ms, post ~2 ms,
   probe ~1 ms (10 Hz), exposure ~0. Çözünürlük fiti: ~13,6 ms piksel + ~5,5 ms sabit taban.
