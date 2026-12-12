@@ -425,7 +425,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit = lit * (1.0 - coat * cc_f) + coat * env_spec(n, v, cc_rough) * 0.55 * cc_ao * cc_brdf;
     }
 
-    lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, 1.0, rx, cabin_pos);
+    // Camda lamba döngüsü yok: yansıma + tint baskın, difüz lamba katkısı
+    // pikselde görünmez; tam PBR camda ~2,3 ms yakıyordu (A/B temiz).
+    if (!glass) {
+        lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, 1.0, rx, cabin_pos);
+    }
 
     let lamp = u32(mat.flags.z);
     if (lamp > 0u) {
