@@ -1,0 +1,24 @@
+{
+  "url": "/presets/pure/day-clouds.bin.gz",
+  "width": 2048,
+  "height": 512,
+  "bytes": 4194304,
+  "sha256": "e3e9bd97548a8c82406efcd93ce98c588466fa3e8263a4d9bc3329ce391e2b8a",
+  "sources": [
+    {
+      "profile": "FewMidLow",
+      "file": "174645428_mask.dds",
+      "sha256": "198c07c1bc073322c9bed4710e13171c1f9a2dcb7b50799449c1ef3aeb399d48"
+    },
+    {
+      "profile": "BrokenHighMid",
+      "file": "188756621_mask.dds",
+      "sha256": "485731676503a1bb34a9ba09c9af24aea990c615dc2fcac0822cd5fad87f38a3"
+    },
+    {
+      "profile": "OvercastLow",
+      "file": "183249430_mask.dds",
+      "sha256": "e59f4bc6bcfa8b97bdc756418bbcb7a06f58c01583687c5739542f5b2ae7ac57"
+    }
+  ]
+}

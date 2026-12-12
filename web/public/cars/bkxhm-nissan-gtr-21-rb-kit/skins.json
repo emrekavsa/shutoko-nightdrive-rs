@@ -1,0 +1,1664 @@
+{
+  "schema": 1,
+  "default": "black3",
+  "skins": [
+    {
+      "id": "black2",
+      "name": "Black2",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/preview.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/Plate_NM.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#2E2F30"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 1.0,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FF191919",
+          "flakes": 0.0,
+          "enabled": true
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#222323"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#282828"
+          ]
+        },
+        "leather3": {
+          "enabled": false,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "leatherColored": {
+          "enabled": true,
+          "colors": [
+            "#262626"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#282525"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#939293"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Black 2",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black2/preview.webp"
+    },
+    {
+      "id": "black3",
+      "name": "BLACK3",
+      "files": {
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/preview.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/spoilAO.webp"
+      },
+      "overrides": {
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/Plate_NM.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#2E2F30"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 1.0,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FF191919",
+          "flakes": 0.0,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#222323"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#282828"
+          ]
+        },
+        "leather3": {
+          "enabled": false,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "leatherColored": {
+          "enabled": true,
+          "colors": [
+            "#262626"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#282525"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#939293"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "BLACK3",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/black3/preview.webp"
+    },
+    {
+      "id": "bleu-2",
+      "name": "bleu 2",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/preview.webp",
+        "seat_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/seat_3.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#042696"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.931,
+          "gloss": 0.8930000000000001,
+          "specular": 0.659,
+          "color": "#FF000068",
+          "flakes": 0.777,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#282828"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#050505"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#282525"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#D1D1D3"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Bleu 2",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-2/preview.webp"
+    },
+    {
+      "id": "bleu-brillant",
+      "name": "bleu brillant",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.931,
+          "gloss": 0.8930000000000001,
+          "specular": 0.659,
+          "color": "#FF000068",
+          "flakes": 0.777,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#282828"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#050505"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#282525"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#D1D1D3"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Bleu Brillant",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/bleu-brillant/preview.webp"
+    },
+    {
+      "id": "dark-voilet",
+      "name": "Dark Voilet",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#565454"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.91,
+          "gloss": 0.9430000000000001,
+          "specular": 0.528,
+          "color": "#FF0C0019",
+          "flakes": 1.0,
+          "enabled": true
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#6206E2"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Dark Voilet",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/dark-voilet/preview.webp"
+    },
+    {
+      "id": "fluo-orange",
+      "name": "Fluo orange",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#F40404"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 0.08200000000000002,
+          "color": "#FFFF2E00",
+          "flakes": 1.0,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Fluo Orange",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/fluo-orange/preview.webp"
+    },
+    {
+      "id": "midnight-purple",
+      "name": "Midnight_Purple",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#565454"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 1.0,
+          "gloss": 1.0,
+          "specular": 0.8430000000000001,
+          "color": "#FF010019",
+          "flakes": 0.628,
+          "enabled": true
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Midnight Purple",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/midnight-purple/preview.webp"
+    },
+    {
+      "id": "red-2",
+      "name": "Red 2",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/livery.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/leather_3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#C9C9C9"
+          ]
+        },
+        "carPaint": {
+          "complex": false,
+          "reflection": 0.01,
+          "gloss": 0.0,
+          "specular": 0.0,
+          "color": "#FFF7EFEF",
+          "flakes": 0.777,
+          "enabled": false
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#0F0E0E"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#1C1B1B"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#282525"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#E5DAE5"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Red 2",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/red-2/preview.webp"
+    },
+    {
+      "id": "rose",
+      "name": "Rose",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/preview.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/Plate_NM.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#720101"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 0.08200000000000002,
+          "color": "#FFF9F9F9",
+          "flakes": 1.0,
+          "enabled": true
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Rose",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose/preview.webp"
+    },
+    {
+      "id": "rose-2",
+      "name": "Rose 2",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/metal_detail.webp",
+        "metal_detail_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/metal_detail_3.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/spoilAO.webp",
+        "spoill.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/spoill.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/metal_detail.webp",
+        "metal_detail_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/metal_detail_3.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#FCFCFC"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FFE812C8",
+          "flakes": 0.045,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": true,
+          "colors": [
+            "#F20E0E"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Rose 2",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/rose-2/preview.webp"
+    },
+    {
+      "id": "satin-grey-white",
+      "name": "Satin Grey White",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/metal_detail.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/metal_detail.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#FCFCFC"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FF444444",
+          "flakes": 0.318,
+          "enabled": true
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Satin Grey White ",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/satin-grey-white/preview.webp"
+    },
+    {
+      "id": "toxic-green",
+      "name": "toxic_green",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/metal_detail.webp",
+        "metal_detail_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/metal_detail_3.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/metal_detail.webp",
+        "metal_detail_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/metal_detail_3.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#DEF435"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FFE5FF00",
+          "flakes": 0.045,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": true,
+          "colors": [
+            "#F20E0E"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Toxic Green",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/toxic-green/preview.webp"
+    },
+    {
+      "id": "white4",
+      "name": "White4",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/metal_detail.webp",
+        "metal_detail_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/metal_detail_3.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/preview.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/metal_detail.webp",
+        "metal_detail_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/metal_detail_3.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/Plate_NM.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#FCFCFC"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FFF4F2ED",
+          "flakes": 0.045,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": true,
+          "colors": [
+            "#F20E0E"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#990101"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "White 4",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/white4/preview.webp"
+    },
+    {
+      "id": "yellow",
+      "name": "Yellow",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/metal_detail.webp",
+        "metal_detail_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/metal_detail_3.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/metal_detail.webp",
+        "metal_detail_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/metal_detail_3.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#FCFCFC"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FFFCB000",
+          "flakes": 0.045,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": true,
+          "colors": [
+            "#F20E0E"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#0C0C0C"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        },
+        "windows": {
+          "alpha": 0.23,
+          "enabled": false,
+          "colors": [
+            "#A9EBFC"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Yellow",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow/preview.webp"
+    },
+    {
+      "id": "yellow-2",
+      "name": "Yellow 2",
+      "files": {
+        "AOBODY3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/AOBODY3.webp",
+        "caliper_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/caliper_detail.webp",
+        "INT_Trim1.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/INT_Trim1.webp",
+        "leather.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/leather.webp",
+        "leather2.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/leather2.webp",
+        "leather_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/leather_3.webp",
+        "livery.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/livery.webp",
+        "MAPAO3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/MAPAO3.webp",
+        "metal_detail.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/metal_detail.webp",
+        "metal_detail_3.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/metal_detail_3.webp",
+        "metal_detail_rim.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/metal_detail_rim.webp",
+        "Plate_D.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/Plate_D.webp",
+        "Plate_NM.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/Plate_NM.webp",
+        "preview.jpg": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/preview.webp",
+        "seat_3.png": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/seat_3.webp",
+        "spoilAO.dds": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/spoilAO.webp"
+      },
+      "overrides": {
+        "aobody3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/AOBODY3.webp",
+        "caliper_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/caliper_detail.webp",
+        "int_trim1": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/INT_Trim1.webp",
+        "leather": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/leather.webp",
+        "leather2": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/leather2.webp",
+        "leather_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/leather_3.webp",
+        "mapao3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/MAPAO3.webp",
+        "metal_detail": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/metal_detail.webp",
+        "metal_detail_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/metal_detail_3.webp",
+        "metal_detail_rim": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/metal_detail_rim.webp",
+        "plate_d": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/Plate_D.webp",
+        "plate_nm": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/Plate_NM.webp",
+        "seat_3": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/seat_3.webp",
+        "spoilao": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/spoilAO.webp"
+      },
+      "cmSkin": {
+        "calipers": {
+          "enabled": true,
+          "colors": [
+            "#FCFCFC"
+          ]
+        },
+        "carPaint": {
+          "complex": true,
+          "reflection": 0.95,
+          "gloss": 1.0,
+          "specular": 1.0,
+          "color": "#FFFCB000",
+          "flakes": 0.045,
+          "enabled": true
+        },
+        "carPaint3": {
+          "enabled": true,
+          "colors": [
+            "#F20E0E"
+          ]
+        },
+        "leather": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leather2": {
+          "enabled": true,
+          "colors": [
+            "#1C1C1C"
+          ]
+        },
+        "leather3": {
+          "enabled": true,
+          "colors": [
+            "#161616"
+          ]
+        },
+        "leatherColored": {
+          "enabled": false,
+          "colors": [
+            "#FFFFFF"
+          ]
+        },
+        "licensePlate": {
+          "style": "Europe"
+        },
+        "rims": {
+          "enabled": true,
+          "colors": [
+            "#990101"
+          ]
+        },
+        "trimming1": {
+          "enabled": true,
+          "colors": [
+            "#F9F7F9"
+          ]
+        }
+      },
+      "uiSkin": {
+        "skinname": "Yellow 2",
+        "drivername": "",
+        "country": "",
+        "team": "",
+        "number": "",
+        "priority": 0
+      },
+      "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/skins/yellow-2/preview.webp"
+    }
+  ]
+}

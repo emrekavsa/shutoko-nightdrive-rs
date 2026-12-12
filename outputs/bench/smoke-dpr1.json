@@ -1,0 +1,91 @@
+{
+  "label": "smoke-dpr1",
+  "url": "http://127.0.0.1:8781/",
+  "window": [
+    1440,
+    900
+  ],
+  "dpr": 1,
+  "seconds": 4,
+  "rounds": 1,
+  "drive": false,
+  "limit": {
+    "before": "120",
+    "after": "0"
+  },
+  "env": {
+    "gpu": "apple metal-3",
+    "canvas": [
+      1440,
+      900
+    ],
+    "internal": [
+      1920,
+      1200
+    ],
+    "timestamps": true
+  },
+  "chrome": "158.0.8127.108",
+  "noise": {
+    "base_fps_aralik": 0.9,
+    "base_gpu_ms_aralik": 32.71
+  },
+  "rows": [
+    {
+      "kosul": "base",
+      "fps": 32.2,
+      "p50_ms": 31.9,
+      "p95_ms": 50.6,
+      "gpu_ms": 32.71,
+      "ana_ms": 28.64,
+      "d_gpu_ms": "",
+      "d_fps": "",
+      "anlamli": ""
+    },
+    {
+      "kosul": "R35 opak",
+      "fps": 37.5,
+      "p50_ms": 30.2,
+      "p95_ms": 35.7,
+      "gpu_ms": 0,
+      "ana_ms": 0,
+      "d_gpu_ms": -32.71,
+      "d_fps": 5.3,
+      "anlamli": "evet"
+    }
+  ],
+  "errors": [],
+  "raw": {
+    "base": [
+      {
+        "n": 146,
+        "fps": 32.201146890163216,
+        "p50": 31.900000000001455,
+        "p95": 50.60000000000218,
+        "span": 0,
+        "main": 0,
+        "profFrames": 0
+      },
+      {
+        "n": 294,
+        "fps": 31.34094470561897,
+        "p50": 31.5,
+        "p95": 49.599999999998545,
+        "span": 32.714,
+        "main": 28.64,
+        "profFrames": 1
+      }
+    ],
+    "R35 opak": [
+      {
+        "n": 153,
+        "fps": 37.494486104984574,
+        "p50": 30.200000000000728,
+        "p95": 35.70000000000073,
+        "span": 0,
+        "main": 0,
+        "profFrames": 0
+      }
+    ]
+  }
+}

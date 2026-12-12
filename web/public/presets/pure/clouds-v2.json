@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "atlas": {
+    "url": "/presets/pure/clouds-atlas.bin.gz",
+    "width": 1024,
+    "height": 512,
+    "bytes": 2097152,
+    "sha256": "a67815f3b0b1b2b3c6d19dfdc9dcfc595eb45d2119925e7aba6e78874cebd18c",
+    "sourceFile": "extension/weather/Pure LCS/clouds/atlas.dds",
+    "sourceSha256": "87d6cd8550d4d6e672d2020ea5d8c6f8c5d39e9cce33825180347bcdcfe47dcc"
+  },
+  "noise3d": {
+    "url": "/presets/pure/clouds-noise3d.bin.gz",
+    "width": 128,
+    "height": 128,
+    "depth": 32,
+    "bytes": 2097152,
+    "sha256": "dd5d538dc78752645c26ef26fa435adde179fd412d4ff20ee54ca559b4924bc8",
+    "sourceFile": "extension/weather/Pure LCS/clouds/noise3D.dds",
+    "sourceSha256": "7b37ce36035e0b44593bc6486dd75d3765e68575bb5d3e2788c7e5a5181e2df5"
+  }
+}

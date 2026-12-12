@@ -1,0 +1,473 @@
+{
+  "source": "Pure 3.59 Lowres/extension/weather/Pure LCS/src/conditions_converter.lua",
+  "weatherCount": 34,
+  "definitions": [
+    {
+      "type": "NoClouds",
+      "fields": {
+        "fog": "0",
+        "clear": "1",
+        "clouds": "0"
+      },
+      "source": "defineWeather{type = ac.WeatherType.NoClouds,          fog = 0,   clear = 1,    clouds = 0}"
+    },
+    {
+      "type": "Clear",
+      "fields": {
+        "fog": "0",
+        "clear": "1",
+        "clouds": "0.01"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Clear,             fog = 0,   clear = 1,    clouds = 0.01 }"
+    },
+    {
+      "type": "FewClouds",
+      "fields": {
+        "fog": "0",
+        "clear": "1",
+        "clouds": "0.10"
+      },
+      "source": "defineWeather{type = ac.WeatherType.FewClouds,         fog = 0,   clear = 1,    clouds = 0.10 }"
+    },
+    {
+      "type": "ScatteredClouds",
+      "fields": {
+        "fog": "0",
+        "clear": "1",
+        "clouds": "0.25",
+        "cloudsDensity": "0.1"
+      },
+      "source": "defineWeather{type = ac.WeatherType.ScatteredClouds,   fog = 0,   clear = 1,    clouds = 0.25, cloudsDensity = 0.1 }"
+    },
+    {
+      "type": "Windy",
+      "fields": {
+        "fog": "0",
+        "clear": "0.95",
+        "clouds": "0.50",
+        "saturation": "0.85"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Windy,             fog = 0,   clear = 0.95, clouds = 0.50, saturation = 0.85}"
+    },
+    {
+      "type": "BrokenClouds",
+      "fields": {
+        "fog": "0",
+        "clear": "0.90",
+        "clouds": "0.80",
+        "cloudsDensity": "0.2",
+        "overcast": "0.3",
+        "saturation": "0.70"
+      },
+      "source": "defineWeather{type = ac.WeatherType.BrokenClouds,      fog = 0,   clear = 0.90, clouds = 0.80, cloudsDensity = 0.2, overcast = 0.3, saturation = 0.70}"
+    },
+    {
+      "type": "OvercastClouds",
+      "fields": {
+        "fog": "0",
+        "clear": "0.2",
+        "clouds": "0.90",
+        "cloudsDensity": "0.0",
+        "saturation": "0.0",
+        "tint": "rgb(1.15, 1.09, 1.12)",
+        "pollution_tint": "rgb(0.4, 0.75, 1.35)",
+        "ambi_mod": "0.5",
+        "overcast": "0.8"
+      },
+      "source": "defineWeather{type = ac.WeatherType.OvercastClouds,    fog = 0,   clear = 0.2,  clouds = 0.90, cloudsDensity = 0.0, saturation = 0.0, tint = rgb(1.15, 1.09, 1.12), pollution_tint = rgb(0.4, 0.75, 1.35), ambi_mod = 0.5, overcast = 0.8}"
+    },
+    {
+      "type": "Cold",
+      "fields": {
+        "fog": "0.3",
+        "clear": "0.9",
+        "clouds": "0.4",
+        "saturation": "0.5",
+        "tint": "rgb(0.8, 0.9, 1.0)"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Cold,              fog = 0.3, clear = 0.9,  clouds = 0.4, saturation = 0.5, tint = rgb(0.8, 0.9, 1.0)}"
+    },
+    {
+      "type": "Hot",
+      "fields": {
+        "fog": "0.1",
+        "clear": "1",
+        "clouds": "0.1",
+        "saturation": "1.2",
+        "tint": "rgb(1.0, 0.9, 0.8)"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Hot,               fog = 0.1, clear = 1,    clouds = 0.1, saturation = 1.2, tint = rgb(1.0, 0.9, 0.8)}"
+    },
+    {
+      "type": "Fog",
+      "fields": {
+        "fog": "0.935",
+        "clear": "0.10",
+        "clouds": "0.0",
+        "tint": "rgb(0.8, 0.87, 1.0)",
+        "badness": "0.5"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Fog,               fog = 0.935, clear = 0.10,  clouds = 0.0, tint = rgb(0.8, 0.87, 1.0), badness = 0.5}"
+    },
+    {
+      "type": "Mist",
+      "fields": {
+        "fog": "0.65",
+        "clear": "0.60",
+        "clouds": "0.0",
+        "tint": "rgb(0.8, 0.9, 1.0)",
+        "pollution": "0.4",
+        "badness": "0.2"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Mist,              fog = 0.65, clear = 0.60,  clouds = 0.0, tint = rgb(0.8, 0.9, 1.0), pollution = 0.4, badness = 0.2}"
+    },
+    {
+      "type": "Haze",
+      "fields": {
+        "fog": "0.20",
+        "clear": "0.85",
+        "clouds": "0.2",
+        "tint": "rgb(1, 0.92, 0.9)",
+        "saturation": "0.5",
+        "pollution": "0.0"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Haze,              fog = 0.20, clear = 0.85,  clouds = 0.2, tint = rgb(1, 0.92, 0.9), saturation = 0.5, pollution = 0.0}"
+    },
+    {
+      "type": "Dust",
+      "fields": {
+        "fog": "0.20",
+        "clear": "0.70",
+        "clouds": "0.1",
+        "tint": "rgb(1, 0.85, 0.8)",
+        "saturation": "1.0",
+        "pollution": "0.4",
+        "pollution_tint": "rgb(1.15, 0.80, 0.50)"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Dust,              fog = 0.20, clear = 0.70,  clouds = 0.1, tint = rgb(1, 0.85, 0.8), saturation = 1.0, pollution = 0.4, pollution_tint = rgb(1.15, 0.80, 0.50)}"
+    },
+    {
+      "type": "Smoke",
+      "fields": {
+        "fog": "0.50",
+        "clear": "0.45",
+        "clouds": "0.2",
+        "tint": "rgb(0.8, 0.75, 0.7):scale(0.7)",
+        "ambi_mod": "-0.1",
+        "saturation": "0.9",
+        "pollution": "0.8",
+        "pollution_tint": "rgb(1, 0.85, 0.80)",
+        "badness": "0.7",
+        "ash_amount": "0.001",
+        "ash_size": "0.05"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Smoke,             fog = 0.50, clear = 0.45,  clouds = 0.2, tint = rgb(0.8, 0.75, 0.7):scale(0.7), ambi_mod = -0.1, saturation = 0.9, pollution = 0.8, pollution_tint = rgb(1, 0.85, 0.80), badness = 0.7, ash_amount = 0.001, ash_size = 0.05}"
+    },
+    {
+      "type": "Sand",
+      "fields": {
+        "fog": "0.30",
+        "clear": "0.60",
+        "clouds": "0.0",
+        "tint": "rgb(1, 0.6, 0.4)",
+        "ambi_mod": "-0.25",
+        "pollution": "0.80",
+        "pollution_tint": "rgb(1, 0.55, 0.25)",
+        "badness": "0.6"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Sand,              fog = 0.30, clear = 0.60,  clouds = 0.0, tint = rgb(1, 0.6, 0.4), ambi_mod = -0.25, pollution = 0.80, pollution_tint = rgb(1, 0.55, 0.25), badness = 0.6}"
+    },
+    {
+      "type": "LightDrizzle",
+      "fields": {
+        "fog": "0.10",
+        "clear": "0.7",
+        "clouds": "0.6",
+        "cloudsDensity": "0.2",
+        "tint": "rgb(1.9, 1.95, 2)",
+        "overcast": "0.25",
+        "saturation": "0.7",
+        "badness": "0.125"
+      },
+      "source": "defineWeather{type = ac.WeatherType.LightDrizzle,      fog = 0.10, clear = 0.7,  clouds = 0.6, cloudsDensity = 0.2, tint = rgb(1.9, 1.95, 2), overcast = 0.25, saturation = 0.7, badness = 0.125}"
+    },
+    {
+      "type": "Drizzle",
+      "fields": {
+        "fog": "0.30",
+        "clear": "0.6",
+        "clouds": "0.8",
+        "cloudsDensity": "0.4",
+        "tint": "rgb(0.9, 0.95, 1.0)",
+        "pollution_tint": "rgb(0.75, 0.90, 1.00)",
+        "overcast": "0.95",
+        "badness": "0.25"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Drizzle,           fog = 0.30, clear = 0.6,  clouds = 0.8, cloudsDensity = 0.4, tint = rgb(0.9, 0.95, 1.0), pollution_tint = rgb(0.75, 0.90, 1.00), overcast = 0.95, badness = 0.25}"
+    },
+    {
+      "type": "HeavyDrizzle",
+      "fields": {
+        "fog": "0.50",
+        "clear": "0.2",
+        "clouds": "0.9",
+        "cloudsDensity": "0.6",
+        "tint": "rgb(0.8, 0.9, 1.0)",
+        "pollution_tint": "rgb(0.75, 0.90, 1.00)",
+        "overcast": "0.5",
+        "badness": "0.5"
+      },
+      "source": "defineWeather{type = ac.WeatherType.HeavyDrizzle,      fog = 0.50, clear = 0.2,  clouds = 0.9, cloudsDensity = 0.6, tint = rgb(0.8, 0.9, 1.0), pollution_tint = rgb(0.75, 0.90, 1.00), overcast = 0.5, badness = 0.5}"
+    },
+    {
+      "type": "LightRain",
+      "fields": {
+        "fog": "0.0",
+        "clear": "0.7",
+        "clouds": "0.6",
+        "cloudsDensity": "0.3",
+        "tint": "rgb(0.9, 0.95, 1.0)",
+        "pollution_tint": "rgb(0.65, 0.80, 1.00)",
+        "overcast": "0.2",
+        "badness": "0.25"
+      },
+      "source": "defineWeather{type = ac.WeatherType.LightRain,         fog = 0.0,  clear = 0.7,  clouds = 0.6, cloudsDensity = 0.3, tint = rgb(0.9, 0.95, 1.0), pollution_tint = rgb(0.65, 0.80, 1.00), overcast = 0.2, badness = 0.25}"
+    },
+    {
+      "type": "Rain",
+      "fields": {
+        "fog": "0.05",
+        "clear": "0.1",
+        "clouds": "0.9",
+        "cloudsDensity": "0.5",
+        "tint": "rgb(0.8, 0.9, 1.0)",
+        "pollution": "0.30",
+        "pollution_tint": "rgb(0.65, 0.80, 1.00)",
+        "overcast": "0.8",
+        "badness": "0.5"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Rain,              fog = 0.05, clear = 0.1,  clouds = 0.9, cloudsDensity = 0.5, tint = rgb(0.8, 0.9, 1.0), pollution = 0.30, pollution_tint = rgb(0.65, 0.80, 1.00), overcast = 0.8, badness = 0.5}"
+    },
+    {
+      "type": "HeavyRain",
+      "fields": {
+        "fog": "0.07",
+        "clear": "0",
+        "clouds": "1.0",
+        "cloudsDensity": "1.0",
+        "tint": "rgb(0.6, 0.7, 1.0)",
+        "pollution": "0.40",
+        "pollution_tint": "rgb(0.65, 0.80, 1.00)",
+        "overcast": "1.0",
+        "badness": "1.0"
+      },
+      "source": "defineWeather{type = ac.WeatherType.HeavyRain,         fog = 0.07, clear = 0,    clouds = 1.0, cloudsDensity = 1.0, tint = rgb(0.6, 0.7, 1.0), pollution = 0.40, pollution_tint = rgb(0.65, 0.80, 1.00), overcast = 1.0, badness = 1.0}"
+    },
+    {
+      "type": "LightThunderstorm",
+      "fields": {
+        "fog": "0.0",
+        "clear": "0.5",
+        "clouds": "0.7",
+        "cloudsDensity": "0.6",
+        "tint": "rgb(0.6, 0.7, 0.8)",
+        "thunder": "0.4",
+        "overcast": "0.5",
+        "badness": "0.6"
+      },
+      "source": "defineWeather{type = ac.WeatherType.LightThunderstorm, fog = 0.0,  clear = 0.5,  clouds = 0.7, cloudsDensity = 0.6, tint = rgb(0.6, 0.7, 0.8), thunder = 0.4, overcast = 0.5, badness = 0.6}"
+    },
+    {
+      "type": "Thunderstorm",
+      "fields": {
+        "fog": "0.0",
+        "clear": "0.3",
+        "clouds": "0.8",
+        "cloudsDensity": "0.7",
+        "tint": "rgb(0.5, 0.6, 0.7)",
+        "thunder": "0.6",
+        "overcast": "0.6",
+        "badness": "0.8"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Thunderstorm,      fog = 0.0,  clear = 0.3,  clouds = 0.8, cloudsDensity = 0.7, tint = rgb(0.5, 0.6, 0.7), thunder = 0.6, overcast = 0.6, badness = 0.8}"
+    },
+    {
+      "type": "HeavyThunderstorm",
+      "fields": {
+        "fog": "0.10",
+        "clear": "0.1",
+        "clouds": "1.0",
+        "cloudsDensity": "0.8",
+        "tint": "rgb(0.4, 0.5, 0.6)",
+        "thunder": "0.8",
+        "overcast": "0.9",
+        "badness": "1.0"
+      },
+      "source": "defineWeather{type = ac.WeatherType.HeavyThunderstorm, fog = 0.10, clear = 0.1,  clouds = 1.0, cloudsDensity = 0.8, tint = rgb(0.4, 0.5, 0.6), thunder = 0.8, overcast = 0.9, badness = 1.0}"
+    },
+    {
+      "type": "LightSnow",
+      "fields": {
+        "fog": "0.2",
+        "clear": "0.4",
+        "clouds": "0.6",
+        "cloudsDensity": "0.1",
+        "tint": "rgb(1.0, 1.0, 1.0)",
+        "ambi_mod": "0.5",
+        "overcast": "0.1",
+        "pollution": "0.30",
+        "pollution_tint": "rgb(1.5, 1.3, 1.1)",
+        "saturation": "1.0",
+        "badness": "0.3",
+        "snow_rain_mix": "1.0",
+        "snow_amount": "0.1",
+        "snow_size": "0.1"
+      },
+      "source": "defineWeather{type = ac.WeatherType.LightSnow,         fog = 0.2, clear = 0.4,  clouds = 0.6, cloudsDensity = 0.1, tint = rgb(1.0, 1.0, 1.0), ambi_mod = 0.5, overcast = 0.1, pollution = 0.30, pollution_tint = rgb(1.5, 1.3, 1.1), saturation = 1.0, badness = 0.3, snow_rain_mix = 1.0, snow_amount = 0.1, snow_size = 0.1}"
+    },
+    {
+      "type": "Snow",
+      "fields": {
+        "fog": "0.4",
+        "clear": "0.2",
+        "clouds": "0.7",
+        "cloudsDensity": "0.2",
+        "tint": "rgb(1.0, 1.0, 1.0)",
+        "ambi_mod": "0.5",
+        "overcast": "0.2",
+        "pollution": "0.60",
+        "pollution_tint": "rgb(1.5, 1.3, 1.1)",
+        "saturation": "0.5",
+        "badness": "0.5",
+        "snow_rain_mix": "1.0",
+        "snow_amount": "0.5",
+        "snow_size": "0.5"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Snow,              fog = 0.4, clear = 0.2,  clouds = 0.7, cloudsDensity = 0.2, tint = rgb(1.0, 1.0, 1.0), ambi_mod = 0.5, overcast = 0.2, pollution = 0.60, pollution_tint = rgb(1.5, 1.3, 1.1), saturation = 0.5, badness = 0.5, snow_rain_mix = 1.0, snow_amount = 0.5, snow_size = 0.5}"
+    },
+    {
+      "type": "HeavySnow",
+      "fields": {
+        "fog": "0.9",
+        "clear": "0.0",
+        "clouds": "0.8",
+        "cloudsDensity": "0.3",
+        "tint": "rgb(1.0, 1.0, 1.0)",
+        "ambi_mod": "0.5",
+        "overcast": "0.5",
+        "pollution": "0.70",
+        "pollution_tint": "rgb(1.0, 1.0, 1.0)",
+        "badness": "1.0",
+        "snow_rain_mix": "1.0",
+        "snow_amount": "1.0",
+        "snow_size": "1.0"
+      },
+      "source": "defineWeather{type = ac.WeatherType.HeavySnow,         fog = 0.9, clear = 0.0,  clouds = 0.8, cloudsDensity = 0.3, tint = rgb(1.0, 1.0, 1.0), ambi_mod = 0.5, overcast = 0.5, pollution = 0.70, pollution_tint = rgb(1.0, 1.0, 1.0), badness = 1.0, snow_rain_mix = 1.0, snow_amount = 1.0, snow_size = 1.0}"
+    },
+    {
+      "type": "LightSleet",
+      "fields": {
+        "fog": "0.1",
+        "clear": "0.9",
+        "clouds": "0.7",
+        "cloudsDensity": "0.2",
+        "tint": "rgb(0.6, 0.8, 1.0)",
+        "saturation": "0.25",
+        "badness": "0.4",
+        "snow_rain_mix": "0.2",
+        "snow_amount": "0.1",
+        "snow_size": "0.1"
+      },
+      "source": "defineWeather{type = ac.WeatherType.LightSleet,        fog = 0.1, clear = 0.9,  clouds = 0.7, cloudsDensity = 0.2, tint = rgb(0.6, 0.8, 1.0), saturation = 0.25, badness = 0.4, snow_rain_mix = 0.2, snow_amount = 0.1, snow_size = 0.1}"
+    },
+    {
+      "type": "Sleet",
+      "fields": {
+        "fog": "0.3",
+        "clear": "0.7",
+        "clouds": "0.8",
+        "cloudsDensity": "0.4",
+        "tint": "rgb(0.6, 0.8, 1.0)",
+        "saturation": "0.12",
+        "badness": "0.7",
+        "snow_rain_mix": "0.35",
+        "snow_amount": "0.3",
+        "snow_size": "0.1"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Sleet,             fog = 0.3, clear = 0.7,  clouds = 0.8, cloudsDensity = 0.4, tint = rgb(0.6, 0.8, 1.0), saturation = 0.12, badness = 0.7, snow_rain_mix = 0.35, snow_amount = 0.3, snow_size = 0.1}"
+    },
+    {
+      "type": "HeavySleet",
+      "fields": {
+        "fog": "0.5",
+        "clear": "0.5",
+        "clouds": "0.9",
+        "cloudsDensity": "0.6",
+        "tint": "rgb(0.6, 0.8, 1.0)",
+        "saturation": "0.0",
+        "badness": "1.0",
+        "snow_rain_mix": "0.5",
+        "snow_amount": "0.5",
+        "snow_size": "0.1"
+      },
+      "source": "defineWeather{type = ac.WeatherType.HeavySleet,        fog = 0.5, clear = 0.5,  clouds = 0.9, cloudsDensity = 0.6, tint = rgb(0.6, 0.8, 1.0), saturation = 0.0, badness = 1.0, snow_rain_mix = 0.5, snow_amount = 0.5, snow_size = 0.1}"
+    },
+    {
+      "type": "Squalls",
+      "fields": {
+        "fog": "0.00",
+        "clear": "0.6",
+        "clouds": "0.8",
+        "cloudsDensity": "0.2",
+        "saturation": "0.7",
+        "tint": "rgb(0.70, 0.80, 1.0)",
+        "overcast": "0.50",
+        "badness": "0.4"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Squalls,           fog = 0.00, clear = 0.6, clouds = 0.8, cloudsDensity = 0.2, saturation = 0.7, tint = rgb(0.70, 0.80, 1.0), overcast = 0.50, badness = 0.4}"
+    },
+    {
+      "type": "Tornado",
+      "fields": {
+        "fog": "0.15",
+        "clear": "0.3",
+        "clouds": "0.9",
+        "cloudsDensity": "0.5",
+        "saturation": "0.5",
+        "tint": "rgb(0.65, 0.72, 0.9)",
+        "overcast": "0.70",
+        "pollution": "0.1",
+        "badness": "1.0"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Tornado,           fog = 0.15, clear = 0.3, clouds = 0.9, cloudsDensity = 0.5, saturation = 0.5, tint = rgb(0.65, 0.72, 0.9), overcast = 0.70, pollution = 0.1, badness = 1.0}"
+    },
+    {
+      "type": "Hurricane",
+      "fields": {
+        "fog": "0.25",
+        "clear": "0.0",
+        "clouds": "1.0",
+        "cloudsDensity": "0.7",
+        "saturation": "0.0",
+        "tint": "rgb(0.45, 0.56, 0.65)",
+        "ambi_mod": "0.5",
+        "overcast": "1.00",
+        "pollution": "0.4",
+        "badness": "1.0"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Hurricane,         fog = 0.25, clear = 0.0, clouds = 1.0, cloudsDensity = 0.7, saturation = 0.0, tint = rgb(0.45, 0.56, 0.65), ambi_mod = 0.5, overcast = 1.00, pollution = 0.4, badness = 1.0}"
+    },
+    {
+      "type": "Hail",
+      "fields": {
+        "fog": "0.5",
+        "clear": "0",
+        "clouds": "1",
+        "tint": "rgb(0.3, 0.24, 0.28):adjustSaturation(0.5)",
+        "thunder": "1",
+        "badness": "0.5"
+      },
+      "source": "defineWeather{type = ac.WeatherType.Hail,              fog = 0.5, clear = 0,    clouds = 1,   tint = rgb(0.3, 0.24, 0.28):adjustSaturation(0.5), thunder = 1, badness = 0.5}"
+    }
+  ]
+}

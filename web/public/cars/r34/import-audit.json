@@ -1,0 +1,49 @@
+{
+  "audited": "2026-11-05",
+  "sourceMaterials": 71,
+  "usedSourceMaterials": 60,
+  "sourceMeshes": 189,
+  "sourceTriangles": 320567,
+  "exportedTriangles": 317235,
+  "excludedDamageMeshes": 10,
+  "excludedDamageTriangles": 3332,
+  "geometryLossOutsideDamageVariants": false,
+  "nativeCarSkins": 1,
+  "nativeDriverSkins": 2,
+  "nativeWiperTracks": 6,
+  "glazingMeshes": 6,
+  "fixed": [
+    "Native gear-boot joints, weights and inverse binds restored",
+    "Source inactive CINTURE_ON state restored",
+    "Source gauge diffuse/ambient factors and illumination chromaticity restored",
+    "Source rubber attenuation and carbon detail/normal restored",
+    "LCD atlas alpha island split while keeping all triangles and UVs",
+    "Generated cockpit clock/speed/gear/head-unit text removed",
+    "Source glass faces/UVs preserved with adapted pane coverage"
+  ],
+  "renderingLimits": [
+    "AC/CSP shader output is adapted to Three.js PBR, not pixel-equivalent",
+    "Packed txMaps green/blue channels are not a full native AC reflection/gloss implementation",
+    "Missing original led_audi font leaves native clock LCD static without invented text",
+    "The source radio clip is preserved but RADIO/DISPLAY_2 nodes are absent. Suspension clips target absent HUB_* nodes; the source disables animated suspensions, so the runtime uses physical hub transforms instead."
+  ],
+  "runtimeLimits": [
+    "Physics is an independent rustyAC WASM port using source INI/LUT data and the original collider; it is not the original Assetto/CSP runtime, and source-game telemetry parity is unverified.",
+    "Original FMOD bank and events run through a browser adapter; mixer, buses, filters and host parameter routing are not identical to Assetto/CSP.",
+    "The source radio clip is preserved but its RADIO/DISPLAY_2 target nodes are absent from the exported car model."
+  ],
+  "statusUpdated": "2026-11-26",
+  "animationSidecar": {
+    "sourceClips": [
+      "car_susp_RF",
+      "car_susp_RR",
+      "car_susp_LF",
+      "car_susp_LR",
+      "car_wiper",
+      "radio"
+    ],
+    "radioKeyframesPreserved": true,
+    "radioTargetsPresent": false,
+    "provenance": "animation-provenance.json"
+  }
+}

@@ -1,0 +1,6 @@
+lights: 20636
+ref meta : [18,313326,375234,null,97,null,null,[671160,64,2,4,3,-236,-2,-80,255,7,376]]
+ven meta : [18,313326,375234,null,97,null,null,[671160,64,2,4,3,-236,-2,-80,255,7,376]]
+data len : 2697144 2697144
+float diffs: 0 first at: -1
+IDENTICAL

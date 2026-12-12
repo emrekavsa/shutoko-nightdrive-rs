@@ -1,0 +1,13 @@
+{
+  "name": "shutoko-nightdrive-rs-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 8781 --strictPort",
+    "build": "vite build"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

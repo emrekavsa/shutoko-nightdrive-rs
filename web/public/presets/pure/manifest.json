@@ -1,0 +1,59 @@
+{
+  "name": "Pure",
+  "version": "3.0",
+  "iniVersion": "382",
+  "author": "Peter Boese",
+  "mode": "Pure neutral deep-night runtime math/gamma with calibrated browser sensors; initial shader table retained as reference",
+  "iniSha256": "4a69fe85b070283e27b9f2b6b089a60de7aa1bffd452d8725f9fb9ceee1edb75",
+  "screenScriptSha256": "93908548f8ffb05c84fccfafe5e4209b0233757113e33e381c46e254789ae057",
+  "curve": {
+    "P": 2.0,
+    "a": 1.0,
+    "m": 0.29,
+    "l": 0.4,
+    "c": 1.0,
+    "b": 0.0,
+    "gain": 1.0,
+    "agx_mix": 0.85,
+    "agx_mix_exp": 0.4,
+    "agx_slope": 1.21,
+    "agx_power": 2.4,
+    "agx_sat": 1.04,
+    "agx_sat_dependency": 1.0
+  },
+  "color": {
+    "brightness": 1.0,
+    "color_temp": 6500.0,
+    "contrast": 1.0,
+    "hue": 0.0,
+    "saturation": 1.0,
+    "sepia": 0.0,
+    "white_balance": 6500.0
+  },
+  "vignette": 0.001,
+  "colorGrading": false,
+  "pure": {
+    "profile": "MediumNight",
+    "sourceMaskSha256": "95f8d05ae73d728c26d5b351854debffe96142ead5c2a13e26bb0daa9ea0d7fd",
+    "url": "/presets/pure/medium-night-mask.bin.gz",
+    "width": 2048,
+    "height": 512,
+    "bytes": 1048576,
+    "sha256": "7e29dde2b530bea021ee78ddf41cec8293435aba930e9cbbb21da0a6db3f464e",
+    "brightness": 0.85,
+    "cloudCoverage": 0.65,
+    "horizonOffset": -0.0175,
+    "nightHsv": [
+      220,
+      0.3,
+      0.02
+    ]
+  },
+  "unsupported": [
+    "Original native CSP CBE/YEBIS sensor implementation and full live weather",
+    "Full native CSP/YEBIS optics, lens ghosts, DOF and HDR display output",
+    "Encrypted sky radiance textures"
+  ],
+  "distribution": "Local personal use only; do not publish Pure files or derived assets.",
+  "runtimeSourceManifest": "/presets/csp/render.json"
+}

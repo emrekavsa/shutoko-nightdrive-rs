@@ -1,0 +1,344 @@
+{
+  "source": "Supplied R34 Hell-spec mod; declarative data/assets only",
+  "flame": {
+    "POSITION": [
+      0.43,
+      0.326,
+      -2.23
+    ],
+    "DIRECTION": [
+      0.18,
+      -0.02,
+      -1.0
+    ],
+    "VSIZE_START": 0.1,
+    "VSIZE_END": 0.2,
+    "LSIZE": 0.2,
+    "IS_LEFT": 1.0,
+    "SIZE_MULT": 1.2,
+    "GROUP": 0.0
+  },
+  "header": {
+    "EDIT_MODE": 0.0,
+    "INTENSITY": 30.0,
+    "EDIT_BIG": 1.0,
+    "EDIT_STATE": 0.0,
+    "BURN_FUEL_MULT": 5.0,
+    "FLASH_THRESHOLD": 4.0
+  },
+  "presets": {
+    "PRESET_START_0": {
+      "TRIGGER": 0.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.02
+      ],
+      "SIZE": 0.05,
+      "TYPE": 0.0,
+      "RGB": [
+        255.0,
+        180.0,
+        15.0,
+        0.2
+      ]
+    },
+    "PRESET_START_1": {
+      "TRIGGER": 1.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.1
+      ],
+      "SIZE": 0.1,
+      "TYPE": 1.0,
+      "RGB": [
+        255.0,
+        120.0,
+        20.0,
+        0.07
+      ]
+    },
+    "PRESET_START_2": {
+      "TRIGGER": 2.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.08
+      ],
+      "SIZE": 0.07,
+      "TYPE": 0.0,
+      "RGB": [
+        255.0,
+        120.0,
+        20.0,
+        0.08
+      ]
+    },
+    "PRESET_END_0": {
+      "TRIGGER": 4.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.02
+      ],
+      "SIZE": 0.06,
+      "TYPE": 1.0,
+      "RGB": [
+        255.0,
+        190.0,
+        0.0,
+        0.1
+      ]
+    },
+    "PRESET_END_1": {
+      "TRIGGER": 2.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.06
+      ],
+      "SIZE": 0.04,
+      "TYPE": 1.0,
+      "RGB": [
+        255.0,
+        190.0,
+        0.0,
+        0.07
+      ]
+    },
+    "PRESET_END_2": {
+      "TRIGGER": 0.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.1
+      ],
+      "SIZE": 0.04,
+      "TYPE": 2.0,
+      "RGB": [
+        255.0,
+        190.0,
+        0.0,
+        0.05
+      ]
+    },
+    "PRESET_LOOP_0": {
+      "TRIGGER": 0.0,
+      "OFFSET": [
+        0.01,
+        -0.0,
+        0.18
+      ],
+      "SIZE": 0.13,
+      "TYPE": 1.0,
+      "RGB": [
+        128.0,
+        50.0,
+        0.0,
+        0.1
+      ]
+    },
+    "PRESET_LOOP_1": {
+      "TRIGGER": 1.0,
+      "OFFSET": [
+        0.015,
+        -0.02,
+        0.26
+      ],
+      "SIZE": 0.13,
+      "TYPE": 1.0,
+      "RGB": [
+        128.0,
+        50.0,
+        0.0,
+        0.06
+      ]
+    },
+    "PRESET_LOOP_2": {
+      "TRIGGER": 2.0,
+      "OFFSET": [
+        0.03,
+        -0.04,
+        0.35
+      ],
+      "SIZE": 0.15,
+      "TYPE": 2.0,
+      "RGB": [
+        128.0,
+        50.0,
+        0.0,
+        0.05
+      ]
+    },
+    "PRESET_FLASH_0": {
+      "TRIGGER": 2.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "SIZE": 0.04,
+      "TYPE": 0.0,
+      "RGB": [
+        255.0,
+        90.0,
+        0.0,
+        0.01
+      ]
+    },
+    "PRESET_FLASH_1": {
+      "TRIGGER": 1.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.03
+      ],
+      "SIZE": 0.04,
+      "TYPE": 0.0,
+      "RGB": [
+        255.0,
+        90.0,
+        0.0,
+        0.006
+      ]
+    },
+    "PRESET_FLASH_2": {
+      "TRIGGER": 0.0,
+      "OFFSET": [
+        0.0,
+        0.0,
+        0.06
+      ],
+      "SIZE": 0.06,
+      "TYPE": 1.0,
+      "RGB": [
+        255.0,
+        90.0,
+        10.0,
+        0.01
+      ]
+    }
+  },
+  "csp": {
+    "EXHAUST_FLAMES": {
+      "ANTILAG": 1.0,
+      "ANTILAG_DELAY": 0.2,
+      "ANTILAG_INTENSITY": 80.0,
+      "ANTILAG_INTERVAL_MAX": 1.0,
+      "ANTILAG_INTERVAL_MIN": 0.1,
+      "ANTILAG_TURBO_THRESHOLD": 0.75,
+      "DAMAGE": 0.0,
+      "DAMAGE_DURATION": 0.05,
+      "DAMAGE_INTENSITY": 1.0,
+      "DAMAGE_PROBABILITY": 1.0,
+      "DISCHARGE": 1.0,
+      "DISCHARGE_CHARGE_TIME": 0.5,
+      "DISCHARGE_DELAY": 0.1,
+      "DISCHARGE_DURATION": 0.2,
+      "DISCHARGE_INTENSITY": 100.0,
+      "DISCHARGE_PROBABILITY": 1000.0,
+      "DISCHARGE_RPM_THRESHOLD_MAX": 8000.0,
+      "DISCHARGE_RPM_THRESHOLD_MIN": 100.0,
+      "DISCHARGE_WATER_TEMPERATURE_THRESHOLD": 60.0,
+      "FLAT_SHIFT": 1.0,
+      "FLAT_SHIFT_COOLDOWN": 0.3,
+      "FLAT_SHIFT_DURATION": 0.2,
+      "FLAT_SHIFT_INTENSITY": 80.0,
+      "FLAT_SHIFT_GAS_THRESHOLD": 0.8,
+      "FLAT_SHIFT_PROBABILITY": 100.0,
+      "FLAT_SHIFT_RPM_THRESHOLD": 7000.0,
+      "LIMITER": 1.0,
+      "LIMITER_DELAY": 1.1,
+      "LIMITER_INTENSITY": 25.0,
+      "LIMITER_RPM_THRESHOLD": 8000.0
+    },
+    "AUDIO_PROPERTIES": {
+      "TURBO_THROTTLE": 1.0,
+      "ENGINE_EXT_BOOST": 1.0,
+      "ENGINE_INT_BOOST": 1.0
+    },
+    "AUDIO_VOLUME": {
+      "BACKFIRE_EXT": 1.5,
+      "BACKFIRE_INT": 3.2,
+      "BODYWORK": 1.0,
+      "DIRT": 1.0,
+      "DOWN_SHIFT": 1.2,
+      "ENGINE_EXT": 0.5,
+      "ENGINE_INT": 1.0,
+      "GEAR_EXT": 1.2,
+      "GEAR_GRIND": 1.0,
+      "GEAR_INT": 1.0,
+      "HORN": 1.0,
+      "LIMITER": 0.8,
+      "TRACTION_CONTROL_EXT": 1.0,
+      "TRACTION_CONTROL_INT": 1.0,
+      "TRANSMISSION": 1.2,
+      "TURBO": 0.2,
+      "TURBO_BOW": 5.8,
+      "WIND": 1.0
+    }
+  },
+  "textures": [
+    {
+      "name": "f2.dds",
+      "url": "/cars/r34/flames/f2.dds",
+      "sha256": "64e45a3b772847743f8bd13749e648283ad49c2f137ecd345078f39f976fb0e9"
+    },
+    {
+      "name": "f3.dds",
+      "url": "/cars/r34/flames/f3.dds",
+      "sha256": "8aee8919af51d314bcb4c2fb32204166c04cb05a1a7d7ede7b60a5cbbf2fcc9a"
+    },
+    {
+      "name": "f4.dds",
+      "url": "/cars/r34/flames/f4.dds",
+      "sha256": "8cbfe1256c96e5295ba47de6c9050422294a4ac0b31334771012bea0ab94da56"
+    },
+    {
+      "name": "l3.dds",
+      "url": "/cars/r34/flames/l3.dds",
+      "sha256": "019119a0a87da4e8e16f75270bc00107242844ee4398dc339fd53850b4fc636d"
+    },
+    {
+      "name": "l4.dds",
+      "url": "/cars/r34/flames/l4.dds",
+      "sha256": "d0ccfc1fb668a6f13a86b93de3bea06f868f9e87ba207a28d0307e1a9b575ead"
+    },
+    {
+      "name": "l6.dds",
+      "url": "/cars/r34/flames/l6.dds",
+      "sha256": "16f75b14b788ade534d852451ff36a53baf0fc20209f6aee14398d4764d5760d"
+    },
+    {
+      "name": "x0.dds",
+      "url": "/cars/r34/flames/x0.dds",
+      "sha256": "0f325dcf44151adc088ee9babcd592ac343350ec9f3a830a04e9ccc314f1b8b4"
+    },
+    {
+      "name": "x1.dds",
+      "url": "/cars/r34/flames/x1.dds",
+      "sha256": "17abf95bfdebefa4bfe62f6322848e95cdaf44c9d6ec77fb8b9fe256280a6b8d"
+    },
+    {
+      "name": "x5.dds",
+      "url": "/cars/r34/flames/x5.dds",
+      "sha256": "6276231249678def47d017ca1125e21bdd1620da908c8b0a4b837535e7b449cf"
+    },
+    {
+      "name": "x7.dds",
+      "url": "/cars/r34/flames/x7.dds",
+      "sha256": "18ba7c1f56bf04d25d4b637052c5b2c0f8b4722f4f764a4f268d8881f2f1dc8c"
+    },
+    {
+      "name": "x8.dds",
+      "url": "/cars/r34/flames/x8.dds",
+      "sha256": "00e1293d7e9d2465142f51a4a4675199c961b52fcd9f127bd5b5a04813c10617"
+    }
+  ],
+  "sourceSHA256": {
+    "data/flames.ini": "676e5cb1bca5644e33f592c3385a5b4293c200ce747d602c5454318da6ffdca7",
+    "data/flame_presets.ini": "2b20277c8ab0114ad0e6d56d4e6a0f59459f494be7c8f8f1748d987679e20df9",
+    "extension/ext_config.ini": "709d1ad85b6060295d410ac1d2e94b52d6ff4ab3ad8a2c41915d017dfd6db951"
+  }
+}

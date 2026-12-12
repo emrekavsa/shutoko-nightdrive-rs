@@ -1,0 +1,672 @@
+{
+  "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua",
+  "presetCount": 37,
+  "presets": [
+    {
+      "name": "light_thunderstorm",
+      "id": 0,
+      "fields": {
+        "rain": 0.05,
+        "rainProbability": 0.5,
+        "rainVariance": 0.7,
+        "wet": 0.05,
+        "water": 0.2,
+        "wind": 20.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.2,
+        "tempAir": -3.0,
+        "tempRoad": 0.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 4"
+    },
+    {
+      "name": "thunderstorm",
+      "id": 1,
+      "fields": {
+        "rain": 0.07,
+        "rainProbability": 0.7,
+        "rainVariance": 0.5,
+        "wet": 0.07,
+        "water": 0.4,
+        "wind": 40.0,
+        "humidity": 0.6,
+        "mist": 0.0,
+        "sun": 0.1,
+        "tempAir": -5.0,
+        "tempRoad": -2.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 5"
+    },
+    {
+      "name": "heavy_thunderstorm",
+      "id": 2,
+      "fields": {
+        "rain": 0.1,
+        "rainProbability": 0.9,
+        "rainVariance": 0.3,
+        "wet": 0.1,
+        "water": 0.6,
+        "wind": 70.0,
+        "humidity": 0.7,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -8.0,
+        "tempRoad": -4.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 6"
+    },
+    {
+      "name": "light_drizzle",
+      "id": 3,
+      "fields": {
+        "rain": 0.001,
+        "rainProbability": 0.6,
+        "rainVariance": 0.6,
+        "wet": 0.001,
+        "water": 0.1,
+        "wind": 5.0,
+        "humidity": 0.6,
+        "mist": 0.0,
+        "sun": 0.5,
+        "tempAir": -2.0,
+        "tempRoad": -2.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 7"
+    },
+    {
+      "name": "drizzle",
+      "id": 4,
+      "fields": {
+        "rain": 0.02,
+        "rainProbability": 0.8,
+        "rainVariance": 0.5,
+        "wet": 0.02,
+        "water": 0.5,
+        "wind": 10.0,
+        "humidity": 0.7,
+        "mist": 0.0,
+        "sun": 0.1,
+        "tempAir": -4.0,
+        "tempRoad": -4.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 8"
+    },
+    {
+      "name": "heavy_drizzle",
+      "id": 5,
+      "fields": {
+        "rain": 0.05,
+        "rainProbability": 0.9,
+        "rainVariance": 0.4,
+        "wet": 0.05,
+        "water": 1.0,
+        "wind": 15.0,
+        "humidity": 0.8,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -6.0,
+        "tempRoad": -6.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 9"
+    },
+    {
+      "name": "light_rain",
+      "id": 6,
+      "fields": {
+        "rain": 0.025,
+        "rainProbability": 0.6,
+        "rainVariance": 0.8,
+        "wet": 0.025,
+        "water": 0.3,
+        "wind": 10.0,
+        "humidity": 0.6,
+        "mist": 0.0,
+        "sun": 0.25,
+        "tempAir": -2.0,
+        "tempRoad": -4.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 10"
+    },
+    {
+      "name": "rain",
+      "id": 7,
+      "fields": {
+        "rain": 0.07,
+        "rainProbability": 0.8,
+        "rainVariance": 0.6,
+        "wet": 0.07,
+        "water": 0.6,
+        "wind": 20.0,
+        "humidity": 0.7,
+        "mist": 0.0,
+        "sun": 0.05,
+        "tempAir": -4.0,
+        "tempRoad": -6.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 11"
+    },
+    {
+      "name": "heavy_rain",
+      "id": 8,
+      "fields": {
+        "rain": 0.25,
+        "rainProbability": 0.9,
+        "rainVariance": 0.4,
+        "wet": 0.25,
+        "water": 1.0,
+        "wind": 30.0,
+        "humidity": 0.8,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -6.0,
+        "tempRoad": -8.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 12"
+    },
+    {
+      "name": "light_snow",
+      "id": 9,
+      "fields": {
+        "rain": 0.01,
+        "rainProbability": 0.7,
+        "rainVariance": 0.6,
+        "wet": 0.01,
+        "water": 0.1,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.2,
+        "sun": 0.5,
+        "tempAir": -8.0,
+        "tempRoad": -10.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 13"
+    },
+    {
+      "name": "snow",
+      "id": 10,
+      "fields": {
+        "rain": 0.03,
+        "rainProbability": 0.8,
+        "rainVariance": 0.5,
+        "wet": 0.03,
+        "water": 0.4,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.3,
+        "sun": 0.0,
+        "tempAir": -10.0,
+        "tempRoad": -12.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 14"
+    },
+    {
+      "name": "heavy_snow",
+      "id": 11,
+      "fields": {
+        "rain": 0.07,
+        "rainProbability": 0.9,
+        "rainVariance": 0.4,
+        "wet": 0.07,
+        "water": 0.7,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.5,
+        "sun": 0.0,
+        "tempAir": -12.0,
+        "tempRoad": -15.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 15"
+    },
+    {
+      "name": "light_sleet",
+      "id": 12,
+      "fields": {
+        "rain": 0.05,
+        "rainProbability": 0.5,
+        "rainVariance": 0.6,
+        "wet": 0.05,
+        "water": 0.4,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.1,
+        "tempAir": -8.0,
+        "tempRoad": -10.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 16"
+    },
+    {
+      "name": "sleet",
+      "id": 13,
+      "fields": {
+        "rain": 0.08,
+        "rainProbability": 0.6,
+        "rainVariance": 0.5,
+        "wet": 0.08,
+        "water": 0.8,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -10.0,
+        "tempRoad": -12.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 17"
+    },
+    {
+      "name": "heavy_sleet",
+      "id": 14,
+      "fields": {
+        "rain": 0.1,
+        "rainProbability": 0.8,
+        "rainVariance": 0.4,
+        "wet": 0.1,
+        "water": 1.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -12.0,
+        "tempRoad": -15.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 18"
+    },
+    {
+      "name": "clear",
+      "id": 15,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 5.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 1.0,
+        "tempAir": 4.0,
+        "tempRoad": 8.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 19"
+    },
+    {
+      "name": "few_clouds",
+      "id": 16,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 15.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 1.0,
+        "tempAir": 2.0,
+        "tempRoad": 6.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 20"
+    },
+    {
+      "name": "scattered_clouds",
+      "id": 17,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 20.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.75,
+        "tempAir": 0.0,
+        "tempRoad": 4.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 21"
+    },
+    {
+      "name": "broken_clouds",
+      "id": 18,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 35.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.5,
+        "tempAir": -2.0,
+        "tempRoad": -2.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 22"
+    },
+    {
+      "name": "overcast_clouds",
+      "id": 19,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 15.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.2,
+        "tempAir": -4.0,
+        "tempRoad": -6.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 23"
+    },
+    {
+      "name": "fog",
+      "id": 20,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 1.0,
+        "mist": 0.8,
+        "sun": 0.5,
+        "tempAir": -6.0,
+        "tempRoad": -8.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 24"
+    },
+    {
+      "name": "mist",
+      "id": 21,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.95,
+        "mist": 0.55,
+        "sun": 0.5,
+        "tempAir": -2.0,
+        "tempRoad": 0.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 25"
+    },
+    {
+      "name": "smoke",
+      "id": 22,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": 0.0,
+        "tempRoad": 2.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 26"
+    },
+    {
+      "name": "haze",
+      "id": 23,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.8,
+        "mist": 0.25,
+        "sun": 1.0,
+        "tempAir": 2.0,
+        "tempRoad": 5.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 27"
+    },
+    {
+      "name": "sand",
+      "id": 24,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.4,
+        "mist": 0.0,
+        "sun": 1.0,
+        "tempAir": 4.0,
+        "tempRoad": 10.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 28"
+    },
+    {
+      "name": "dust",
+      "id": 25,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 1.0,
+        "tempAir": 3.0,
+        "tempRoad": 8.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 29"
+    },
+    {
+      "name": "squalls",
+      "id": 26,
+      "fields": {
+        "rain": 0.025,
+        "rainProbability": 0.2,
+        "rainVariance": 0.9,
+        "wet": 0.01,
+        "water": 0.2,
+        "wind": 70.0,
+        "humidity": 0.7,
+        "mist": 0.0,
+        "sun": 0.5,
+        "tempAir": -5.0,
+        "tempRoad": -5.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 30"
+    },
+    {
+      "name": "tornado",
+      "id": 27,
+      "fields": {
+        "rain": 0.2,
+        "rainProbability": 0.6,
+        "rainVariance": 0.6,
+        "wet": 0.2,
+        "water": 0.0,
+        "wind": 100.0,
+        "humidity": 0.8,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -8.0,
+        "tempRoad": -10.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 31"
+    },
+    {
+      "name": "hurricane",
+      "id": 28,
+      "fields": {
+        "rain": 0.35,
+        "rainProbability": 0.9,
+        "rainVariance": 0.3,
+        "wet": 0.35,
+        "water": 0.0,
+        "wind": 120.0,
+        "humidity": 0.9,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -10.0,
+        "tempRoad": -10.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 32"
+    },
+    {
+      "name": "windy",
+      "id": 31,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.1,
+        "rainVariance": 0.9,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 50.0,
+        "humidity": 0.6,
+        "mist": 0.0,
+        "sun": 0.85,
+        "tempAir": -1.0,
+        "tempRoad": 0.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 35"
+    },
+    {
+      "name": "hail",
+      "id": 32,
+      "fields": {
+        "rain": 0.05,
+        "rainProbability": 0.9,
+        "rainVariance": 0.0,
+        "wet": 0.05,
+        "water": 0.7,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.3,
+        "tempAir": -10.0,
+        "tempRoad": -15.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 36"
+    },
+    {
+      "name": "no_clouds",
+      "id": 100,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 1.0,
+        "tempAir": 5.0,
+        "tempRoad": 10.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 37"
+    },
+    {
+      "name": "random_dry",
+      "id": 40,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.5,
+        "tempAir": 0.0,
+        "tempRoad": 0.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 38"
+    },
+    {
+      "name": "random_rainy",
+      "id": 41,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.1,
+        "tempAir": -5.0,
+        "tempRoad": -5.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 39"
+    },
+    {
+      "name": "random_bad",
+      "id": 42,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": -10.0,
+        "tempRoad": -10.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 40"
+    },
+    {
+      "name": "empty",
+      "id": 666,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": 0.0,
+        "tempRoad": 0.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 41"
+    },
+    {
+      "name": "cm",
+      "id": 50,
+      "fields": {
+        "rain": 0.0,
+        "rainProbability": 0.0,
+        "rainVariance": 0.0,
+        "wet": 0.0,
+        "water": 0.0,
+        "wind": 0.0,
+        "humidity": 0.5,
+        "mist": 0.0,
+        "sun": 0.0,
+        "tempAir": 0.0,
+        "tempRoad": 0.0
+      },
+      "source": "/Users/emrekavsa/Downloads/Pure 3.59 Lowres/Pure 3.59/apps/lua/PurePlanner/settings/settings_defaults.lua: 42"
+    }
+  ]
+}

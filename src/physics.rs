@@ -1,0 +1,378 @@
+use crate::traffic::{TrafficBody, TrafficWorld, MAX_TRAFFIC_INSTANCES};
+use crate::traffic_wreck::TrafficImpact;
+use glam::{Mat4, Vec2, Vec3};
+use shutoko_physics_bridge::{
+    drive_car_pack_apply, drive_car_pack_buffer,
+    driving::{
+        drive_condition, drive_config, drive_engine_throttle, drive_init, drive_state_len, drive_state_ptr,
+        drive_step, drive_step_gamepad, drive_traffic_buffer, drive_traffic_disable,
+        drive_traffic_impacts_clear, drive_traffic_impacts_ptr, drive_traffic_pose,
+        drive_traffic_register, drive_traffic_velocity, track_ray_distance, track_ray_height, track_begin, track_buffer, track_end, track_spawn,
+        track_drop_tile, track_tile_mesh, track_use_tile,
+    },
+};
+
+pub const PHYSICS_STEP: f32 = 0.003;
+
+#[derive(Clone, Debug, Default)]
+pub struct DriveTelemetry {
+    pub native_pos: Vec3,
+    pub speed_mps: f32,
+    pub side_speed_mps: f32,
+    pub local_vertical_speed: f32,
+    pub acc_g: [f32; 3],
+    pub steer_norm: f32,
+    pub yaw_rate: f32,
+    pub rpm: f32,
+    pub gear: i32,
+    pub heading: f32,
+    pub body_pitch: f32,
+    pub body_roll: f32,
+    pub steer_angle: f32,
+    pub brake_pedal: f32,
+    pub throttle: f32,
+    pub turbo: f32,
+    pub gas_pedal: f32,
+    pub fuel: f32,
+    pub shifting: bool,
+    pub graphics_matrix: Mat4,
+    pub rear_axle: Option<Vec3>,
+    pub upright: bool,
+    /// Tekerlek başına: yük, kayma açısı, kayma oranı, açısal hız, kilitli
+    pub wheels: [[f32; 6]; 4],
+    pub limiter_active: bool,
+    /// drive-physics.js `p.car.brakeLock`: max(f[43], f[51], f[59], f[67])
+    pub brake_lock: f32,
+    /// drive-physics.js `p.lateralAcceleration`: (yanHız - öncekiYanHız)/PHYSICS_STEP + hız*yawHızı
+    pub lateral_acceleration: f32,
+    /// drive-physics.js `wheels[i].hubMatrix` (f[88+16i..]): yönelme, kamber ve süspansiyonu taşıyan yerel hub dönüşümü.
+    pub wheel_hub: [Mat4; 4],
+    /// drive-physics.js `cameraBodyMatrix` (f[8..24]): kaput/tampon kamerası fizik gövdesine bağlıdır.
+    pub body_matrix: Mat4,
+    /// drive-physics.js `wheels[i].rotation`: açısal hızın her fizik adımında (PHYSICS_STEP) biriktirilmesi.
+    pub wheel_rotation: [f32; 4],
+}
+
+pub struct PhysicsWorld {
+    pub initialized: bool,
+    compound: i32,
+    pub accumulator: f32,
+    pub telemetry: DriveTelemetry,
+    pub loaded_collision_tiles: u32,
+    wheel_rotation: [f32; 4],
+    traffic_shapes: [bool; MAX_TRAFFIC_INSTANCES],
+    traffic_bodies: [bool; MAX_TRAFFIC_INSTANCES],
+}
+
+impl PhysicsWorld {
+    pub fn new() -> Self {
+        Self {
+            initialized: false,
+            compound: 0,
+            accumulator: 0.0,
+            telemetry: DriveTelemetry::default(),
+            loaded_collision_tiles: 0,
+            wheel_rotation: [0.0; 4],
+            traffic_shapes: [false; MAX_TRAFFIC_INSTANCES],
+            traffic_bodies: [false; MAX_TRAFFIC_INSTANCES],
+        }
+    }
+
+    pub fn sync_traffic(&mut self, traffic: &TrafficWorld) {
+        if !self.initialized {
+            return;
+        }
+        let mut near = [false; MAX_TRAFFIC_INSTANCES];
+        traffic.visit_bodies(self.telemetry.native_pos, |body| {
+            let TrafficBody { slot, profile, position, direction, speed, wreck_velocity } = body;
+            if !self.traffic_shapes[slot] {
+                let vertices = &profile.shape_vertices;
+                let indices = &profile.shape_indices;
+                if vertices.is_empty() || indices.is_empty() {
+                    return;
+                }
+                let pointer = drive_traffic_buffer(vertices.len() + indices.len());
+                if pointer.is_null() {
+                    return;
+                }
+                // RustyAC's shared upload stores the index words as f32.
+                let upload = unsafe { std::slice::from_raw_parts_mut(pointer, vertices.len() + indices.len()) };
+                upload[..vertices.len()].copy_from_slice(vertices);
+                upload[vertices.len()..].copy_from_slice(indices);
+                if drive_traffic_register(slot, vertices.len()) == 0 {
+                    return;
+                }
+                self.traffic_shapes[slot] = true;
+            }
+            let yaw = direction.x.atan2(direction.z) + std::f32::consts::PI;
+            let pitch = direction.y.atan2(direction.x.hypot(direction.z));
+            drive_traffic_pose(slot, position.x, position.y + 0.025, position.z, yaw, pitch, speed);
+            if let Some(velocity) = wreck_velocity {
+                drive_traffic_velocity(slot, velocity.x, 0.0, velocity.y);
+            }
+            near[slot] = true;
+        });
+        for (slot, &active) in self.traffic_bodies.iter().enumerate() {
+            if active && !near[slot] {
+                drive_traffic_disable(slot);
+            }
+        }
+        self.traffic_bodies = near;
+    }
+
+    pub fn apply_traffic_impacts(&self, traffic: &mut TrafficWorld) {
+        if !self.initialized || !self.traffic_bodies.iter().any(|active| *active) {
+            return;
+        }
+        let frame = unsafe { std::slice::from_raw_parts(drive_traffic_impacts_ptr(), 66) };
+        let count = (frame[0] as usize).min(8);
+        if count == 0 {
+            return;
+        }
+        let mass = frame[1];
+        let impacts: Vec<_> = frame[2..2 + count * 8].chunks_exact(8).map(|impact| TrafficImpact {
+            closing: impact[0],
+            position: Vec3::new(impact[1], impact[2], impact[3]),
+            normal: Vec2::new(impact[4], impact[6]),
+        }).collect();
+        drive_traffic_impacts_clear();
+        traffic.apply_impacts(&impacts, mass);
+    }
+
+    pub fn ground_height(position: Vec3) -> f32 {
+        track_ray_height(position.x, position.y, position.z, 14.0)
+    }
+
+    pub fn world_ray(origin: Vec3, direction: Vec3, length: f32) -> f32 {
+        track_ray_distance(origin.x, origin.y, origin.z, direction.x, direction.y, direction.z, length)
+    }
+
+    pub fn load_car_pack(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let ptr = drive_car_pack_buffer(bytes.len());
+        if ptr.is_null() {
+            return Err("drive_car_pack_buffer returned null".into());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        }
+        let code = drive_car_pack_apply(bytes.len());
+        if code != 0 {
+            return Err(format!("drive_car_pack_apply failed with code {code}"));
+        }
+        Ok(())
+    }
+
+    pub fn set_spawn(&mut self, spawn: Vec3) {
+        track_spawn(spawn.x, spawn.y, spawn.z);
+    }
+
+    pub fn add_collision_group(
+        &mut self,
+        tile_id: u32,
+        vertices: &[f32],
+        indices: &[u32],
+        category: u32,
+    ) -> Result<(), String> {
+        let vert_count = vertices.len() / 3;
+        let idx_count = indices.len();
+        let total_words = vertices.len() + idx_count;
+        let ptr = track_buffer(total_words);
+        if ptr.is_null() {
+            return Err("track_buffer returned null".into());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(vertices.as_ptr(), ptr, vertices.len());
+            let idx_dst = ptr.add(vertices.len()) as *mut u32;
+            std::ptr::copy_nonoverlapping(indices.as_ptr(), idx_dst, idx_count);
+        }
+        let rc = track_tile_mesh(tile_id, vert_count, idx_count, category);
+        if rc != 0 {
+            return Err(format!("track_tile_mesh failed with code {rc}"));
+        }
+        Ok(())
+    }
+
+    pub fn publish_collision_tiles(&mut self, tiles: &[u32]) -> Result<(), String> {
+        if tiles.is_empty() {
+            return Err("SRP çarpışma dünyasına boş karo listesi verildi".into());
+        }
+        track_begin();
+        for &tile in tiles {
+            if track_use_tile(tile) != 0 {
+                track_begin();
+                return Err(format!("SRP çarpışma karosu bulunamadı: {tile}"));
+            }
+        }
+        track_end();
+        self.loaded_collision_tiles = tiles.len() as u32;
+        Ok(())
+    }
+
+    pub fn drop_collision_tile(&mut self, tile: u32) {
+        track_drop_tile(tile);
+    }
+
+    pub fn tyre_indices(&self) -> [f32; 4] {
+        [30, 35, 40, 45].map(drive_condition)
+    }
+
+    fn apply_compound(index: i32) {
+        drive_config(0, 1, 1, index, 0.65, 1.0, 1.0, 1);
+    }
+
+    pub fn select_compound(&mut self, index: u32) -> bool {
+        if !self.initialized || index > i32::MAX as u32 { return false; }
+        Self::apply_compound(index as i32);
+        if self.tyre_indices() != [index as f32; 4] {
+            Self::apply_compound(self.compound);
+            return false;
+        }
+        self.compound = index as i32;
+        true
+    }
+
+    pub fn init_drive(&mut self, heading: f32) -> Result<(), String> {
+        let rc = drive_init(heading);
+        if rc != 0 {
+            // Köprünün sakladığı gerçek neden (ör. "No source road under the Shutoko spawn").
+            let reason = unsafe {
+                let (ptr, len) = (shutoko_physics_bridge::bridge_error_ptr(), shutoko_physics_bridge::bridge_error_len());
+                String::from_utf8_lossy(std::slice::from_raw_parts(ptr, len)).into_owned()
+            };
+            return Err(format!("drive_init failed with code {rc}: {reason}"));
+        }
+        // drive_init rebuilt the RustyAC world, including all traffic colliders.
+        self.traffic_shapes.fill(false);
+        self.traffic_bodies.fill(false);
+        self.accumulator = 0.0;
+        // Referans varsayılanı (vehicle.js newVehicle): manuel vites (E/Q), otomatik debriyaj, ABS açık, motor açık
+        Self::apply_compound(self.compound);
+        self.initialized = true;
+        self.read_state();
+        Ok(())
+    }
+
+    pub fn step(&mut self, dt: f32, input_mask: u32, gear_pulse: i32) {
+        if !self.initialized {
+            return;
+        }
+        self.accumulator = (self.accumulator + dt.clamp(0.0, 0.05)).min(0.06);
+        let mut pulse = gear_pulse;
+        while self.accumulator >= PHYSICS_STEP {
+            drive_step(input_mask, pulse);
+            self.accumulate_wheel_rotation();
+            pulse = 0;
+            self.accumulator -= PHYSICS_STEP;
+        }
+        self.read_state();
+    }
+
+    pub fn step_gamepad(
+        &mut self,
+        dt: f32,
+        input_mask: u32,
+        gear_pulse: i32,
+        steer: f32,
+        throttle: f32,
+        brake: f32,
+        steering_speed: f32,
+        steering_filter: f32,
+        speed_sensitivity: f32,
+    ) {
+        if !self.initialized {
+            return;
+        }
+        self.accumulator = (self.accumulator + dt.clamp(0.0, 0.05)).min(0.06);
+        let mut pulse = gear_pulse;
+        while self.accumulator >= PHYSICS_STEP {
+            drive_step_gamepad(input_mask, pulse, steer, throttle, brake, steering_speed, steering_filter, speed_sensitivity);
+            self.accumulate_wheel_rotation();
+            pulse = 0;
+            self.accumulator -= PHYSICS_STEP;
+        }
+        self.read_state();
+    }
+
+    /// drive-physics.js read(): `rotation = önceki + açısalHız * PHYSICS_STEP` (her fizik adımında).
+    fn accumulate_wheel_rotation(&mut self) {
+        let len = drive_state_len();
+        if len < 152 {
+            return;
+        }
+        let f = unsafe { std::slice::from_raw_parts(drive_state_ptr(), len) };
+        for i in 0..4 {
+            let w = f[36 + i * 8 + 3];
+            if w.is_finite() {
+                self.wheel_rotation[i] += w * PHYSICS_STEP;
+            }
+        }
+    }
+
+    pub fn read_state(&mut self) {
+        let len = drive_state_len();
+        if len < 88 {
+            return;
+        }
+        let f = unsafe { std::slice::from_raw_parts(drive_state_ptr(), len) };
+        if !f[0].is_finite() || !f[1].is_finite() || !f[2].is_finite() {
+            return;
+        }
+        let signs = [-1.0f32, 1.0, -1.0, 1.0];
+        let mut cols = [0.0f32; 16];
+        for i in 0..16 {
+            cols[i] = f[72 + i] * signs[i % 4] * signs[i / 4];
+        }
+        let mut body = [0.0f32; 16];
+        for i in 0..16 {
+            body[i] = f[8 + i] * signs[i % 4] * signs[i / 4];
+        }
+        body[12] += f[0];
+        body[14] += f[2];
+        // Floating origin (matches drive-physics.js: f[84] is -native_x, so +f[0] centers at x=0, z=0)
+        cols[12] += f[0];
+        cols[14] += f[2];
+
+        let old_side = self.telemetry.side_speed_mps;
+        self.telemetry = DriveTelemetry {
+            native_pos: Vec3::new(f[0], f[1], f[2]),
+            speed_mps: f[5],
+            side_speed_mps: f[3],
+            local_vertical_speed: f[4],
+            acc_g: if len >= 159 { [f[156], f[157], f[158]] } else { [0.0; 3] },
+            steer_norm: f[24],
+            yaw_rate: f[31],
+            rpm: f[6],
+            gear: if f[34] != 0.0 { self.telemetry.gear } else { (f[7] as i32) - 1 },
+            heading: f[16].atan2(f[18]),
+            body_pitch: f[17].clamp(-1.0, 1.0).asin(),
+            body_roll: (-f[9]).atan2(f[13]),
+            steer_angle: (f[24] * f[32].max(1.0)).to_radians(),
+            brake_pedal: f[27],
+            throttle: drive_engine_throttle(),
+            turbo: f[29],
+            gas_pedal: f[26],
+            fuel: f[28],
+            shifting: f[34] != 0.0,
+            graphics_matrix: Mat4::from_cols_array(&cols),
+            // Rear hub translations use the graphics-local native axes.
+            rear_axle: (len >= 152).then(|| Vec3::new(
+                -(f[132] + f[148]) * 0.5,
+                (f[133] + f[149]) * 0.5,
+                -(f[134] + f[150]) * 0.5,
+            )),
+            upright: f[13] > 0.0,
+            wheels: std::array::from_fn(|i| {
+                let n = 36 + i * 8;
+                [f[n], f[n + 1], f[n + 2], f[n + 3], if f[n + 7] > 0.0 { 1.0 } else { 0.0 }, f[n + 4]]
+            }),
+            limiter_active: f[69] > 0.0,
+            brake_lock: f[43].max(f[51]).max(f[59]).max(f[67]),
+            lateral_acceleration: (f[3] - old_side) / PHYSICS_STEP + f[5] * f[31],
+            wheel_hub: std::array::from_fn(|i| {
+                if len >= 152 { Mat4::from_cols_slice(&f[88 + i * 16..104 + i * 16]) } else { Mat4::IDENTITY }
+            }),
+            wheel_rotation: self.wheel_rotation,
+            body_matrix: Mat4::from_cols_array(&body),
+        };
+    }
+}

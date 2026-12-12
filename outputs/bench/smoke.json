@@ -1,0 +1,113 @@
+{
+  "label": "smoke",
+  "url": "http://127.0.0.1:8781/",
+  "window": [
+    1440,
+    900
+  ],
+  "dpr": 2,
+  "seconds": 3,
+  "rounds": 1,
+  "drive": false,
+  "limit": {
+    "before": "120",
+    "after": "0"
+  },
+  "env": {
+    "gpu": "apple metal-3",
+    "canvas": [
+      2880,
+      1800
+    ],
+    "internal": [
+      1920,
+      1200
+    ],
+    "timestamps": true
+  },
+  "chrome": "158.0.8127.108",
+  "noise": {
+    "base_fps_aralik": 2.8,
+    "base_gpu_ms_aralik": 0
+  },
+  "rows": [
+    {
+      "kosul": "base",
+      "fps": 33.7,
+      "p50_ms": 32.9,
+      "p95_ms": 55.3,
+      "gpu_ms": 0,
+      "ana_ms": 0,
+      "d_gpu_ms": "",
+      "d_fps": "",
+      "anlamli": ""
+    },
+    {
+      "kosul": "R35 opak",
+      "fps": 39.8,
+      "p50_ms": 19.5,
+      "p95_ms": 49.4,
+      "gpu_ms": 0,
+      "ana_ms": 0,
+      "d_gpu_ms": 0,
+      "d_fps": 6.2,
+      "anlamli": "evet"
+    },
+    {
+      "kosul": "fsr",
+      "fps": 26.2,
+      "p50_ms": 33.3,
+      "p95_ms": 49.3,
+      "gpu_ms": 0,
+      "ana_ms": 0,
+      "d_gpu_ms": 0,
+      "d_fps": -7.4,
+      "anlamli": "evet"
+    }
+  ],
+  "errors": [],
+  "raw": {
+    "base": [
+      {
+        "n": 117,
+        "fps": 33.65356957947418,
+        "p50": 31.200000000000728,
+        "p95": 55.099999999998545,
+        "span": 0,
+        "main": 0,
+        "profFrames": 0
+      },
+      {
+        "n": 200,
+        "fps": 30.868484820422577,
+        "p50": 32.89999999999782,
+        "p95": 55.30000000000291,
+        "span": 0,
+        "main": 0,
+        "profFrames": 0
+      }
+    ],
+    "R35 opak": [
+      {
+        "n": 120,
+        "fps": 39.81948500132733,
+        "p50": 19.5,
+        "p95": 49.39999999999782,
+        "span": 0,
+        "main": 0,
+        "profFrames": 0
+      }
+    ],
+    "fsr": [
+      {
+        "n": 71,
+        "fps": 26.234111735146307,
+        "p50": 33.29999999999927,
+        "p95": 49.29999999999927,
+        "span": 0,
+        "main": 0,
+        "profFrames": 0
+      }
+    ]
+  }
+}

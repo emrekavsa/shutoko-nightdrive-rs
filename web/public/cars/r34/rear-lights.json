@@ -1,0 +1,106 @@
+{
+  "source": "Original R34 data/lights.ini",
+  "sha256": "b9dce6824b8e1d92b56dc0e5fdc48d14c73621a0c7c218fb844ad197bb43a7f1",
+  "emissiveScale": 0.02,
+  "scaleNote": "Browser exposure calibration, not a native AC/CSP radiometric conversion. Source RGB and on/off ratios retained.",
+  "profiles": [
+    {
+      "name": "Refletor_A",
+      "type": "head",
+      "on": [
+        3.0,
+        3.0,
+        3.0
+      ],
+      "off": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Lamp_A",
+      "type": "head",
+      "on": [
+        5.0,
+        5.0,
+        5.0
+      ],
+      "off": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Refletor_B",
+      "type": "head",
+      "on": [
+        130.0,
+        130.0,
+        130.0
+      ],
+      "off": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Lamp_B",
+      "type": "head",
+      "on": [
+        450.0,
+        450.0,
+        450.0
+      ],
+      "off": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Taillights_Refletor_2",
+      "type": "tail",
+      "on": [
+        85.0,
+        0.0,
+        0.0
+      ],
+      "off": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Taillights_Refletor",
+      "type": "brake",
+      "on": [
+        600.0,
+        20.0,
+        0.0
+      ],
+      "off": [
+        100.0,
+        20.0,
+        0.0
+      ]
+    },
+    {
+      "name": "lLight_Brake_Center",
+      "type": "brake",
+      "on": [
+        200.0,
+        0.0,
+        0.0
+      ],
+      "off": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ]
+}

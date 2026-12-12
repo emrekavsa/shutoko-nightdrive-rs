@@ -1,0 +1,6 @@
+Copyright (C) 2024 Peter Boese - All Rights Reserved
+
+Pure is a weather and graphics modification for Custom Shaders Patch.
+Peter Boese is the intellectual property owner of the "Pure" modification for "Custom Shaders Patch".
+You may use it and modify it for your own needs.
+You are not allowed to share or distribute it!

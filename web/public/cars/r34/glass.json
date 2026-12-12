@@ -1,0 +1,110 @@
+{
+  "glass": {
+    "shader": "ksPerPixelReflection",
+    "properties": {
+      "ksAmbient": 0.30000001192092896,
+      "ksDiffuse": 0.30000001192092896,
+      "ksSpecular": 1.0,
+      "ksSpecularEXP": 250.0,
+      "ksEmissive": 0.0,
+      "ksAlphaRef": 0.0,
+      "fresnelC": 0.10000000149011612,
+      "fresnelEXP": 2.5,
+      "isAdditive": 0.0,
+      "fresnelMaxLevel": 0.6000000238418579
+    },
+    "texture": "glass_d.dds",
+    "sourceSha256": "e21901a0d5816a18005fbe1657a2a54c7102da9037067e18e970f9cb26f24a7a",
+    "rgbaSha256": "ab76083279d9856fe77e1ed3e5fa88a70519fc0dfe62cc802e3f06a611bf7e0e",
+    "size": [
+      16,
+      16
+    ],
+    "alpha": {
+      "min": 100,
+      "max": 100,
+      "zeroFraction": 0.0,
+      "mean": 100.0
+    }
+  },
+  "Glass_Dials": {
+    "shader": "ksPerPixelReflection",
+    "properties": {
+      "ksAmbient": 0.10000000149011612,
+      "ksDiffuse": 0.10000000149011612,
+      "ksSpecular": 0.800000011920929,
+      "ksSpecularEXP": 250.0,
+      "ksEmissive": 0.0,
+      "ksAlphaRef": 0.0,
+      "fresnelC": 0.05000000074505806,
+      "fresnelEXP": 2.5,
+      "isAdditive": 0.0,
+      "fresnelMaxLevel": 0.30000001192092896
+    },
+    "texture": "SmallGlass.dds",
+    "sourceSha256": "907aa495c637ceafec881b1457e0afea2d25ed203ff61aa187ca9ff6d6e35135",
+    "rgbaSha256": "a102ccd344cd57ee1f25bd3e72a5643ed4397350dadc738c0a67ac03eb283c96",
+    "size": [
+      16,
+      256
+    ],
+    "alpha": {
+      "min": 65,
+      "max": 65,
+      "zeroFraction": 0.0,
+      "mean": 65.0
+    }
+  },
+  "INT_Windows": {
+    "shader": "ksWindscreen",
+    "properties": {
+      "ksAmbient": 0.44999998807907104,
+      "ksDiffuse": 0.44999998807907104,
+      "ksSpecular": 0.0,
+      "ksSpecularEXP": 10.0,
+      "ksEmissive": 0.0,
+      "ksAlphaRef": 0.5
+    },
+    "texture": "INTERNAL_glass.dds",
+    "sourceSha256": "24f915f2807e9f3761a5b25d33b48b5ea4c7a38f0a8aa3c8bf5587e94d18e6ed",
+    "rgbaSha256": "c993c9a6d687b6d74d96a2d5f306ec009ad9e5437bafea1970ca95aba842e40b",
+    "size": [
+      1024,
+      1024
+    ],
+    "alpha": {
+      "min": 0,
+      "max": 91,
+      "zeroFraction": 0.009356498718261719,
+      "mean": 11.417879104614258
+    }
+  },
+  "window": {
+    "shader": "ksPerPixelReflection",
+    "properties": {
+      "ksAmbient": 0.20000000298023224,
+      "ksDiffuse": 0.20000000298023224,
+      "ksSpecular": 1.0,
+      "ksSpecularEXP": 650.0,
+      "ksEmissive": 0.0,
+      "ksAlphaRef": 0.0,
+      "fresnelC": 0.10000000149011612,
+      "fresnelEXP": 2.5,
+      "isAdditive": 0.0,
+      "fresnelMaxLevel": 0.699999988079071
+    },
+    "texture": "window tinted.dds",
+    "sourceSha256": "abb2d461a3482d108c5447f1fabfd4b946c95685d387b7308949d536d1ef4a03",
+    "rgbaSha256": "890d48baa523d6472f215e9f127add500fbb1571a82f03a867c4699ca79e9a22",
+    "size": [
+      32,
+      32
+    ],
+    "alpha": {
+      "min": 213,
+      "max": 213,
+      "zeroFraction": 0.0,
+      "mean": 213.0
+    }
+  }
+}

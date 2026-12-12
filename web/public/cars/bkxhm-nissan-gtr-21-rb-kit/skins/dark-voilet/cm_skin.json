@@ -1,0 +1,63 @@
+{
+  "calipers": {
+    "enabled": true,
+    "colors": [
+      "#565454"
+    ]
+  },
+  "carPaint": {
+    "complex": true,
+    "reflection": 0.91,
+    "gloss": 0.94300000000000006,
+    "specular": 0.528,
+    "color": "#FF0C0019",
+    "flakes": 1.0,
+    "enabled": true
+  },
+  "leather": {
+    "enabled": true,
+    "colors": [
+      "#161616"
+    ]
+  },
+  "leather2": {
+    "enabled": true,
+    "colors": [
+      "#1C1C1C"
+    ]
+  },
+  "leather3": {
+    "enabled": true,
+    "colors": [
+      "#161616"
+    ]
+  },
+  "leatherColored": {
+    "enabled": false,
+    "colors": [
+      "#FFFFFF"
+    ]
+  },
+  "licensePlate": {
+    "style": "Europe"
+  },
+  "rims": {
+    "enabled": true,
+    "colors": [
+      "#0C0C0C"
+    ]
+  },
+  "trimming1": {
+    "enabled": true,
+    "colors": [
+      "#6206E2"
+    ]
+  },
+  "windows": {
+    "alpha": 0.23,
+    "enabled": false,
+    "colors": [
+      "#A9EBFC"
+    ]
+  }
+}

@@ -1,0 +1,300 @@
+{
+  "schema": 1,
+  "description": "Preserved source files; runtime conversion status is tracked in the RE audit.",
+  "files": [
+    {
+      "path": "extension/ext_config.ini",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/extension/ext_config.ini",
+      "bytes": 26057,
+      "sha256": "d598785066abafeb90a8062ff5fb02f87f4956158bb7ca07f1e69fc2588cbe41"
+    },
+    {
+      "path": "extension/pbr.ini",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/extension/pbr.ini",
+      "bytes": 1357,
+      "sha256": "ba66ef09166785ebef3bd0cc41a21ae22c989cb6effcde0beb2937be89262f52"
+    },
+    {
+      "path": "sfx/GUIDs.txt",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/sfx/GUIDs.txt",
+      "bytes": 5026,
+      "sha256": "2b40b6242c890af7ce10368c6b973bf38281f8226e847a2294345e3635e37128"
+    },
+    {
+      "path": "sfx/bkXHM_nissan_gtr_21_RB_KIT.bank",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/sfx/bkXHM_nissan_gtr_21_RB_KIT.bank",
+      "bytes": 18256288,
+      "sha256": "9ef9deec72ca909e472fa33ce3d1d6a48e27b6b1119be9c0530ace71ca073555"
+    },
+    {
+      "path": "texture/flames/1.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/1.png",
+      "bytes": 77185,
+      "sha256": "601dd0bad78d719a2513ba49059269bee0b46a613081b3864b94ffe3b02cc5bd"
+    },
+    {
+      "path": "texture/flames/10.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/10.png",
+      "bytes": 315966,
+      "sha256": "4f787bbe85c887dfc662ac48d9dec0ba7d93c4dff0702ac8b18d72078c6dca7b"
+    },
+    {
+      "path": "texture/flames/2.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/2.png",
+      "bytes": 90692,
+      "sha256": "6d99dfd141d17ea8077aac9430d591f351ffb7ef48afb67fda9757d286973956"
+    },
+    {
+      "path": "texture/flames/3.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/3.png",
+      "bytes": 82577,
+      "sha256": "3b0c8177a69c5a7d875703f951800379579e0277a5729ccdf0fbb170ed894298"
+    },
+    {
+      "path": "texture/flames/5.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/5.png",
+      "bytes": 101589,
+      "sha256": "0f746f61950cf7239a085dfe5b98be3f7fe9c0072a931882a46359d522893c43"
+    },
+    {
+      "path": "texture/flames/7.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/7.png",
+      "bytes": 31786,
+      "sha256": "b4bbd3595fc899aa586623ecc3ed8dc34b0a4fb69622c179fbda62db854ed129"
+    },
+    {
+      "path": "texture/flames/8.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/8.png",
+      "bytes": 9967,
+      "sha256": "3cfc0c971b280474c3244fd95bf932229e3054e6ca1a8aa54ba198482410ce6b"
+    },
+    {
+      "path": "texture/flames/9.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/9.png",
+      "bytes": 218205,
+      "sha256": "f6c7097cd8340c1fc02b3ac135f8ee32f093944453551bf4794baf69d2467b9b"
+    },
+    {
+      "path": "texture/flames/f2.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/f2.dds",
+      "bytes": 5584,
+      "sha256": "64e45a3b772847743f8bd13749e648283ad49c2f137ecd345078f39f976fb0e9"
+    },
+    {
+      "path": "texture/flames/f3.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/f3.dds",
+      "bytes": 4224,
+      "sha256": "8aee8919af51d314bcb4c2fb32204166c04cb05a1a7d7ede7b60a5cbbf2fcc9a"
+    },
+    {
+      "path": "texture/flames/f4.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/f4.dds",
+      "bytes": 5584,
+      "sha256": "8cbfe1256c96e5295ba47de6c9050422294a4ac0b31334771012bea0ab94da56"
+    },
+    {
+      "path": "texture/flames/flames/1.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/1.png",
+      "bytes": 77185,
+      "sha256": "601dd0bad78d719a2513ba49059269bee0b46a613081b3864b94ffe3b02cc5bd"
+    },
+    {
+      "path": "texture/flames/flames/10.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/10.png",
+      "bytes": 315966,
+      "sha256": "4f787bbe85c887dfc662ac48d9dec0ba7d93c4dff0702ac8b18d72078c6dca7b"
+    },
+    {
+      "path": "texture/flames/flames/2.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/2.png",
+      "bytes": 90692,
+      "sha256": "6d99dfd141d17ea8077aac9430d591f351ffb7ef48afb67fda9757d286973956"
+    },
+    {
+      "path": "texture/flames/flames/3.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/3.png",
+      "bytes": 82577,
+      "sha256": "3b0c8177a69c5a7d875703f951800379579e0277a5729ccdf0fbb170ed894298"
+    },
+    {
+      "path": "texture/flames/flames/5.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/5.png",
+      "bytes": 101589,
+      "sha256": "0f746f61950cf7239a085dfe5b98be3f7fe9c0072a931882a46359d522893c43"
+    },
+    {
+      "path": "texture/flames/flames/7.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/7.png",
+      "bytes": 31786,
+      "sha256": "b4bbd3595fc899aa586623ecc3ed8dc34b0a4fb69622c179fbda62db854ed129"
+    },
+    {
+      "path": "texture/flames/flames/8.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/8.png",
+      "bytes": 9967,
+      "sha256": "3cfc0c971b280474c3244fd95bf932229e3054e6ca1a8aa54ba198482410ce6b"
+    },
+    {
+      "path": "texture/flames/flames/9.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/9.png",
+      "bytes": 218205,
+      "sha256": "f6c7097cd8340c1fc02b3ac135f8ee32f093944453551bf4794baf69d2467b9b"
+    },
+    {
+      "path": "texture/flames/flames/f2.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/f2.dds",
+      "bytes": 5584,
+      "sha256": "64e45a3b772847743f8bd13749e648283ad49c2f137ecd345078f39f976fb0e9"
+    },
+    {
+      "path": "texture/flames/flames/f3.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/f3.dds",
+      "bytes": 4224,
+      "sha256": "8aee8919af51d314bcb4c2fb32204166c04cb05a1a7d7ede7b60a5cbbf2fcc9a"
+    },
+    {
+      "path": "texture/flames/flames/f4.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/f4.dds",
+      "bytes": 5584,
+      "sha256": "8cbfe1256c96e5295ba47de6c9050422294a4ac0b31334771012bea0ab94da56"
+    },
+    {
+      "path": "texture/flames/flames/l3.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/l3.dds",
+      "bytes": 16512,
+      "sha256": "019119a0a87da4e8e16f75270bc00107242844ee4398dc339fd53850b4fc636d"
+    },
+    {
+      "path": "texture/flames/flames/l4.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/l4.dds",
+      "bytes": 16512,
+      "sha256": "d0ccfc1fb668a6f13a86b93de3bea06f868f9e87ba207a28d0307e1a9b575ead"
+    },
+    {
+      "path": "texture/flames/flames/l6.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/l6.dds",
+      "bytes": 16512,
+      "sha256": "16f75b14b788ade534d852451ff36a53baf0fc20209f6aee14398d4764d5760d"
+    },
+    {
+      "path": "texture/flames/flames/x0.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/x0.dds",
+      "bytes": 1398256,
+      "sha256": "87b9ec08d74f68e9095c945df55350cb4be578116398dc43ce27925442b81fdf"
+    },
+    {
+      "path": "texture/flames/flames/x1.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/x1.dds",
+      "bytes": 1398256,
+      "sha256": "6d6a88b87ec8a5fc01355a96bce5401960cce9d49223624b7502cba2f05131de"
+    },
+    {
+      "path": "texture/flames/flames/x5.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/x5.dds",
+      "bytes": 1398256,
+      "sha256": "a33fd685aa9de015bcf6803dfe276032f57fe2a18bd9036242bd7dc4bd632d12"
+    },
+    {
+      "path": "texture/flames/flames/x7.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/x7.dds",
+      "bytes": 1398256,
+      "sha256": "27cd1af2c42017e353be2399e749db6dc1bea21b61f62a36ef8edb796ce132d5"
+    },
+    {
+      "path": "texture/flames/flames/x8.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/flames/x8.dds",
+      "bytes": 1398256,
+      "sha256": "3a7c5bb737b5e9a8c80b098a5daa4506f3f1a6f3bf12df25547001224853ed71"
+    },
+    {
+      "path": "texture/flames/l3 - copia.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/l3 - copia.dds",
+      "bytes": 16512,
+      "sha256": "019119a0a87da4e8e16f75270bc00107242844ee4398dc339fd53850b4fc636d"
+    },
+    {
+      "path": "texture/flames/l3.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/l3.dds",
+      "bytes": 16512,
+      "sha256": "019119a0a87da4e8e16f75270bc00107242844ee4398dc339fd53850b4fc636d"
+    },
+    {
+      "path": "texture/flames/l4 - copia.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/l4 - copia.dds",
+      "bytes": 16512,
+      "sha256": "d0ccfc1fb668a6f13a86b93de3bea06f868f9e87ba207a28d0307e1a9b575ead"
+    },
+    {
+      "path": "texture/flames/l4.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/l4.dds",
+      "bytes": 16512,
+      "sha256": "d0ccfc1fb668a6f13a86b93de3bea06f868f9e87ba207a28d0307e1a9b575ead"
+    },
+    {
+      "path": "texture/flames/l6.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/l6.dds",
+      "bytes": 16512,
+      "sha256": "16f75b14b788ade534d852451ff36a53baf0fc20209f6aee14398d4764d5760d"
+    },
+    {
+      "path": "texture/flames/x0 - copia.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x0 - copia.dds",
+      "bytes": 16512,
+      "sha256": "0f325dcf44151adc088ee9babcd592ac343350ec9f3a830a04e9ccc314f1b8b4"
+    },
+    {
+      "path": "texture/flames/x0.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x0.dds",
+      "bytes": 1398256,
+      "sha256": "87b9ec08d74f68e9095c945df55350cb4be578116398dc43ce27925442b81fdf"
+    },
+    {
+      "path": "texture/flames/x1 - copia.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x1 - copia.dds",
+      "bytes": 16512,
+      "sha256": "17abf95bfdebefa4bfe62f6322848e95cdaf44c9d6ec77fb8b9fe256280a6b8d"
+    },
+    {
+      "path": "texture/flames/x1.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x1.dds",
+      "bytes": 1398256,
+      "sha256": "6d6a88b87ec8a5fc01355a96bce5401960cce9d49223624b7502cba2f05131de"
+    },
+    {
+      "path": "texture/flames/x5 - copia.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x5 - copia.dds",
+      "bytes": 16512,
+      "sha256": "6276231249678def47d017ca1125e21bdd1620da908c8b0a4b837535e7b449cf"
+    },
+    {
+      "path": "texture/flames/x5.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x5.dds",
+      "bytes": 1398256,
+      "sha256": "a33fd685aa9de015bcf6803dfe276032f57fe2a18bd9036242bd7dc4bd632d12"
+    },
+    {
+      "path": "texture/flames/x7.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x7.dds",
+      "bytes": 1398256,
+      "sha256": "27cd1af2c42017e353be2399e749db6dc1bea21b61f62a36ef8edb796ce132d5"
+    },
+    {
+      "path": "texture/flames/x8.dds",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/texture/flames/x8.dds",
+      "bytes": 1398256,
+      "sha256": "3a7c5bb737b5e9a8c80b098a5daa4506f3f1a6f3bf12df25547001224853ed71"
+    },
+    {
+      "path": "ui/badge.png",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/ui/badge.png",
+      "bytes": 14666,
+      "sha256": "45e4166a1004a66e79fabc14af0d89459024a16ed0a6d491984b54a460446858"
+    },
+    {
+      "path": "ui/ui_car.json",
+      "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/ui/ui_car.json",
+      "bytes": 9425,
+      "sha256": "9268b3fe315a467fcb0934f6f9c0eb960245780e6fd289f31db402d06d3dea7b"
+    }
+  ]
+}

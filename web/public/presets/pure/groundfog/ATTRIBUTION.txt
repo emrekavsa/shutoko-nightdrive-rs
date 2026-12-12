@@ -1,0 +1,5 @@
+smoke3D.r8 is a 256^3 R8 UNORM conversion of Pure 3.59 Lowres' GroundFog smoke3D.dds (256^3 R16F).
+The original volume is by Peter Boese and credits aeron203; licensed under Creative Commons Attribution (CC BY).
+The source package identifies the original artwork at https://www.thingiverse.com/thing:27230
+and the creator's designs at https://www.thingiverse.com/aeron203/designs.
+Conversion source: scripts/re/pure/unpack_groundfog_volume.py

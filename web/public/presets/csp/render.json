@@ -1,0 +1,288 @@
+{
+  "version": 1,
+  "cspVersion": "0.3.0-preview342",
+  "scope": "Readable base WeatherFX shader kernels and Pure neutral deep-night update math; not native CSP DLL/CBE/YEBIS.",
+  "downsample": {
+    "offsets": [
+      [
+        -1.0,
+        1.0
+      ],
+      [
+        1.0,
+        1.0
+      ],
+      [
+        -1.0,
+        -1.0
+      ],
+      [
+        1.0,
+        -1.0
+      ],
+      [
+        -2.0,
+        2.0
+      ],
+      [
+        0.0,
+        2.0
+      ],
+      [
+        2.0,
+        2.0
+      ],
+      [
+        -2.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0
+      ],
+      [
+        2.0,
+        0.0
+      ],
+      [
+        -2.0,
+        -2.0
+      ],
+      [
+        0.0,
+        -2.0
+      ],
+      [
+        2.0,
+        -2.0
+      ]
+    ],
+    "weights": [
+      0.125,
+      0.125,
+      0.125,
+      0.125,
+      0.0555555,
+      0.0555555,
+      0.0555555,
+      0.0555555,
+      0.0555555,
+      0.0555555,
+      0.0555555,
+      0.0555555,
+      0.0555555
+    ]
+  },
+  "upsample": {
+    "offsets": [
+      [
+        -1,
+        1
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        1
+      ],
+      [
+        -1,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ],
+      [
+        -1,
+        -1
+      ],
+      [
+        0,
+        -1
+      ],
+      [
+        1,
+        -1
+      ]
+    ],
+    "weights": [
+      0.0625,
+      0.125,
+      0.0625,
+      0.125,
+      0.25,
+      0.125,
+      0.0625,
+      0.125,
+      0.0625
+    ]
+  },
+  "luminance": [
+    0.2126,
+    0.7152,
+    0.0722
+  ],
+  "pureExposureLut": [
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      1.0,
+      1.0
+    ],
+    [
+      0.02,
+      0.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      1.0,
+      1.0
+    ],
+    [
+      0.05,
+      0.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      1.0,
+      0.55
+    ],
+    [
+      0.063,
+      0.1,
+      0.0,
+      1.0,
+      0.9,
+      0.0,
+      1.0,
+      0.35
+    ],
+    [
+      0.075,
+      0.2,
+      0.0,
+      1.0,
+      0.6,
+      0.0,
+      0.95,
+      0.15
+    ],
+    [
+      0.087,
+      0.6,
+      0.0,
+      1.0,
+      0.3,
+      0.0,
+      0.9,
+      0.0
+    ],
+    [
+      0.1,
+      0.9,
+      0.0,
+      1.0,
+      0.15,
+      0.05,
+      0.8,
+      0.0
+    ],
+    [
+      0.15,
+      1.0,
+      0.0,
+      0.75,
+      0.05,
+      0.15,
+      0.65,
+      0.0
+    ],
+    [
+      0.2,
+      0.5,
+      0.1,
+      0.25,
+      0.0,
+      0.3,
+      0.4,
+      0.0
+    ],
+    [
+      0.3,
+      0.25,
+      0.7,
+      0.0,
+      0.0,
+      0.6,
+      0.2,
+      0.0
+    ],
+    [
+      0.5,
+      0.05,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.05,
+      0.0
+    ],
+    [
+      1.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ]
+  ],
+  "pureDefaults": {
+    "style": 1,
+    "photorealistic": 0.5,
+    "softlook": 0.5,
+    "hybridYebisCbeMix": 0.5,
+    "minimumExposure": 0.03,
+    "fixedExposure": 0.2,
+    "superExposure": 0.35
+  },
+  "hostAdapters": {
+    "measurement": "32x32 log-luma GPU reduction, 1 pixel async readback at <=4Hz; raw HDR differs from CSP limited-tonemap AE and original Pure CBE.",
+    "exposureCalibration": "Pure scalar .2 corresponds to host HDR scale .95. Actual source method5 mixes distinct YEBIS/CBE exposures and adds ambient-driven static bypass. Native sensors replaced by named GPU/ray/ambient adapters.",
+    "reflections": "Incremental local world cubemap; complete faces captured at one fixed native anchor, no native CSP reprojection.",
+    "colorSpace": "Explicit linear HDR -> sRGB -> Pure curve -> gamma -> inverse sRGB; OutputPass supplies the final single sRGB transfer."
+  },
+  "sha256": {
+    "extension/weather/base/shaders/pp_ae_1.fx": "dda039d26c1a730bc74eff9515caea47be38ef14c6df639db3851358ca2a9ef3",
+    "extension/weather/base/shaders/pp_bloom_downsample.fx": "9c5d3934f779b5161b13afbf7e9fc70ab23e1cf610899f777afe159ac25a836c",
+    "extension/weather/base/shaders/pp_bloom_upsample.fx": "8b0b70987056833618fa3d1b9aa61b32712fa56767365006485d681a9f7cdb52",
+    "extension/weather/base/shaders/pp_gamma.fx": "177be90ed7d514472cc1a5df2562808a3bba189443821258697401b5d879eaea",
+    "extension/weather/base/src/render_postprocessing.lua": "310ef86eddcfe53d62c7e2727919881022d8323340064cd44cbf7dad541a7725",
+    "extension/config/lighting_fx.ini": "298974a706efa4816ec6e00ee79670a8bc96e128d87484a7d5eb07df6b1739ec",
+    "extension/config/reflections_fx.ini": "e493167350f619fbc345f3296bce624a2bde021ec0d074cd9be17fd1e8db1d7e",
+    "extension/weather/base/src/light_pollution.lua": "ce6af9e89aea96fe7d43b67972183e1594839c033b23b8dd5c0062b84cd6d427",
+    "extension/weather/base/src/consts.lua": "e235a9ba2dd75643144ef9074aec4a9c558c9e51c980cc2411376d24f660279a",
+    "extension/internal/shader-libs/sky.hlsl": "7ac653a25594c88d31a95b452f55984f3263fb55b882fc375bd0d652697f6d67",
+    "Pure/system/cfg/ppfilters/purelcs_scripts/pure/pureLCS_screen.lua": "93908548f8ffb05c84fccfafe5e4209b0233757113e33e381c46e254789ae057",
+    "Pure/extension/config-ext/Pure/Skydome_sets/default/skydome_script_lcs.lua": "604b96a9c4b352208db6bdf8ad3adf45ffc88367b49fee6bd14574c9b0867e51",
+    "PureLCS/pure/pure_exposure.lua": "e1d541162d346affd432ae42dca96e81195ef758f7f9bc25d65ec71d53767e2a",
+    "PureLCS/pure/script/default_exposure_handling.lua": "11d2b8639d40506020b19662592c8923486ee00b0fd58b75b18e7dc473273996",
+    "PureLCS/pure/pure_camera.lua": "75dfb636c9d355910a1ff20c0884054f8d5533f00c6818f265acab3a20757172",
+    "PureLCS/pure/pp/tonemapping.fx": "336402bcb369d6c458758f1975eb3053c654381da55f386b189f6ee062d94862",
+    "PureLCS/pure/pp/postprocessing.lua": "fd250a11a7a8bd5f8a29819f68409e399717bce16e53396db4d5783d36df6c86"
+  }
+}

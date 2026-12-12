@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nightdrive · Cihaz müziği kurulumu</title>
+<style>
+body{max-width:38rem;margin:3rem auto;padding:0 1.25rem;color:#edf2f3;background:#101820;font:16px/1.6 system-ui}
+a{color:#b8d2da} code{color:#e5edd2}
+</style>
+<h1>Spotify</h1>
+<p>Oyunda albüm kapağını ve çalan şarkıyı görmek için yardımcıyı kendi bilgisayarında çalıştır.</p>
+<ol>
+  <li><a href="https://nodejs.org/">Node.js LTS</a> yükle.</li>
+  <li><a href="helper.mjs" download>helper.mjs</a> dosyasını indir. Windows'ta ayrıca <a href="windows-media.ps1" download>windows-media.ps1</a> dosyasını aynı klasöre indir. Windows dosyasının Özellikler penceresinde “Engellemeyi kaldır” görünüyorsa seç.</li>
+  <li>O klasörde Terminal veya PowerShell aç ve <code>node helper.mjs</code> çalıştır.</li>
+  <li>Oyunda Ayarlar → Spotify → Spotify’ı bağla. Bağladıktan sonra oyun sonraki açılışlarda kendiliğinden bağlanır. Tarayıcı yerel bağlantı izni sorarsa izin ver.</li>
+</ol>
+<p>Yalnız masaüstü Spotify algılanır (Mac ve Windows 10/11). macOS Otomasyon izni sorarsa Spotify erişimine izin ver.</p>
+</html>

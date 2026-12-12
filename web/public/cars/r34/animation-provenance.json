@@ -1,0 +1,22 @@
+{
+  "sourceArchive": "/Users/emrekavsa/Downloads/asw-nissan-gt-r-r34-hell-spec.7z",
+  "sourceEntry": "content/cars/Nissan_r34_hellspec/animations/radio.ksanim",
+  "sourceEntrySHA256": "ccc4d8ee90d603d2f09d4f9e8ce52e6450e995f5ec1a6cfdc9e6e37d944067f7",
+  "sourceFormat": "KSAnim v2; original float32 keyframes preserved as JSON numbers",
+  "clip": "radio",
+  "tracks": [
+    {
+      "name": "RADIO",
+      "frameCount": 101
+    },
+    {
+      "name": "DISPLAY_2",
+      "frameCount": 101
+    }
+  ],
+  "targetNodesPresentInCarGLB": {
+    "RADIO": false,
+    "DISPLAY_2": false
+  },
+  "runtime": "preserved in sidecar; intentionally not played because the source targets are absent from the exported model"
+}

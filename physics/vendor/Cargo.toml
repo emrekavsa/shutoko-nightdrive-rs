@@ -1,0 +1,8 @@
+[workspace]
+resolver="2"
+members=["crates/*"]
+[workspace.package]
+version="0.47.2"
+edition="2021"
+authors=["thesupersupersigma"]
+publish=false

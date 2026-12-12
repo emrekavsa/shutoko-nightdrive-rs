@@ -1,0 +1,24 @@
+{
+  "moon": {
+    "url": "/presets/pure/moon-normals.png",
+    "width": 512,
+    "height": 512,
+    "encoding": "RGB sphere/detail normal, alpha silhouette; not an albedo texture"
+  },
+  "stars": {
+    "url": "/presets/pure/stars-2k.webp",
+    "width": 2048,
+    "height": 1024,
+    "encoding": "Source raw RGB, equirectangular; reduced from 8192x4096 for browser GPU memory"
+  },
+  "moonDecodedRgbaSha256": "e206d235394cd3a7b709c4c9a64c567929bcbfc38efe5d9a12168220d7998c6f",
+  "sha256": {
+    "moon.dds": "e48734a5d3cf11917cd3cdbd571894f45b0d14af6f87fa95ebb09974dc448bae",
+    "starmap_8k.dds": "61c92e17d80385802880fb03f5231470c0eb64295fffafa611a1f2c96b77944e"
+  },
+  "hostAdapters": {
+    "starRotation": "Identity; original native date/location rotation unavailable.",
+    "moonPhase": "Existing full-moon view retained; native ephemeris/phase is not ported.",
+    "brightness": "Bounded night calibration, attenuated by source light-pollution formula."
+  }
+}

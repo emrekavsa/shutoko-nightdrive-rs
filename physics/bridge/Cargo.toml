@@ -1,0 +1,24 @@
+[package]
+name="shutoko-physics-bridge"
+version="0.1.0"
+edition="2021"
+license="GPL-3.0-or-later"
+[workspace]
+[lib]
+crate-type=["cdylib","rlib"]
+[dependencies]
+rustyac-physics={path="../vendor/rustyac-1.1.6/crates/rustyac-physics"}
+rustyac-content={path="../vendor/rustyac-1.1.6/crates/rustyac-content"}
+[profile.release]
+opt-level=3
+lto=true
+panic="abort"
+codegen-units=1
+
+[features]
+read-audit = []
+
+[[bin]]
+name = "read-audit"
+path = "src/bin/read-audit.rs"
+required-features = ["read-audit"]

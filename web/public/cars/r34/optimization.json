@@ -1,0 +1,45 @@
+{
+  "method": "Pixel-verified lossless WebP + raw Meshopt bufferViews (NONE filter; no quantization/reorder)",
+  "tools": {
+    "gltfTransform": "4.5.0",
+    "meshoptimizer": "1.2.0"
+  },
+  "preserved": [
+    "node names and hierarchy",
+    "pivots/local transforms",
+    "geometry/index order",
+    "skin joints,weights,inverse bind matrices",
+    "all animation channels",
+    "texture dimensions and decoded RGBA pixels"
+  ],
+  "assets": [
+    {
+      "asset": "car",
+      "sourceBytes": 23212088,
+      "bytes": 16293240,
+      "sourceSha256": "76f83a985d09b6a610ab1a95dcd73e5639349ad830c0f7bfbdc944f3bb8965da",
+      "sha256": "06c98313c8b84e19eb4f43497a08b062939e375c26cbddc7fb1433f60aec5311",
+      "geometryLossless": true,
+      "pixelsLossless": true,
+      "restoredNativeSkin": {
+        "mesh": "GEO_Gear_Skinned_Mesh",
+        "vertices": 619,
+        "joints": [
+          "Shift_1",
+          "Shift_2"
+        ],
+        "normalizedSourceWeightRatios": true,
+        "nativeInverseBindMatrices": true
+      }
+    },
+    {
+      "asset": "driver",
+      "sourceBytes": 13797096,
+      "bytes": 10192980,
+      "sourceSha256": "aaa010010659217ea02606f8b54e8cf6d46bcaa266b1218806615ade57a1375c",
+      "sha256": "350929413244d26adad3740d5fba54ad787cf63175737ad9a2ddb62fcb7b0463",
+      "geometryLossless": true,
+      "pixelsLossless": true
+    }
+  ]
+}

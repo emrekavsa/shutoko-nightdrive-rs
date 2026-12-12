@@ -1,0 +1,451 @@
+struct FrameUniform {
+    view_proj: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    native_pos: vec4<f32>,
+    headlight_pos: vec4<f32>,
+    headlight_dir: vec4<f32>,
+    car_lamps: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    car_lamps2: vec4<f32>,
+    car_lamps3: vec4<f32>,
+    car_discs: vec4<f32>,
+    hemi_sky: vec4<f32>,
+    hemi_ground: vec4<f32>,
+    moon_dir: vec4<f32>,
+    moon_rgb: vec4<f32>,
+    sun_rgb: vec4<f32>,
+    fog: vec4<f32>,
+    sky_top: vec4<f32>,
+    sky_bottom: vec4<f32>,
+    sky_pollution: vec4<f32>,
+    weather: vec4<f32>, // x = rain, y = wet, z = water_puddles, w = wiper_phase
+};
+
+// world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
+fn world_irradiance(n: vec3<f32>) -> vec3<f32> {
+    let h = mix(frame.hemi_ground.rgb, frame.hemi_sky.rgb, n.y * 0.5 + 0.5);
+    let m = frame.moon_rgb.rgb * max(dot(n, normalize(frame.moon_dir.xyz)), 0.0);
+    let s = frame.sun_rgb.rgb * max(dot(n, frame.sun_dir.xyz), 0.0);
+    return (h + m + s) / 3.14159265;
+}
+
+
+
+struct CarMaterialUniform {
+    base_color: vec4<f32>,   // rgba
+    emissive: vec4<f32>,     // rgb, w = roughness
+    pbr: vec4<f32>,          // x = metallic, y = alpha_test, z = decal_mode (skin3), w = is_mirror
+    paint: vec4<f32>,        // rgb = car paint color, w = is_glass
+    detail: vec4<f32>,       // x = detail_repeat, y = detail_amount, z = is_interior, w = unused
+    flags: vec4<f32>,        // normal map, metallic/roughness map, lamp kind, emission override
+    glass_optics: vec4<f32>, // IOR, F0, F90, thickness multiplier
+    glass_tint: vec4<f32>,   // profile fix, saturation, diffuse multiplier, stock opacity
+};
+
+struct CarTransformUniform {
+    model: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: FrameUniform;
+@group(0) @binding(3) var t_probe: texture_cube<f32>;
+@group(0) @binding(4) var s_probe: sampler;
+@group(0) @binding(5) var t_water: texture_2d<f32>;
+@group(0) @binding(8) var t_car_wet: texture_2d<f32>;
+
+// webgpu/cabin-lighting.js: cam izdüşümlü güneş/ay/lamba görünürlüğü ve 12×10×16 ortam ızgarası
+struct CabinUniform {
+    world_to_cabin: mat4x4<f32>,
+    amb_min: vec4<f32>,
+    amb_size: vec4<f32>,
+    params: vec4<f32>,
+    planes: array<vec4<f32>, 18>,
+    rects: array<vec4<f32>, 6>,
+};
+@group(0) @binding(9) var<uniform> cabin: CabinUniform;
+@group(0) @binding(10) var t_cabin_mask: texture_2d_array<f32>;
+@group(0) @binding(11) var t_cabin_amb: texture_3d<f32>;
+
+fn cabin_ambient(origin: vec3<f32>) -> f32 {
+    let uvw = (origin - cabin.amb_min.xyz) / cabin.amb_size.xyz;
+    return textureSampleLevel(t_cabin_amb, s_probe, uvw, 0.0).r;
+}
+
+// world-environment.js: Hemisphere (dolaylı, ortam ızgarasıyla çarpılır) + Moonlight/Sunlight (doğrudan, cam görünürlüğüyle çarpılır)
+fn cabin_irradiance(n: vec3<f32>, pos: vec3<f32>, ibl: vec3<f32>, ao: f32) -> vec3<f32> {
+    let hemi = mix(frame.hemi_ground.rgb, frame.hemi_sky.rgb, n.y * 0.5 + 0.5) / 3.14159265;
+    var direct = vec3<f32>(0.0);
+    if (dot(frame.moon_rgb.rgb, vec3<f32>(1.0)) > 0.0) {
+        let l = normalize(frame.moon_dir.xyz);
+        direct += frame.moon_rgb.rgb * max(dot(n, l), 0.0) * cabin_visibility(pos, l, 100000.0);
+    }
+    if (dot(frame.sun_rgb.rgb, vec3<f32>(1.0)) > 0.0) {
+        let l = frame.sun_dir.xyz;
+        direct += frame.sun_rgb.rgb * max(dot(n, l), 0.0) * cabin_visibility(pos, l, 100000.0);
+    }
+    return (hemi + ibl) * ao + direct / 3.14159265;
+}
+
+@group(1) @binding(0) var<uniform> mat: CarMaterialUniform;
+@group(1) @binding(1) var t_diffuse: texture_2d<f32>;
+@group(1) @binding(2) var s_diffuse: sampler;
+@group(1) @binding(3) var t_detail: texture_2d<f32>;
+@group(1) @binding(4) var t_normal: texture_2d<f32>;
+@group(1) @binding(5) var t_mr: texture_2d<f32>;
+
+@group(2) @binding(0) var<uniform> xform: CarTransformUniform;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) nrm: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) world_nrm: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) local_pos: vec3<f32>,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    let wp = (xform.model * vec4<f32>(in.pos, 1.0)).xyz;
+    let wn = normalize((xform.model * vec4<f32>(in.nrm, 0.0)).xyz);
+    var out: VsOut;
+    out.clip_pos = frame.view_proj * vec4<f32>(wp, 1.0);
+    out.world_pos = wp;
+    out.world_nrm = wn;
+    out.uv = in.uv;
+    out.local_pos = in.pos;
+    return out;
+}
+
+fn perturb_normal(n: vec3<f32>, wp: vec3<f32>, uv: vec2<f32>, map_n: vec3<f32>) -> vec3<f32> {
+    let dp1 = dpdx(wp);
+    let dp2 = dpdy(wp);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = dp2perp * duv1.y + dp1perp * duv2.y;
+    let invmax = inverseSqrt(max(dot(t, t), dot(b, b)) + 1e-8);
+    return normalize(t * (map_n.x * invmax) + b * (map_n.y * invmax) + n * map_n.z);
+}
+
+fn dusk_env_sample(r: vec3<f32>) -> vec3<f32> {
+    let h = clamp(r.y, 0.0, 1.0);
+    let horizon = vec3<f32>(0.24, 0.18, 0.20);
+    let zenith = vec3<f32>(0.035, 0.045, 0.080);
+    let ground = vec3<f32>(0.035, 0.040, 0.052);
+    let sky = mix(horizon, zenith, pow(h, 0.5));
+    return select(ground, sky, r.y >= 0.0);
+}
+
+// Three.js EnvironmentNode: rough surfaces gather light toward their normal.
+fn env_spec(n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec3<f32> {
+    let rough2 = rough * rough;
+    let direction = normalize(mix(reflect(-v, n), n, rough2 * rough2));
+    let last_level = f32(textureNumLevels(t_probe) - 1u);
+    return textureSampleLevel(t_probe, s_probe, vec3<f32>(direction.x, -direction.y, direction.z), last_level * rough * (2.0 - rough)).rgb;
+}
+
+fn env_diffuse(n: vec3<f32>) -> vec3<f32> {
+    return textureSampleLevel(t_probe, s_probe, vec3<f32>(n.x, -n.y, n.z), f32(textureNumLevels(t_probe) - 1u)).rgb;
+}
+
+
+// mirror-water.js (CSP accRainMirrorDrops_ps): 4-octave moving raindrop field for side mirrors
+fn m_cell(id: vec2<f32>, seed: f32) -> vec4<f32> {
+    var p3 = fract(vec3<f32>(id.x + seed * 37.1, id.y + seed * 17.3, seed + id.x * 3.7) * 0.1031);
+    p3 += dot(p3, p3.yzx + 19.19);
+    return fract(vec4<f32>((p3.x + p3.y) * p3.z, (p3.x + p3.z) * p3.y, (p3.y + p3.z) * p3.x, p3.x + p3.y + p3.z));
+}
+
+fn m_noise(p_in: vec2<f32>, seed: f32) -> vec4<f32> {
+    let p = p_in * 4.0 + vec2<f32>(seed * 17.0);
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = m_cell(i, seed);
+    let b = m_cell(i + vec2<f32>(1.0, 0.0), seed);
+    let c = m_cell(i + vec2<f32>(0.0, 1.0), seed);
+    let d = m_cell(i + vec2<f32>(1.0, 1.0), seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn m_octave(base: vec2<f32>, amp: f32, rain: f32, seed: f32) -> vec2<f32> {
+    let n = m_noise(base * vec2<f32>(amp, amp * 0.05), seed).x * 8.0;
+    let i = floor(n);
+    let f = fract(n);
+    let j = i + 1.0;
+    let c1 = base * vec2<f32>(20.0 * amp, amp) + vec2<f32>(sin(3.0 * i), cos(7.0 * i));
+    let c2 = base * vec2<f32>(20.0 * amp, amp) + vec2<f32>(sin(3.0 * j), cos(7.0 * j));
+    let a = m_noise(c1, seed);
+    let b = m_noise(c2, seed);
+    let t = clamp((f - 0.1 * dot(a - b, vec4<f32>(1.0)) - 0.2) * (5.0 / 3.0), 0.0, 1.0);
+    let s = t * t * (3.0 - 2.0 * t);
+    let w = mix(a.w, b.w, s) * (0.7 + 0.3 * pow(clamp(rain, 0.0, 1.0), 0.4));
+    return vec2<f32>(clamp((w - 0.6) * 10.0, 0.0, 1.0), s);
+}
+
+// Opaque surfaces never discard, allowing early depth rejection.
+override SOLID_CAR: bool = false;
+// Only ordinary opaque, lit surfaces use the two specialized pipelines.
+override LIT_SURFACE: bool = false;
+override CABIN_RECEIVER: bool = false;
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let tex = textureSample(t_diffuse, s_diffuse, in.uv);
+
+    // Live mirror surface: sample HDR mirror render target directly (+ MirrorWater on side mirrors when raining)
+    if (!LIT_SURFACE && mat.pbr.w > 0.5) {
+        var muv = vec2<f32>(1.0 - in.uv.x, 1.0 - in.uv.y);
+        let rain = frame.weather.x;
+        // mat.pbr.w: 1 = interior_Mirror (kuru kalır), 2/3 = yan aynalar (yağmur alır)
+        if (mat.pbr.w > 1.5 && rain > 0.002) {
+            let seed = mat.pbr.w * 3.1;
+            var ruv = vec2<f32>(in.uv.x * 4.0, -in.uv.y);
+            ruv.y -= 0.5 * ((frame.camera_pos.w * 0.35) % 64.0);
+            let o1 = m_octave(ruv, 0.127, rain, seed);
+            let o2 = m_octave(ruv, 0.371, rain, seed);
+            let o3 = m_octave(ruv, 1.139, rain, seed);
+            let o4 = m_octave(ruv, 3.371, rain, seed);
+            let noise = 0.35 * (o1.x + o1.y * o2.x + o1.y * o3.x + o1.y * o1.y * o4.x);
+            let gate = smoothstep(0.0, 0.05, rain);
+            let drop_a = clamp(noise * (1.0 + rain) * gate, 0.0, 0.85);
+            let refract_off = vec2<f32>(o2.y - 0.5, o3.y - 0.5) * 0.025 * drop_a;
+            let sharp = textureSample(t_diffuse, s_diffuse, clamp(muv + refract_off, vec2<f32>(0.002), vec2<f32>(0.998))).rgb;
+            let blur = (
+                textureSample(t_diffuse, s_diffuse, clamp(muv + vec2<f32>(0.014, 0.024), vec2<f32>(0.002), vec2<f32>(0.998))).rgb +
+                textureSample(t_diffuse, s_diffuse, clamp(muv + vec2<f32>(-0.014, 0.024), vec2<f32>(0.002), vec2<f32>(0.998))).rgb +
+                textureSample(t_diffuse, s_diffuse, clamp(muv + vec2<f32>(0.014, -0.024), vec2<f32>(0.002), vec2<f32>(0.998))).rgb +
+                textureSample(t_diffuse, s_diffuse, clamp(muv + vec2<f32>(-0.014, -0.024), vec2<f32>(0.002), vec2<f32>(0.998))).rgb
+            ) * 0.25;
+            let col = mix(sharp, blur + frame.sky_top.rgb * 0.12, drop_a * 0.65) * vec3<f32>(0.7230, 0.7913, 0.8550);
+            return vec4<f32>(col, 1.0);
+        }
+        // car-model.js: MeshBasicMaterial({color: 0xdde6ee, toneMapped:false, map: hedef}) — sRGB 0xdde6ee doğrusal çarpan
+        let col = textureSample(t_diffuse, s_diffuse, muv).rgb * vec3<f32>(0.7230, 0.7913, 0.8550);
+        return vec4<f32>(col, 1.0);
+    }
+
+    // The projected LCD digits can be only a few pixels high. Integrate
+    // glyph coverage across the pixel, preserving straight alpha for blending.
+    if (!SOLID_CAR && mat.flags.w == 4.0) {
+        let dx = dpdx(in.uv);
+        let dy = dpdy(in.uv);
+        var coverage = 0.0;
+        var color = vec3<f32>(0.0);
+        for (var y = 0; y < 4; y++) {
+            for (var x = 0; x < 4; x++) {
+                let offset = (vec2<f32>(f32(x), f32(y)) + 0.5) / 4.0 - 0.5;
+                let glyph = textureSampleLevel(t_diffuse, s_diffuse, in.uv + dx * offset.x + dy * offset.y, 0.0);
+                coverage += glyph.a;
+                color += glyph.rgb * glyph.a;
+            }
+        }
+        let alpha = coverage / 16.0;
+        if (alpha < mat.pbr.y) { discard; }
+        return vec4<f32>(color / coverage * mat.emissive.rgb, alpha);
+    }
+
+    let alpha = tex.a * mat.base_color.a;
+    if (!SOLID_CAR && mat.pbr.y > 0.0 && alpha < mat.pbr.y) {
+        discard;
+    }
+
+    if (!LIT_SURFACE && mat.flags.w > 2.5) {
+        // interior_nav (car-model.js L1233, webgpu/materials.js L375): displayUv = fract(vMapUv)
+        // display_sampler ClampToEdge olduğu için [0,1] dışındaki GLB UV'leri fract() ile sarılır.
+        let nav_uv = fract(in.uv);
+        if (frame.car_lamps2.x > 0.5) {
+            let rcol = textureSample(t_detail, s_diffuse, nav_uv).rgb;
+            return vec4<f32>(rcol * 0.85, 1.0);
+        }
+        if (frame.car_lamps3.z > 0.5) {
+            let pcol = textureSample(t_diffuse, s_diffuse, nav_uv).rgb;
+            return vec4<f32>(pcol * 0.85, 1.0);
+        }
+    } else if (!LIT_SURFACE && mat.flags.w > 1.5) {
+        return vec4<f32>(tex.rgb * mat.emissive.rgb, alpha);
+    }
+    // Exhaust backfire flames (lamp_kind == 15): 0 cost when not firing
+    if (!SOLID_CAR && u32(mat.flags.z) == 15u) {
+        let fl = frame.car_lamps3.w;
+        if (fl <= 0.005) { discard; }
+        let along = clamp(in.uv.x, 0.0, 1.0);
+        let radial = abs(in.uv.y * 2.0 - 1.0);
+        let flicker = 0.78 + 0.22 * sin(frame.camera_pos.w * 75.0 + along * 14.0);
+        let core = (1.0 - smoothstep(0.0, 0.55, radial)) * (1.0 - smoothstep(0.0, 0.38, along));
+        let plume = (1.0 - smoothstep(0.0, 0.95, radial)) * smoothstep(0.0, 0.12, along) * (1.0 - smoothstep(0.25, 1.0, along));
+        let col = vec3<f32>(0.45, 0.72, 1.0) * core * 6.5 + vec3<f32>(1.0, 0.38, 0.06) * plume * 4.2;
+        let a = clamp((core + plume) * fl * flicker, 0.0, 1.0);
+        if (a < 0.01) { discard; }
+        return vec4<f32>(col * fl * flicker, a);
+    }
+    var n = normalize(in.world_nrm);
+    if (mat.flags.x > 0.5) {
+        let nm_tex = textureSample(t_normal, s_diffuse, in.uv);
+        let mn = normalize(nm_tex.xyz * 2.0 - 1.0);
+        n = perturb_normal(n, in.world_pos, in.uv, mn);
+    }
+    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    let ndotv = max(dot(n, v), 0.0);
+
+    // CSP smGlass opacity and the stock Kunos diffuse alpha from webgpu/materials.js.
+    var opacity = alpha;
+    let glass = !LIT_SURFACE && mat.paint.w > 0.5;
+    let sm_glass = glass && mat.glass_optics.x > 0.0;
+    if (glass) {
+        opacity = tex.a * mat.glass_tint.w;
+        if (sm_glass) {
+            let cos_v = clamp(abs(dot(n, v)), 0.0, 1.0);
+            let ior = mat.glass_optics.x;
+            let fresnel = mix(mat.glass_optics.y, mat.glass_optics.z, pow(1.0 - cos_v, 5.0));
+            let grazing = step(0.5, mat.glass_tint.x / max(cos_v, 1e-6));
+            let reflectance = pow(clamp(fresnel * (1.0 + grazing), 0.0, 1.0), 1.8);
+            let v_alpha = tex.a * 0.99;
+            let depth = pow(clamp(v_alpha - pow(v_alpha, 4.0), 0.0, 1.0), 0.84) * 0.61;
+            let thickness = depth * mat.glass_optics.w / max(1.0 - tex.a, 1e-7);
+            let cos_t = sqrt(max(0.0, 1.0 - (1.0 - cos_v * cos_v) / (ior * ior)));
+            let absorbed = 1.0 - exp(-thickness / max(cos_t, 0.001));
+            opacity = clamp(absorbed + (1.0 - absorbed) * reflectance + grazing, 0.0, 1.0);
+        }
+    }
+
+    // Body paint (skin3 black metallic * AO map) or standard diffuse
+    var albedo: vec3<f32>;
+    if (mat.pbr.z > 0.5 && mat.pbr.z < 1.5) {
+        // Skin AOBODY3 çıkartma-only (alfa = kapsam): alfa 0 gövde boyası, 1 çıkartma (materials.js decalMode)
+        albedo = mix(mat.paint.rgb, tex.rgb, tex.a);
+    } else {
+        albedo = tex.rgb * mat.base_color.rgb;
+    }
+
+    if (sm_glass) {
+        let luminance = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+        albedo = mix(vec3<f32>(luminance), albedo, mat.glass_tint.y) * mat.glass_tint.z;
+    }
+
+    // AC txDetail / acMaterialDetail in sRGB space (smooth suede grain matching map093-1.png)
+    if (mat.detail.y > 0.001) {
+        let d_tex = textureSample(t_detail, s_diffuse, in.uv * mat.detail.x);
+        let base_srgb = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+        let det_srgb = pow(max(d_tex.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+        // car-model.js applyAcMaterialDetail: mix(base, clamp(base*detail*2), amount)
+        let mixed_srgb = mix(base_srgb, clamp(base_srgb * det_srgb * 2.0, vec3<f32>(0.0), vec3<f32>(1.0)), mat.detail.y);
+        albedo = pow(max(mixed_srgb, vec3<f32>(0.0)), vec3<f32>(2.2));
+        if (mat.pbr.z > 1.5) {
+            // corbonHOOD (materials.js acDecalOverDetail): alfa 0 karbon detayı, 1 çıkartma
+            let decal_srgb = pow(max(tex.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+            albedo = pow(max(mix(clamp(det_srgb, vec3<f32>(0.0), vec3<f32>(1.0)), decal_srgb, tex.a), vec3<f32>(0.0)), vec3<f32>(2.2));
+        }
+    }
+
+    let is_interior = mat.detail.z > 0.5;
+    var rough = mat.emissive.w;
+    var metal = mat.pbr.x;
+    if (mat.flags.y > 0.5) {
+        let mr_tex = textureSample(t_mr, s_diffuse, in.uv);
+        rough = rough * mr_tex.g;
+        metal = metal * mr_tex.b;
+    }
+    rough = clamp(rough, 0.06, 1.0);
+    metal = clamp(metal, 0.0, 1.0);
+    // RainFX araç dış gövde ıslaklığı: 256x256 üstten CarWetness haritasından (car-wetness.js)
+    let wet_body = frame.weather.y;
+    if (!is_interior && !glass && wet_body > 0.001) {
+        let cuv = clamp(vec2<f32>(in.local_pos.x / 2.0 + 0.5, in.local_pos.z / 4.6 + 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+        let map_wet = textureSampleLevel(t_car_wet, s_diffuse, cuv, 0.0).r;
+        let w = max(map_wet, wet_body * 0.5);
+        rough = mix(rough, 0.04, w * 0.78);
+    }
+    // RainFX ön cam & yan cam damlaları: gerçek 2B ping-pong pfxWindscreen simülasyon dokusundan (t_water)
+    if (glass && frame.weather.x > 0.002) {
+        let wuv = clamp(in.uv, vec2<f32>(0.002), vec2<f32>(0.998));
+        let ws = textureSampleLevel(t_water, s_diffuse, wuv, 0.0);
+        let h_c = ws.b;
+        let wet_c = ws.a;
+        if (h_c > 0.015 || wet_c > 0.05) {
+            let eps = 1.0 / 512.0;
+            let h_x = textureSampleLevel(t_water, s_diffuse, clamp(wuv + vec2<f32>(eps, 0.0), vec2<f32>(0.002), vec2<f32>(0.998)), 0.0).b;
+            let h_y = textureSampleLevel(t_water, s_diffuse, clamp(wuv + vec2<f32>(0.0, eps), vec2<f32>(0.002), vec2<f32>(0.998)), 0.0).b;
+            let grad = vec2<f32>(h_x - h_c, h_y - h_c) * 18.0;
+            let drop_k = clamp(h_c * 1.4, 0.0, 1.0);
+            n = normalize(n + vec3<f32>(grad.x, grad.y, 0.0) * 0.45);
+            opacity = clamp(opacity + drop_k * 0.34 + wet_c * 0.06, 0.0, 0.94);
+            rough = mix(rough, 0.03, clamp(drop_k + wet_c * 0.5, 0.0, 1.0));
+        }
+    }
+
+    let has_surface = !glass && mat.glass_optics.w > 0.5;
+    let spec_k = select(1.0, mat.glass_optics.x, has_surface);
+    let f0 = mix(vec3<f32>(0.04 * spec_k), albedo, metal);
+    let f90 = mix(spec_k, 1.0, metal);
+    // Three.js bsdfs.glsl.js DFGApprox + multi-scatter IBL specular (mat siyah deri/plastikte (1-rough)^2 gibi %98 öldürmez, yağlı da parlamaz)
+    let dfg_r = rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let dfg_a004 = min(dfg_r.x * dfg_r.x, exp2(-9.28 * ndotv)) * dfg_r.x + dfg_r.y;
+    let fab = vec2<f32>(-1.04, 1.04) * dfg_a004 + dfg_r.zw;
+    let fss_ess = f0 * fab.x + vec3<f32>(f90 * fab.y);
+    let ems = 1.0 - (fab.x + fab.y);
+    let favg = f0 + (vec3<f32>(1.0) - f0) * (1.0 / 21.0);
+    let fms_ems = ems * fss_ess * favg / max(vec3<f32>(1.0) - favg * ems, vec3<f32>(0.001));
+    let ibl_spec_brdf = fss_ess + fms_ems;
+
+    // cabin-lighting.js: kabin alıcıları için ortam ızgarası (AO) + three computeSpecularOcclusion; diğer iç yüzeylerde eski kısma
+    let rx = select(mat.detail.w > 0.5, CABIN_RECEIVER, LIT_SURFACE) && cabin.params.x > 0.5;
+    let cabin_pos = (cabin.world_to_cabin * vec4<f32>(in.world_pos, 1.0)).xyz;
+    var env_cabin = select(1.0, 0.12, is_interior);
+    var cabin_ao = 1.0;
+    if (rx) {
+        cabin_ao = cabin_ambient(cabin_pos);
+        env_cabin = clamp(pow(ndotv + cabin_ao, exp2(-16.0 * rough - 1.0)) - 1.0 + cabin_ao, 0.0, 1.0);
+    }
+    // Three.js materialEnvIntensity uses the scene multiplier for envNode materials
+    // without their own envMap. Roof trim suppresses indirect specular in materials.js.
+    let env = env_spec(n, v, rough) * 0.55 * env_cabin;
+    let ibl = env_diffuse(n) * 0.55;
+    var amb = ibl + world_irradiance(n);
+    if (rx) { amb = cabin_irradiance(n, cabin_pos, ibl, cabin_ao); }
+    let indirect_specular = select(env * ibl_spec_brdf, vec3<f32>(0.0), !glass && mat.glass_optics.w > 1.5);
+    var lit = albedo * (1.0 - metal) * amb + indirect_specular;
+    // KHR_materials_clearcoat: ikinci, pürüzsüz yansıma katmanı (F0 0.04, kabinde kısık)
+    if (has_surface && mat.glass_optics.y > 0.001) {
+        let cc_rough = max(mat.glass_optics.z, 0.03);
+        let cc_f = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
+        let cc_dfg = cc_rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+        let cc_a004 = min(cc_dfg.x * cc_dfg.x, exp2(-9.28 * ndotv)) * cc_dfg.x + cc_dfg.y;
+        let cc_brdf = dot(vec2<f32>(0.04, 1.0), vec2<f32>(-1.04, 1.04) * cc_a004 + cc_dfg.zw);
+        let cc_ao = cabin_ao;
+        let coat = mat.glass_optics.y;
+        lit = lit * (1.0 - coat * cc_f) + coat * env_spec(n, v, cc_rough) * 0.55 * cc_ao * cc_brdf;
+    }
+
+    lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, 1.0, rx, cabin_pos);
+
+    let lamp = u32(mat.flags.z);
+    if (lamp > 0u) {
+        let mask = select(tex.rgb, vec3<f32>(1.0), mat.flags.w > 0.5);
+        var k = 0.0;
+        if (lamp <= 4u) {
+            k = frame.car_lamps[lamp - 1u];
+        } else if (lamp <= 8u) {
+            k = frame.car_lamps2[lamp - 5u];
+        } else if (lamp >= 20u && lamp <= 23u) {
+            // car-model.js brakeDiscs: emissiveIntensity = glow / R35_BRAKE_GLOW_MAX[0]
+            k = frame.car_discs[lamp - 20u];
+        } else {
+            // direksiyon vites LED'leri (car-model.js wheelShiftLeds: 2900/4500/5500/6500/7000 rpm)
+            let thr = array<f32, 5>(2900.0, 4500.0, 5500.0, 6500.0, 7000.0);
+            k = select(0.0, 1.0, frame.car_lamps3.y > 0.5 && frame.car_lamps3.x >= thr[lamp - 9u]);
+        }
+        lit += mask * mat.emissive.rgb * k;
+    } else {
+        lit += tex.rgb * mat.emissive.rgb;
+    }
+    return vec4<f32>(lit, opacity);
+}

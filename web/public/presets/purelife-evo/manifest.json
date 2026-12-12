@@ -1,0 +1,100 @@
+{
+  "id": "purelife-evo",
+  "name": "PureLIFE EVO",
+  "version": "4.2.1",
+  "sourceVersion": "4.2",
+  "author": "Matthias Brems",
+  "mode": "Pure browser Uchimura-AgX adapter; based on source filter INI/Lua settings.",
+  "toneMappingMode": "Pure browser Uchimura-AgX adapter",
+  "sourceToneMapping": {
+    "function": "2",
+    "gamma": 2.2,
+    "exposure": 0.3,
+    "mappingFactor": 1.125,
+    "hdr": "0"
+  },
+  "sourceINI": "/outputs/full-re/purelife-filter-pack-4.2.1/source/assettocorsa/system/cfg/ppfilters/_PureLIFE_EVO.ini",
+  "sourceLua": "/outputs/full-re/purelife-filter-pack-4.2.1/source/assettocorsa/system/cfg/ppfilters/pure_scripts/_PureLIFE_EVO.lua",
+  "curve": {
+    "P": 2.0,
+    "a": 1.0,
+    "m": 0.29,
+    "l": 0.4,
+    "c": 1.0,
+    "b": 0.0,
+    "gain": 1.0,
+    "agx_mix": 0.85,
+    "agx_mix_exp": 0.4,
+    "agx_slope": 1.21,
+    "agx_power": 2.4,
+    "agx_sat": 1.04,
+    "agx_sat_dependency": 1.0
+  },
+  "color": {
+    "brightness": 1.0,
+    "color_temp": 6702.0,
+    "contrast": 1.0,
+    "hue": 0.0,
+    "saturation": 1.0,
+    "sepia": 0.06,
+    "white_balance": 6500.0
+  },
+  "vignette": 0.0001,
+  "runtime": {
+    "gamma": 1.5,
+    "autoExposure": {
+      "enabled": true,
+      "min": 0.01,
+      "max": 0.5,
+      "target": 0.07
+    },
+    "customToneMapValues": {
+      "U2_A": 0.51,
+      "U2_B": 0.293,
+      "U2_C": 0.115,
+      "U2_D": 0.183,
+      "U2_E": 0.043,
+      "U2_F": 0.486,
+      "U2_W": 1.5,
+      "U2_Exp": 1.385,
+      "U2_Gamma": 1.846
+    },
+    "sourceToneMappingFunction": "2",
+    "sourceHdr": {
+      "filmic_contrast": "0.640000"
+    }
+  },
+  "pure": {
+    "profile": "MediumNight",
+    "sourceMaskSha256": "95f8d05ae73d728c26d5b351854debffe96142ead5c2a13e26bb0daa9ea0d7fd",
+    "url": "/presets/pure/medium-night-mask.bin.gz",
+    "width": 2048,
+    "height": 512,
+    "bytes": 1048576,
+    "sha256": "7e29dde2b530bea021ee78ddf41cec8293435aba930e9cbbb21da0a6db3f464e",
+    "brightness": 0.85,
+    "cloudCoverage": 0.65,
+    "horizonOffset": -0.0175,
+    "nightHsv": [
+      220,
+      0.3,
+      0.02
+    ]
+  },
+  "unsupported": [
+    "Native CSP Lua APIs and exact exposure adaptation",
+    "Native CBE/YEBIS output and filter-specific HDR/glare/DOF",
+    "Tone-map modes other than the browser Uchimura-AgX adapter"
+  ],
+  "distribution": "User-provided package; local browser adaptation.",
+  "sourcePPConfig": "/outputs/full-re/purelife-filter-pack-4.2.1/source/assettocorsa/system/cfg/ppfilters/pure_scripts/_PureLIFE_EVO_PPconfig.ini",
+  "sourceSavedPPConfig": {
+    "pp.hue": "0",
+    "pp.saturation": "1",
+    "pp.brightness": "1",
+    "pp.contrast": "1",
+    "pp.color_temperature": "6702",
+    "pp.gamma": "1",
+    "pp.godrays": "1"
+  }
+}

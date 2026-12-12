@@ -1,0 +1,15 @@
+# Rust derleme çıktıları
+/target/
+# Vite derleme çıktısı
+/web/dist/
+# wasm-pack çıktısı (yeniden üretilebilir)
+/web/pkg/
+# Node bağımlılıkları
+/web/node_modules/
+# macOS
+.DS_Store
+# Loglar
+*.log
+# Playwright artifakları
+test-results/
+playwright-report/

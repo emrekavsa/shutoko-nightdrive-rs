@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "runtime": "2.03.08",
+  "events": {
+    "backfire_ext": "{431fb779-148d-4b16-aaab-52eeb2c65640}",
+    "backfire_int": "{b3bfdbea-1234-4187-a7ae-7d4cdd7733d9}",
+    "bodywork": "{806844fc-8742-49c4-a2af-b50000eb2dc1}",
+    "door": "{778ebd3c-e5df-47f9-a7b4-6f90b0ee4628}",
+    "engine_ext": "{5fdbe5d7-17e3-4465-8eb3-8907d258c70a}",
+    "engine_int": "{b0b4d0ad-e7f6-43d2-bb85-ce578a596b96}",
+    "gear_ext": "{79068e60-2e68-4071-9b16-109ebe9b3393}",
+    "gear_grind": "{0ee188c3-98f4-4572-bde3-6cadcc14d51b}",
+    "gear_int": "{1d030c53-1d77-44e8-8586-b6fe5a5dc5dd}",
+    "horn": "{b6820ea4-617d-48c1-8cd3-2e4ca8cbea7c}",
+    "limiter": "{08efac47-cc16-4a10-b73e-fed5a2bf9320}",
+    "skid_ext": "{38362039-2075-4eb9-91e5-6200f9f1d4e3}",
+    "skid_int": "{ea46972e-8594-4a54-976f-01688943c0d4}",
+    "tractioncontrol_ext": "{ea3b8f58-f2d6-4d02-bf92-85461b3d3888}",
+    "transmission": "{089793a6-e7a3-4262-806d-4ff0281406f8}",
+    "turbo": "{c76e2923-cf98-425c-9c4e-22a20ac0891f}",
+    "wheel": "{cfb442dc-daca-4705-bec1-caf7dd4bfabf}",
+    "wind": "{19c17954-1109-4225-b81e-fff635faa85a}"
+  },
+  "buses": {
+    "": "{08f6ba78-f576-4f9f-a232-47657d5fec19}",
+    "grp_backfire_ext": "{9e2b6406-bcd0-4f61-92a5-b3e5d68d4b97}",
+    "grp_backfire_int": "{477be05a-5cbd-468a-b1d8-637af58bba28}",
+    "grp_bodywork": "{b3c3876b-83aa-45d3-b43a-125adcb9a753}",
+    "grp_collisions": "{f915798f-0669-4379-b31a-6ec19e8af0ea}",
+    "grp_door": "{559b9037-dd6c-4120-9373-477d07717f9e}",
+    "grp_engine_ext": "{5206e42b-ae8f-49f6-b059-d613b2947b49}",
+    "grp_engine_int": "{db9dca15-49f5-4c00-93ca-e76ccaf1160e}",
+    "grp_gear_ext": "{c9a0a35d-dcc0-4002-ae01-5487466de9f8}",
+    "grp_gear_int": "{f09ce222-1e68-42a9-9e16-fcb45004fcb3}",
+    "grp_horn": "{c89669bc-901a-4b52-91b7-46a85014ee0d}",
+    "grp_limiter": "{37b936f8-165c-484d-a2f5-d06ae99a0822}",
+    "grp_skid_ext": "{81c0ee3a-2fd8-4e25-b775-eb7845ca644f}",
+    "grp_skid_int": "{37bf169d-f171-4af4-a924-d65a1f998264}",
+    "grp_surfaces": "{ce5395d1-28c9-4dcc-90bd-051528b365d3}",
+    "grp_tractioncontrol_ext": "{9d0c46e7-d738-480e-8d5f-b5fb315a701a}",
+    "grp_tractioncontrol_int": "{dcf6df4b-a019-4819-97e4-d1b3ed67e4b1}",
+    "grp_transmission": "{dba03e3d-9c12-43da-a5b9-9c79b7673c7f}",
+    "grp_turbo": "{35927822-c7cf-43ab-b6a2-447a4386450e}",
+    "grp_wheel_closed": "{b7b6c398-22ee-465a-a6df-42861188e195}",
+    "grp_wheel_open": "{208daf59-324a-4a13-994e-d284dac196ce}",
+    "grp_wind_closed": "{bec567db-3040-4ca9-82f7-75f072ab68c8}",
+    "grp_wind_open": "{1c1f5d35-07d5-4d6f-b916-cd0eb4adfd60}"
+  },
+  "bank": {
+    "url": "/cars/bkxhm-nissan-gtr-21-rb-kit/source/sfx/bkXHM_nissan_gtr_21_RB_KIT.bank",
+    "bytes": 18256288,
+    "sha256": "9ef9deec72ca909e472fa33ce3d1d6a48e27b6b1119be9c0530ace71ca073555"
+  },
+  "mixer": {
+    "url": "/audio/common.bank",
+    "sha256": "58ba2e4c00f96317e2d784854868a011b8ee6f86866c4f0ec08e06ace6072d49"
+  }
+}

@@ -1,0 +1,269 @@
+{
+ "materials": {
+  "CSR2_Light": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.5,
+    "fresnelEXP": 1.0,
+    "fresnelMaxLevel": 0.6,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.3,
+    "ksDiffuse": 0.5,
+    "ksSpecular": 1.0,
+    "ksSpecularEXP": 300.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "Light_diff.png"
+   ]
+  },
+  "Chrome_Gauge": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 1.0,
+    "fresnelMaxLevel": 0.1,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.25,
+    "ksDiffuse": 0.05,
+    "ksSpecular": 0.2,
+    "ksSpecularEXP": 5.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "grey.dds"
+   ]
+  },
+  "DASHgLassInt": {
+   "alphaBlend": true,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 2.5,
+    "fresnelMaxLevel": 0.7,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 1.0,
+    "ksAmbient": 0.1,
+    "ksDiffuse": 0.1,
+    "ksSpecular": 2.0,
+    "ksSpecularEXP": 850.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "EXT_glass.png"
+   ]
+  },
+  "EXT_Glass": {
+   "alphaBlend": true,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 2.0,
+    "fresnelMaxLevel": 0.6,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 1.0,
+    "ksAmbient": 1.0,
+    "ksDiffuse": 0.1,
+    "ksSpecular": 2.0,
+    "ksSpecularEXP": 850.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "glass_ext.dds"
+   ]
+  },
+  "Glass": {
+   "alphaBlend": true,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 2.8,
+    "fresnelMaxLevel": 0.6,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.15,
+    "ksAmbient": 0.2,
+    "ksDiffuse": 0.2,
+    "ksSpecular": 1.0,
+    "ksSpecularEXP": 250.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "EXT_glass.png"
+   ]
+  },
+  "Glass_Int": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.01,
+    "fresnelEXP": 3.3,
+    "fresnelMaxLevel": 0.1,
+    "isAdditive": 1.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.65,
+    "ksDiffuse": 0.3,
+    "ksSpecular": 0.21,
+    "ksSpecularEXP": 20.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "win.dds"
+   ]
+  },
+  "INTERNAL_glass": {
+   "alphaBlend": true,
+   "alphaTested": false,
+   "props": {
+    "ksAlphaRef": 0.5,
+    "ksAmbient": 0.4,
+    "ksDiffuse": 0.4,
+    "ksSpecular": 0.0,
+    "ksSpecularEXP": 10.0
+   },
+   "shader": "ksWindscreen",
+   "textures": [
+    "INTERNAL_glass.dds"
+   ]
+  },
+  "Material #40": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 4.0,
+    "fresnelMaxLevel": 0.1,
+    "isAdditive": 2.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.4,
+    "ksDiffuse": 0.4,
+    "ksSpecular": 0.2,
+    "ksSpecularEXP": 24.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "blue.png"
+   ]
+  },
+  "Material #41": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 4.0,
+    "fresnelMaxLevel": 0.2,
+    "isAdditive": 2.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.4,
+    "ksDiffuse": 0.4,
+    "ksSpecular": 0.2,
+    "ksSpecularEXP": 24.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "1_700a.jpg"
+   ]
+  },
+  "Mirror": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.0,
+    "fresnelEXP": 2.0,
+    "fresnelMaxLevel": 0.3,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.3,
+    "ksDiffuse": 0.7,
+    "ksSpecular": 0.9,
+    "ksSpecularEXP": 100.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "Mirror.dds"
+   ]
+  },
+  "Plastic_Gauge": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.0,
+    "fresnelEXP": 3.0,
+    "fresnelMaxLevel": 0.1,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.2,
+    "ksDiffuse": 0.3,
+    "ksSpecular": 0.3,
+    "ksSpecularEXP": 20.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "plastic.dds"
+   ]
+  },
+  "Red_Glass": {
+   "alphaBlend": true,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 2.8,
+    "fresnelMaxLevel": 0.6,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.15,
+    "ksAmbient": 0.2,
+    "ksDiffuse": 0.2,
+    "ksSpecular": 1.0,
+    "ksSpecularEXP": 250.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "red_glas.dds"
+   ]
+  },
+  "interior_nav": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.1,
+    "fresnelEXP": 2.0,
+    "fresnelMaxLevel": 0.3,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.2,
+    "ksDiffuse": 0.2,
+    "ksSpecular": 0.4,
+    "ksSpecularEXP": 80.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "interior_nav.dds"
+   ]
+  },
+  "rearBrakelEDS": {
+   "alphaBlend": false,
+   "alphaTested": false,
+   "props": {
+    "fresnelC": 0.0,
+    "fresnelEXP": 0.0,
+    "fresnelMaxLevel": 0.0,
+    "isAdditive": 0.0,
+    "ksAlphaRef": 0.0,
+    "ksAmbient": 0.588235,
+    "ksDiffuse": 0.588235,
+    "ksSpecular": 0.9,
+    "ksSpecularEXP": 10.0
+   },
+   "shader": "ksPerPixelReflection",
+   "textures": [
+    "FF330000.PNG"
+   ]
+  }
+ },
+ "schema": 1,
+ "source": "hmXbk_nissan_R35_RocketBunny.kn5",
+ "sourceSha256": "27c044123b3fcca17418f988490fed11dccac670e061a4e05b3f40ac4bc27f75"
+}

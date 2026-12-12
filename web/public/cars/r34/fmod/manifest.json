@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "runtime": "2.03.08",
+  "events": {
+    "backfire_ext": "{37e680c9-e851-49ce-aa36-e913d53603e7}",
+    "backfire_int": "{d77a63e3-f8f3-4427-bcbf-fc11c3174c04}",
+    "bodywork": "{71123ad3-feab-443b-82d2-1c873427c1e8}",
+    "door": "{ddae1dd1-9b2f-4bf8-a100-d4fa900c3487}",
+    "engine_ext": "{4872dc27-cc4a-41b7-9072-4a6603d83403}",
+    "engine_int": "{9a349fff-b5b0-47c3-b710-c8a64a28ad7b}",
+    "gear_ext": "{eb56bd04-ec4c-4742-b9ba-27a7c9d1e8f6}",
+    "gear_grind": "{7d19499d-b330-4d28-b110-b188afe761ec}",
+    "gear_int": "{7bac6842-1d08-483a-884c-b283eb989285}",
+    "horn": "{a281e05c-6fdb-4ddf-86d6-26e79f1cb35a}",
+    "limiter": "{954e6b59-39a5-4787-99cb-49260a4da780}",
+    "skid_ext": "{21789c83-598c-48bb-b0c1-9759d801ad86}",
+    "skid_int": "{ce259106-db97-43a5-979c-ef175895e141}",
+    "tractioncontrol_ext": "{4631622f-8e1e-44f2-8b98-690febdd8000}",
+    "tractioncontrol_int": "{5c38b3f4-3e1c-490f-8bcb-6259749d01f3}",
+    "transmission": "{706e49d0-e3b8-42df-8770-945daf428ead}",
+    "turbo": "{e5defb9e-f8d4-43c8-b4dc-e51c5c02bb31}",
+    "wheel": "{f7bd248f-5f21-4275-afc4-69a3d6da937f}",
+    "wind": "{9595f559-a6f2-420d-ac4e-f6325330955c}"
+  },
+  "buses": {
+    "": "{08f6ba78-f576-4f9f-a232-47657d5fec19}",
+    "grp_backfire_ext": "{9e2b6406-bcd0-4f61-92a5-b3e5d68d4b97}",
+    "grp_backfire_int": "{477be05a-5cbd-468a-b1d8-637af58bba28}",
+    "grp_bodywork": "{b3c3876b-83aa-45d3-b43a-125adcb9a753}",
+    "grp_collisions": "{f915798f-0669-4379-b31a-6ec19e8af0ea}",
+    "grp_door": "{559b9037-dd6c-4120-9373-477d07717f9e}",
+    "grp_engine_ext": "{5206e42b-ae8f-49f6-b059-d613b2947b49}",
+    "grp_engine_int": "{db9dca15-49f5-4c00-93ca-e76ccaf1160e}",
+    "grp_gear_ext": "{c9a0a35d-dcc0-4002-ae01-5487466de9f8}",
+    "grp_gear_int": "{f09ce222-1e68-42a9-9e16-fcb45004fcb3}",
+    "grp_horn": "{c89669bc-901a-4b52-91b7-46a85014ee0d}",
+    "grp_limiter": "{37b936f8-165c-484d-a2f5-d06ae99a0822}",
+    "grp_skid_ext": "{81c0ee3a-2fd8-4e25-b775-eb7845ca644f}",
+    "grp_skid_int": "{37bf169d-f171-4af4-a924-d65a1f998264}",
+    "grp_surfaces": "{ce5395d1-28c9-4dcc-90bd-051528b365d3}",
+    "grp_tractioncontrol_ext": "{9d0c46e7-d738-480e-8d5f-b5fb315a701a}",
+    "grp_tractioncontrol_int": "{dcf6df4b-a019-4819-97e4-d1b3ed67e4b1}",
+    "grp_transmission": "{dba03e3d-9c12-43da-a5b9-9c79b7673c7f}",
+    "grp_turbo": "{35927822-c7cf-43ab-b6a2-447a4386450e}",
+    "grp_wheel_closed": "{b7b6c398-22ee-465a-a6df-42861188e195}",
+    "grp_wheel_open": "{208daf59-324a-4a13-994e-d284dac196ce}",
+    "grp_wind_closed": "{bec567db-3040-4ca9-82f7-75f072ab68c8}",
+    "grp_wind_open": "{1c1f5d35-07d5-4d6f-b916-cd0eb4adfd60}"
+  },
+  "volumes": {
+    "BACKFIRE_EXT": 1.5,
+    "BACKFIRE_INT": 3.2,
+    "BODYWORK": 1.0,
+    "DIRT": 1.0,
+    "DOWN_SHIFT": 1.2,
+    "ENGINE_EXT": 0.5,
+    "ENGINE_INT": 1.0,
+    "GEAR_EXT": 1.2,
+    "GEAR_GRIND": 1.0,
+    "GEAR_INT": 1.0,
+    "HORN": 1.0,
+    "LIMITER": 0.8,
+    "TRACTION_CONTROL_EXT": 1.0,
+    "TRACTION_CONTROL_INT": 1.0,
+    "TRANSMISSION": 1.2,
+    "TURBO": 0.2,
+    "TURBO_BOW": 5.8,
+    "WIND": 1.0
+  },
+  "bank": {
+    "parts": [
+      "/cars/r34/fmod/f9e1387f-0.gzpart",
+      "/cars/r34/fmod/f9e1387f-1.gzpart",
+      "/cars/r34/fmod/f9e1387f-2.gzpart",
+      "/cars/r34/fmod/f9e1387f-3.gzpart",
+      "/cars/r34/fmod/f9e1387f-4.gzpart",
+      "/cars/r34/fmod/f9e1387f-5.gzpart",
+      "/cars/r34/fmod/f9e1387f-6.gzpart"
+    ],
+    "encodedBytes": 57023187,
+    "bytes": 61587296,
+    "sha256": "f9e1387f5699cd7d02a931cf0a1cb595102eb7db16f3eebef3ec24c82a88596d"
+  },
+  "mixer": {
+    "url": "/cars/r34/fmod/common.bank",
+    "sha256": "58ba2e4c00f96317e2d784854868a011b8ee6f86866c4f0ec08e06ace6072d49",
+    "sourceUrl": "https://www.assettocorsamods.net/attachments/package-zip.5349/",
+    "author": "Gunnar333",
+    "archiveSha256": "0b1c378c8b1a325be80e39ca1bde92f8d6373f7f545f99475e25a77878142d5d",
+    "archivePath": "Build/Desktop/common.bank",
+    "events": 0,
+    "buses": 23,
+    "vcas": 6,
+    "samples": 0
+  },
+  "distanceFilter": {
+    "event": "engine_ext",
+    "index": 3,
+    "maxDistance": 250,
+    "frequency": 1000,
+    "chainBefore": [
+      "FMOD Pan",
+      "FMOD Reverb",
+      "FMOD 3-EQ",
+      "ChanGroup Fader",
+      "FMOD Pan"
+    ]
+  },
+  "source": "Original supplied R34 bank; clean AC mixer from Gunnar333 tutorial Package.zip (23 matching bus GUIDs, no audio samples)",
+  "runtimeFiles": [
+    {
+      "url": "/vendor/fmod/fmodstudio.js",
+      "sourceUrl": "https://www.fmod.com/assets/html5/studio_api/fmodstudio.js",
+      "sha256": "7497a63744b940b2d5c9ff494e5017bf991aee8dd26739edcf86e1954f6e93e9"
+    },
+    {
+      "url": "/vendor/fmod/fmodstudio.wasm",
+      "sourceUrl": "https://www.fmod.com/assets/html5/studio_api/fmodstudio.wasm",
+      "sha256": "38007e3792e111b265af6c5499f8453c5e83809b13c200522b794efee8ad213e"
+    }
+  ]
+}

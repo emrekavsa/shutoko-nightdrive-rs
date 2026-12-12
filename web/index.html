@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#090d11" />
+    <title>assettokavsa</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/vendor/src/style.css" />
+  </head>
+  <body>
+    <canvas id="world" aria-label="Üç boyutlu kokpit sürüşü"></canvas>
+    <div class="film-grain" aria-hidden="true"></div>
+    <div class="vignette" aria-hidden="true"></div>
+    <div id="damage" aria-hidden="true"></div>
+    <div id="loading">
+      <span id="loading-label">yükleniyor</span>
+      <div class="loading-line"></div>
+    </div>
+
+    <header class="masthead">
+      <a href="#" id="brand" aria-label="Ana menü"
+        >首都高 <span>SHUTOKO<span class="brand-sub">NIGHTDRIVE</span></span></a
+      >
+      <div class="session-tag">
+        <i></i> TOKYO AFTER HOURS <span>23:48</span>
+      </div>
+      <div class="header-buttons">
+        <button
+          id="sound"
+          class="icon-button"
+          aria-label="Sesi kapat"
+          title="Ses · M"
+        >
+          <svg viewBox="0 0 24 24">
+            <path
+              d="M4 9v6h4l5 4V5L8 9H4zm12-1c2 2 2 6 0 8m3-11c4 4 4 10 0 14"
+            />
+          </svg></button
+        ><button
+          id="pause"
+          class="icon-button"
+          aria-label="Oyunu duraklat"
+          title="Duraklat · Esc"
+          hidden
+        >
+          <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
+        </button>
+      </div>
+    </header>
+    <main id="menu" class="menu minimal-menu">
+      <section class="garage" aria-label="Araç seçimi">
+        <div class="garage-cars">
+          <button class="garage-car" type="button" data-car="bkxhm-nissan-gtr-21-rb-kit" aria-pressed="true"><img src="/cars/bkxhm-nissan-gtr-21-rb-kit/preview.jpg" alt=""><span><small>NISSAN · 2021</small><strong>GT-R R35</strong><em>Rocket Bunny · T-Spec</em></span></button>
+        </div>
+        <label class="garage-skin" id="garage-skin-row" hidden><span>Kaplama</span><select id="car-skin" aria-label="Araç kaplaması"></select></label>
+        <label class="garage-skin" id="garage-spawn-row" hidden><span>Başlangıç</span><select id="spawn-point" aria-label="Başlangıç noktası"></select></label>
+        <nav class="minimal-actions" aria-label="Ana menü">
+          <button id="start" class="minimal-play" data-state="warming">Hazırlanıyor…</button>
+          <button id="settings-open" class="minimal-settings">Ayarlar</button>
+        </nav>
+      </section>
+    </main>
+    <div id="hud" hidden>
+      <div class="route-hud">
+        <canvas id="minimap" width="240" height="140" aria-label="Yaklaşan yolun haritası"></canvas>
+      </div>
+      <div class="speed-hud ac-gauge" aria-label="Hız, vites, devir ve turbo">
+        <svg class="gauge-rings" viewBox="0 0 240 240" aria-hidden="true">
+          <g fill="none" transform="rotate(135 120 110)">
+            <circle class="gauge-track rpm-ring" cx="120" cy="110" r="91" pathLength="100" stroke-dasharray="75 100" />
+            <circle id="rpm-fill" class="gauge-fill rpm-ring" cx="120" cy="110" r="91" pathLength="100" stroke-dasharray="0 100" />
+            <circle class="gauge-track boost-ring" cx="120" cy="110" r="78" pathLength="100" stroke-dasharray="75 100" />
+            <circle id="turbo-fill" class="gauge-fill boost-ring" cx="120" cy="110" r="78" pathLength="100" stroke-dasharray="0 100" />
+          </g>
+        </svg>
+        <div class="gear"><span id="gear" aria-label="Vites">1</span></div>
+        <strong id="speed" aria-label="Hız">0</strong><span class="speed-unit">km/h</span>
+      </div>
+      <div id="toast" role="status"></div>
+    </div>
+    <aside id="gamepad-tuning" class="gamepad-tuning" aria-labelledby="gamepad-tuning-title" hidden>
+      <div class="gamepad-tuning-heading">
+        <h2 id="gamepad-tuning-title">Gamepad ayarları</h2>
+        <button type="button" data-tuning-reset><kbd>LB</kbd> Varsayılan</button>
+      </div>
+      <dl>
+        <div><dt>Sol analog</dt><dd><span data-stick>0%</span></dd></div>
+        <div><dt>İşlenen giriş</dt><dd><span data-shaped>0%</span></dd></div>
+        <div><dt>Direksiyon</dt><dd><span data-wheel>0°</span></dd></div>
+        <div><dt>Hız</dt><dd><span data-speed>0 km/sa</span></dd></div>
+      </dl>
+      <div class="gamepad-tuning-controls">
+        <h3>Çubuk girişi</h3>
+        <label data-tuning="steeringSpeed"><span>Direksiyon hızı</span><input type="range" min="0" max="200" step="1"><output></output></label>
+        <label data-tuning="steeringFilter"><span>Ters yön hızı</span><input type="range" min="0" max="100" step="1"><output></output></label>
+        <label data-tuning="speedSensitivity"><span>Hıza duyarlılık</span><input type="range" min="0" max="100" step="1"><output></output></label>
+        <label data-tuning="steeringGamma"><span>Gama eğrisi</span><input type="range" min="100" max="500" step="1"><output></output></label>
+        <label data-tuning="steeringDeadzone"><span>Ölü bölge</span><input type="range" min="0" max="100" step="1"><output></output></label>
+        <label data-tuning="returnSpeed"><span>Merkeze dönüş</span><input type="range" min="25" max="300" step="1"><output></output></label>
+      </div>
+      <p><kbd>↑ ↓</kbd> Seç <kbd>← →</kbd> Ayarla <kbd>L3</kbd> Kapat</p>
+    </aside>
+
+    <button id="apps-edge" type="button" aria-label="Uygulamaları aç" title="Uygulamalar" hidden></button>
+    <aside id="apps-sidebar" aria-label="Sürüş uygulamaları" aria-hidden="true" hidden inert>
+      <nav class="apps-rail" aria-label="Uygulama seçimi">
+        <button id="camera-app-toggle" type="button" aria-label="Kamera ayarları" aria-expanded="false" aria-controls="camera-app" title="Kamera ayarları">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l1.5-2h7L17 7h3v12H4z"/><circle cx="12" cy="13" r="4"/></svg>
+          <span>Kamera</span>
+        </button>
+        <button id="environment-app-toggle" type="button" hidden aria-label="Saat ve hava ayarları" aria-expanded="false" aria-controls="environment-app" title="Saat ve hava">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12m0-14.14-2.12 2.12m-9.9 9.9-2.12 2.12"/></svg>
+          <span>Saat/Hava</span>
+        </button>
+        <button id="sound-app-toggle" type="button" aria-label="Ses ayarları" aria-expanded="false" aria-controls="sound-app" title="Ses">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7.5 7.5 0 0 1 0 10"/></svg>
+          <span>Ses</span>
+        </button>
+        <button id="traffic-app-toggle" type="button" aria-label="Trafik ayarları" aria-expanded="false" aria-controls="traffic-app" title="Trafik">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="2.5" width="8" height="19" rx="2"/><circle cx="12" cy="7" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="17" r="1.6"/></svg>
+          <span>Trafik</span>
+        </button>
+        <button type="button" data-pure-open="PureConfig" aria-label="Pure Config" title="Pure Config"><img src="/apps/pure/pure-config.png" alt=""></button>
+        <button type="button" data-pure-open="PurePlanner" aria-label="Pure Planner" title="Pure Planner"><img src="/apps/pure/pure-planner.png" alt=""></button>
+      </nav>
+    </aside>
+    <section id="camera-app" class="camera-app mini-app" aria-labelledby="camera-app-title" hidden>
+      <header class="camera-app-header" title="Taşımak için sürükle">
+        <h2 id="camera-app-title">Kamera ayarları</h2>
+        <button id="camera-app-reset" type="button" aria-label="Varsayılan" title="Varsayılan">↺</button>
+        <button id="camera-app-save" type="button" aria-label="Kaydet" title="Kaydet">Kaydet</button>
+        <button id="camera-app-close" type="button" aria-label="Kamera uygulamasını kapat">×</button>
+      </header>
+      <div data-camera-list></div>
+      <p id="camera-app-status" role="status">Kaydedilmemiş değişiklikler</p>
+    </section>
+    <section id="environment-app" class="camera-app environment-app" aria-labelledby="environment-app-title" hidden>
+      <header class="camera-app-header" title="Taşımak için sürükle">
+        <div><small>DÜNYA</small><h2 id="environment-app-title">Saat &amp; hava</h2></div>
+        <button id="environment-app-close" type="button" aria-label="Saat ve hava uygulamasını kapat">×</button>
+      </header>
+      <label class="camera-setting">
+        <span><span>Günün saati</span><output id="environment-time-value">19:10</output></span>
+        <input id="environment-time" type="range" min="0" max="1439" step="1" value="1150" aria-label="Günün saati" />
+      </label>
+      <div class="environment-period" id="environment-period" aria-live="polite">GECE</div>
+      <div class="camera-setting-group">
+        <h3>Hava durumu</h3>
+        <select id="environment-weather" aria-label="Hava durumu">
+          <option value="clear">Açık</option>
+          <option value="cloudy">Bulutlu</option>
+          <option value="nebula">Nebula</option>
+          <option value="rain">Yağmurlu</option>
+          <option value="storm">Fırtına</option>
+        </select>
+      </div>
+      <p id="environment-app-status" role="status">Saat ve hava canlı uygulanır.</p>
+      <footer class="camera-app-actions">
+        <button id="environment-app-reset" type="button">Varsayılan</button>
+        <button id="environment-app-save" type="button">Kaydet</button>
+      </footer>
+    </section>
+    <section id="sound-app" class="camera-app mini-app" aria-labelledby="sound-app-title" hidden>
+      <header class="camera-app-header" title="Taşımak için sürükle">
+        <h2 id="sound-app-title">Ses ayarları</h2>
+        <button type="button" data-sound-reset aria-label="Sesleri sıfırla" title="Sıfırla">↺</button>
+        <button type="button" data-close aria-label="Ses uygulamasını kapat">×</button>
+      </header>
+      <div data-sound-list></div>
+    </section>
+    <div id="pure-apps-host"></div>
+    <section id="traffic-app" class="camera-app mini-app" aria-labelledby="traffic-app-title" hidden>
+      <header class="camera-app-header" title="Taşımak için sürükle">
+        <h2 id="traffic-app-title">Trafik ayarları</h2>
+        <button type="button" data-reseed aria-label="Trafiği yeniden dağıt" title="Yeniden dağıt">↺</button>
+        <button type="button" data-close aria-label="Trafik uygulamasını kapat">×</button>
+      </header>
+      <div data-traffic-list>
+        <label class="mini-row mini-toggle"><input type="checkbox" data-enabled checked aria-label="Trafik açık"><output data-enabled-value>Trafik: açık</output></label>
+        <label class="mini-row"><input type="range" data-density min="0" max="32" step="1" value="32" aria-label="Trafik yoğunluğu"><output data-count-value>Yoğunluk: 32</output></label>
+        <label class="mini-row"><input type="range" data-pace min="50" max="130" step="5" value="100" aria-label="Trafik hızı"><output data-pace-value>Hız: 100%</output></label>
+        <label class="mini-row"><input type="range" data-aggression min="0" max="100" step="5" value="50" aria-label="Trafik sürüş tarzı"><output data-aggression-value>Sürüş tarzı: 50%</output></label>
+      </div>
+      <p data-status role="status" hidden></p>
+    </section>
+    <div id="touch-controls" hidden>
+      <div class="touch-steering">
+        <button data-control="left" aria-label="Sola dön">←</button
+        ><button data-control="right" aria-label="Sağa dön">→</button>
+      </div>
+      <div class="touch-pedals">
+        <button data-control="brake" aria-label="Fren">FREN</button
+        ><button data-control="throttle" aria-label="Gaz">GAZ</button>
+      </div>
+    </div>
+    <div id="fps-counter" role="status" aria-live="off" aria-label="Hedef FPS kare bütçesi kullanımı">
+      <div class="perf-heading"><strong id="perf-fps">FPS —</strong><span id="perf-target">hedef 120</span></div>
+      <div class="perf-row"><span title="Son 240 kare, p95">CPU</span><div class="perf-track"><i id="perf-cpu-bar"></i></div><b id="perf-cpu-value">—</b></div>
+      <div class="perf-details">
+        <strong>Rust + wgpu · canlı</strong>
+        <div><span>Draw call</span><b id="dc">0</b></div>
+        <div><span>Harita karo</span><b id="tiles">0/0</b></div>
+        <div><span>Aktif ışık</span><b id="lights">0</b></div>
+        <div><span>Trafik</span><b id="traf">0</b></div>
+      </div>
+    </div>
+
+    <div id="pause-panel" class="overlay" hidden>
+      <nav class="minimal-actions" aria-label="Duraklatma menüsü">
+        <button id="resume" class="minimal-play">Devam et</button>
+        <button id="restart" class="minimal-settings">Yeniden başla</button>
+        <button id="pause-settings" class="minimal-settings">Ayarlar</button>
+        <button id="quit" class="minimal-settings">Ana menü</button>
+      </nav>
+    </div>
+    <div id="settings-panel" class="overlay" hidden>
+      <section class="minimal-actions minimal-settings-panel" aria-label="Ayarlar">
+        <label class="setting-row"><span>Ses düzeyi</span><input id="volume" type="range" min="0" max="100" value="55" aria-label="Ses düzeyi" /></label>
+        <label class="setting-row"><span>Kare hızı sınırı</span><select id="fps-limit" aria-label="Kare hızı sınırı"><option value="60">60 FPS (sessiz)</option><option value="90">90 FPS</option><option value="120" selected>120 FPS</option><option value="0">Sınırsız</option></select></label>
+        <div class="controls">
+          <span><kbd>W / ↑</kbd> Gaz</span
+          ><span><kbd>S / ↓</kbd> Fren</span
+          ><span><kbd>A D / ← →</kbd> Direksiyon</span
+          ><span><kbd>SPACE</kbd> El freni</span
+          ><span><kbd>Q / E</kbd> Vites − / +</span
+          ><span><kbd>R</kbd> Yeniden başla</span><span><kbd>M</kbd> Ses</span
+          ><span><kbd>F</kbd> Tam ekran</span><span><kbd>L</kbd> Farlar</span
+          ><span><kbd>B / V</kbd> Silecek + / −</span><span><kbd>H</kbd> Korna</span
+          ><span><kbd>F3</kbd> Performans ayrıntısı</span><span><kbd>Tab</kbd> Kamera değiştir</span>
+        </div>
+        <div class="controls" aria-label="Xbox kontrolleri">
+          <span><kbd>Sol çubuk</kbd> Direksiyon</span>
+          <span><kbd>Sağ çubuk</kbd> Kamera</span>
+          <span><kbd>RT / LT</kbd> Gaz / Fren</span>
+          <span><kbd>X / A</kbd> Vites − / +</span>
+          <span><kbd>B</kbd> El freni</span>
+          <span><kbd>Y</kbd> Korna</span>
+          <span><kbd>L3</kbd> Direksiyon test paneli</span>
+          <span><kbd>Yön takımı ↑</kbd> Farlar</span>
+          <span><kbd>Menü</kbd> Duraklat</span>
+          <span><kbd>Yön takımı</kbd> Gezin · <kbd>A</kbd> Seç · <kbd>B</kbd> Geri</span>
+        </div>
+        <details class="device-music">
+          <summary>Spotify</summary>
+          <button id="device-music-connect" type="button">Spotify’ı bağla</button>
+          <a href="/now-playing/setup.html" target="_blank" rel="noopener">Yardımcıyı kur</a>
+          <div id="device-music-status" role="status"></div>
+        </details>
+        <button id="settings-done" class="minimal-settings">Tamam</button>
+      </section>
+    </div>
+    <div id="error-panel" class="overlay" hidden>
+      <nav class="minimal-actions" aria-label="Hata ekranı">
+        <span class="error-title">yol henüz açılmadı</span>
+        <span id="error-message" class="error-note">tarayıcı veya bağlantı sorunu</span>
+        <button class="minimal-play" onclick="location.reload()">Tekrar dene</button>
+      </nav>
+    </div>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

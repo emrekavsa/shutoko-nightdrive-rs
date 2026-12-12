@@ -1,0 +1,123 @@
+{
+  "INT_cockpit_LR": {
+    "repeat": 30.0,
+    "diffuse": 0.7900000214576721,
+    "normalStrength": 1,
+    "detail": "/cars/r34/interior/80df9c3c1f0d1431.png",
+    "detailSource": "carpet.dds",
+    "normal": "/cars/r34/interior/a02876881725cc6b.png",
+    "normalSource": "Carpet_NM.dds"
+  },
+  "INT_Dials_Alfa": {
+    "diffuse": 0.4000000059604645,
+    "ambient": 0.4000000059604645,
+    "baseSource": "Dials.dds",
+    "lightColor": [
+      1.0,
+      0.0,
+      3.0
+    ]
+  },
+  "Fabric_P2": {
+    "repeat": 20.0,
+    "diffuse": 0.30000001192092896,
+    "normalStrength": 0.6000000238418579,
+    "detail": "/cars/r34/interior/bf530feb2bb8bca8.png",
+    "detailSource": "cloth.dds",
+    "normal": "/cars/r34/interior/e88a9eccb5c05ae3.png",
+    "normalSource": "cloth_NRM.dds"
+  },
+  "Plastico": {
+    "repeat": 70.0,
+    "diffuse": 0.5,
+    "normalStrength": 0,
+    "detail": "/cars/r34/interior/59d38aef6bf2dbc3.png",
+    "detailSource": "INT_Plastic.dds"
+  },
+  "Leather": {
+    "repeat": 37.0,
+    "diffuse": 0.15000000596046448,
+    "normalStrength": 0.699999988079071,
+    "detail": "/cars/r34/interior/15df05ec5aa08f08.png",
+    "detailSource": "leather.dds",
+    "normal": "/cars/r34/interior/fd0292cd16791c11.png",
+    "normalSource": "leather_nm.dds"
+  },
+  "INT_Skin_Rig": {
+    "repeat": 25.0,
+    "diffuse": 0.10000000149011612,
+    "normalStrength": 0.0,
+    "detail": "/cars/r34/interior/15df05ec5aa08f08.png",
+    "detailSource": "leather.dds",
+    "normal": "/cars/r34/interior/fd0292cd16791c11.png",
+    "normalSource": "leather_nm.dds"
+  },
+  "Metal_Brushed": {
+    "repeat": 50.0,
+    "diffuse": 0.3499999940395355,
+    "normalStrength": 0,
+    "detail": "/cars/r34/interior/7cfc6c6fbdecc21f.png",
+    "detailSource": "brushed_metal.dds"
+  },
+  "Fabric_P1": {
+    "repeat": 650.0,
+    "diffuse": 0.30000001192092896,
+    "normalStrength": 1,
+    "detail": "/cars/r34/interior/943866392cd2cc2b.png",
+    "detailSource": "cloth_perforated.dds",
+    "normal": "/cars/r34/interior/f44c88444cc54b60.png",
+    "normalSource": "cloth_perforated_nrm.dds"
+  },
+  "Fabric": {
+    "repeat": 100.0,
+    "diffuse": 0.10000000149011612,
+    "normalStrength": 1,
+    "detail": "/cars/r34/interior/bf530feb2bb8bca8.png",
+    "detailSource": "cloth.dds",
+    "normal": "/cars/r34/interior/e88a9eccb5c05ae3.png",
+    "normalSource": "cloth_NRM.dds"
+  },
+  "Carpet": {
+    "repeat": 38.0,
+    "diffuse": 0.17000000178813934,
+    "normalStrength": 1,
+    "detail": "/cars/r34/interior/80df9c3c1f0d1431.png",
+    "detailSource": "carpet.dds",
+    "normal": "/cars/r34/interior/a02876881725cc6b.png",
+    "normalSource": "Carpet_NM.dds"
+  },
+  "INT_Rubber": {
+    "diffuse": 0.05000000074505806,
+    "ambient": 0.03999999910593033,
+    "baseSource": "INT_grey.dds"
+  },
+  "Headliner": {
+    "repeat": 30.0,
+    "diffuse": 0.30000001192092896,
+    "normalStrength": 1,
+    "detail": "/cars/r34/interior/0e8a1117369c8849.png",
+    "detailSource": "roof.dds",
+    "normal": "/cars/r34/interior/6da6ffdcfe7ce260.png",
+    "normalSource": "roof_NRM.dds"
+  },
+  "Dials": {
+    "diffuse": 0.33000001311302185,
+    "ambient": 0.3700000047683716,
+    "baseSource": "Dials.dds"
+  },
+  "INT_Gauges_Background": {
+    "diffuse": 0.03999999910593033,
+    "ambient": 0.03500000014901161,
+    "baseSource": "INT_gauge_bg.dds"
+  },
+  "EXT_carbon": {
+    "repeat": 400.0,
+    "diffuse": 0.4000000059604645,
+    "normalStrength": 0.30000001192092896,
+    "maskByBaseAlpha": true,
+    "detail": "/cars/r34/interior/fa22197d7e2a9d04.png",
+    "detailSource": "MAT_Carbon.dds",
+    "normal": "/cars/r34/interior/3d3f6efc711dd158.png",
+    "normalSource": "MAT_Carbon_NM.dds"
+  }
+}

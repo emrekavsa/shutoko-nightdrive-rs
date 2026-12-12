@@ -1,0 +1,9 @@
+{
+  "upstream": "https://github.com/thesupersupersigma/rustyAC",
+  "revision": "7fc50a993789123c0d030b7d46c577ce07a30a1f",
+  "sha256": "65dc3ff7da3b48be0b7b48d87c7fd224da120e0363046990bde8782279cd4433",
+  "bytes": 1303189,
+  "compiler": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "target": "wasm32-unknown-unknown",
+  "stepSeconds": 0.003
+}

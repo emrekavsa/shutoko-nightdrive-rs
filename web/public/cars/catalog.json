@@ -1,0 +1,50 @@
+[
+  {
+    "id": "bkxhm-nissan-gtr-21-rb-kit",
+    "name": "Nissan GT-R35 Rocket bunny By HitachiMedia & BucketRain",
+    "brand": "Nissan",
+    "year": 2021,
+    "preview": "/cars/bkxhm-nissan-gtr-21-rb-kit/preview.jpg",
+    "model": "/cars/bkxhm-nissan-gtr-21-rb-kit/car.glb",
+    "driverEyes": [
+      0.369656,
+      1.1144,
+      -0.23748
+    ],
+    "limiter": 8100,
+    "displayMaxBoost": 2.43,
+    "tyreCompounds": [
+      {
+        "index": 0,
+        "name": "Pirelli Semislicks",
+        "shortName": "SM"
+      },
+      {
+        "index": 1,
+        "name": "Pirelli track",
+        "shortName": "S"
+      },
+      {
+        "index": 2,
+        "name": "STREET",
+        "shortName": "S"
+      },
+      {
+        "index": 3,
+        "name": "Drag",
+        "shortName": "D"
+      },
+      {
+        "index": 4,
+        "name": "Burnout",
+        "shortName": "BO"
+      },
+      {
+        "index": 5,
+        "name": "Hypercar road",
+        "shortName": "HR"
+      }
+    ],
+    "defaultTyreCompound": 0
+  }
+]

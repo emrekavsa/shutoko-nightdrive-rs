@@ -1,0 +1,497 @@
+{
+  "source": "user-supplied R34 Hell-spec mod, plaintext data and collider unchanged",
+  "pack_sha256": "397c9760f38a5d596ef6eafd71107f000bd86c0f77d9f564cc637b5f6d91c89a",
+  "collider_sha256": "994248df24efc0e37832713c9d43acb5ae710b0c83a58f73603d3b8d97cf6a29",
+  "files": [
+    {
+      "file": "ATTESA_RPMS2.lut",
+      "bytes": 60,
+      "sha256": "1d5f76e1ff81bb79348f9b08a8ae81a11aa6b71d33992253d4bf2027cca6a0c9"
+    },
+    {
+      "file": "ATTESA_axlespeed.lut",
+      "bytes": 59,
+      "sha256": "cf7a38f49e25af0f9c41b5e425e0c2e4987ab41dc1f3d9d6387b2f820d1ba1c2"
+    },
+    {
+      "file": "ATTESA_gear.lut",
+      "bytes": 78,
+      "sha256": "91339e3fe03c90c1e64e0370ed5ff4dbcdf821ee62fadd5ccc285a266dc1fd61"
+    },
+    {
+      "file": "ATTESA_latg.lut",
+      "bytes": 209,
+      "sha256": "91164e5769f9780c3ac53565193c4ee4fc5f842296721d875125143a25f69778"
+    },
+    {
+      "file": "ATTESA_long.lut",
+      "bytes": 131,
+      "sha256": "e1a93e8f68a2d3ee866d0985795d679c714e81ed3c63ff0114fa06ab7ec6bab7"
+    },
+    {
+      "file": "ATTESA_long2.lut",
+      "bytes": 9,
+      "sha256": "90fb17973d1d5fa5fac3a97f68c86fe59bfd73ac4095e5cec68f3152ef1cadb0"
+    },
+    {
+      "file": "ATTESA_power.lut",
+      "bytes": 296,
+      "sha256": "2e21cd14094a3f6cb27db4414e254f3a22a316240f42985dc223492a2c93cb8f"
+    },
+    {
+      "file": "ATTESA_speed.lut",
+      "bytes": 23,
+      "sha256": "7d5443e620cb8f153f1bd34660a76bf4d043f87868f62f744f30f4b59ff66fdf"
+    },
+    {
+      "file": "ATTESA_steer.lut",
+      "bytes": 29,
+      "sha256": "9571a3a6b011ab0542afae77819fe70c1a7b8e9c3c388e64d8adc8c91c911c3a"
+    },
+    {
+      "file": "ATTESA_throttle.lut",
+      "bytes": 67,
+      "sha256": "0e26f9d15c92e307a4f1577090ee04d30ecc67c1913d18567dc5d4f8d95c1843"
+    },
+    {
+      "file": "ATTESA_throttle2.lut",
+      "bytes": 103,
+      "sha256": "8cfdca0dc4cd1b5f809dde0b65e2c72c4ccc7bd9928a20e907992563e7c50d00"
+    },
+    {
+      "file": "ATTESA_turbo.lut",
+      "bytes": 29,
+      "sha256": "0f92b7c98467c9f78ad40480eae9d6d4f3d0b01955041237244ab8aa5a739599"
+    },
+    {
+      "file": "HICAS_latg.lut",
+      "bytes": 90,
+      "sha256": "a6d2184a77862c3f52b9c61f99370ac06251defffb8508c2ed74b1082403f859"
+    },
+    {
+      "file": "HICAS_steer.lut",
+      "bytes": 119,
+      "sha256": "448eb5d5cbaf7a6a0b112f22044c6a8eaaa3a131470509f0c0e692f3630a9630"
+    },
+    {
+      "file": "HICAS_steer_roadspeed.lut",
+      "bytes": 75,
+      "sha256": "3eee49ae396fac9556637b28ce3957d30c3f9a29d69c4a8916c38a3a56804787"
+    },
+    {
+      "file": "HICAS_yaw.lut",
+      "bytes": 39,
+      "sha256": "96a649ce2c08e157991fdfeb1634faf7941ebd2830e10cd705dd6a3db79ee4c6"
+    },
+    {
+      "file": "HICAS_yaw_roadspeed.lut",
+      "bytes": 89,
+      "sha256": "be81e99feae0ef61dee13294fe795e9a4ac0ae65c3f2467952190d78a6a70d73"
+    },
+    {
+      "file": "UNUSEDctrl_4ws.ini",
+      "bytes": 562,
+      "sha256": "5190ea7337be8dce98ed6b48b564f6864d91ffeac738938fc08b92c4ba7af0b3"
+    },
+    {
+      "file": "aero.ini",
+      "bytes": 7945,
+      "sha256": "15db5b78247305db08dfe5a13840c782b7c95e44e1261d781e226b2f0fa2a904"
+    },
+    {
+      "file": "ai.ini",
+      "bytes": 304,
+      "sha256": "e2812fa19ea61610c00da228d326e9dbf6b217bc47aa29e8a51a1d0274f089b6"
+    },
+    {
+      "file": "ambient_shadows.ini",
+      "bytes": 63,
+      "sha256": "8e00b2177dc44f331b255a5093f6983ec87e7d61a47bbb084739eeae7ded373f"
+    },
+    {
+      "file": "analog_instruments.ini",
+      "bytes": 686,
+      "sha256": "b5752d7ddc3048a44173fb2a81c5e12b1c1eb322b243ee3945fed97c097e7bfb"
+    },
+    {
+      "file": "analog_speed_curve.lut",
+      "bytes": 121,
+      "sha256": "2b4e3de96034b34107ee4510e953b5c5ef81318a285b09e29c7af735580786fc"
+    },
+    {
+      "file": "brakes.ini",
+      "bytes": 482,
+      "sha256": "ffd4e99693ff6cf3e24b58f176d6aefdc0dc808bdd1daa9d94dd5f04db7bf849"
+    },
+    {
+      "file": "cameras.ini",
+      "bytes": 868,
+      "sha256": "51b270e755184e3b83ded3d474fed941009289e9362f9956c2011e33c95ea5dc"
+    },
+    {
+      "file": "car.ini",
+      "bytes": 2708,
+      "sha256": "4ed894d1926e0774e77332c77f9d5751f47d177b3191c15f16d1c409462e6b4f"
+    },
+    {
+      "file": "colliders.ini",
+      "bytes": 660,
+      "sha256": "c360703bf0875b10315754e22974701363087860f4033a9721a969dd97ea52de"
+    },
+    {
+      "file": "ctrl_4ws.ini",
+      "bytes": 875,
+      "sha256": "ef006846359577a0d522a38b998dec3e10ca28ddc961dacbb3437fca4b3f83bc"
+    },
+    {
+      "file": "damage.ini",
+      "bytes": 797,
+      "sha256": "664d3c12cc7ae7d7c758bc723dc0bfbd25e21211db8d5e7e90721ae88260c26f"
+    },
+    {
+      "file": "dash_cam.ini",
+      "bytes": 51,
+      "sha256": "11fc340f98acdcdf9700c85e7ddccc7977830f6adebe440286c83548c3518cc1"
+    },
+    {
+      "file": "digital_instruments.ini",
+      "bytes": 195,
+      "sha256": "e51dfff9b62a4afae6c4756388bfac4fd64b29125455a6f5b589b78541849223"
+    },
+    {
+      "file": "digital_instrumentsHKS.ini",
+      "bytes": 996,
+      "sha256": "7eabbc3a13e6a6de5e5129060ee68243cc5fa2a59417889c4fc2e8e3550de028"
+    },
+    {
+      "file": "driver3d.ini",
+      "bytes": 219,
+      "sha256": "699532fbaf1e30fc639ddc13841e0cd200fb919795b2ba68134f5a8a775c27f1"
+    },
+    {
+      "file": "drivetrain.ini",
+      "bytes": 2978,
+      "sha256": "c72813210aea31a0fc60da5222e7c725dcfe0bffec394aeb9c2acb770f68c413"
+    },
+    {
+      "file": "drs.ini",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "electronics.ini",
+      "bytes": 761,
+      "sha256": "b3ad34f97fd05d1116d617b7c3c45e668b6a57ca7f571c1a901cfbbacb31fa29"
+    },
+    {
+      "file": "empty.lut",
+      "bytes": 3,
+      "sha256": "fff143c4af61e84ccece0b526eb6d505cd6f5cc463ba41b8c54da3e04c455835"
+    },
+    {
+      "file": "engine.ini",
+      "bytes": 1438,
+      "sha256": "423a1850c6b9c03e22cff1558d34f26b7cdcf5ddf722e49476c7ada03c947421"
+    },
+    {
+      "file": "escmode.ini",
+      "bytes": 39,
+      "sha256": "5d01a6f8d731389b2485d6fa6858f2a1b48a8982822a84cce1338bc6724d885c"
+    },
+    {
+      "file": "flame_presets.ini",
+      "bytes": 1022,
+      "sha256": "2b20277c8ab0114ad0e6d56d4e6a0f59459f494be7c8f8f1748d987679e20df9"
+    },
+    {
+      "file": "flames.ini",
+      "bytes": 230,
+      "sha256": "676e5cb1bca5644e33f592c3385a5b4293c200ce747d602c5454318da6ffdca7"
+    },
+    {
+      "file": "fuel_cons.ini",
+      "bytes": 34,
+      "sha256": "29e49c6117f1e683abaaad72dd5db1f0ddab9e451a8e2bb56120a1795adc7008"
+    },
+    {
+      "file": "height_diffuser_CD.lut",
+      "bytes": 84,
+      "sha256": "429fdbeb7995fe0d3efb4df0dd1218ea8cc9a9da2a55509ad6c903b802cb6cbe"
+    },
+    {
+      "file": "height_diffuser_CL.lut",
+      "bytes": 76,
+      "sha256": "611ef9cf731410ef2d006726407624760c057caa4197e1a4c5c966fa4efc1e58"
+    },
+    {
+      "file": "height_dirtyair_CL.lut",
+      "bytes": 49,
+      "sha256": "c52f4ee8b378aced7c121a654e73acbb02e5b4a7d3d4325cc77c3245a2fd8f25"
+    },
+    {
+      "file": "height_front_CD.lut",
+      "bytes": 84,
+      "sha256": "429fdbeb7995fe0d3efb4df0dd1218ea8cc9a9da2a55509ad6c903b802cb6cbe"
+    },
+    {
+      "file": "height_front_CL.lut",
+      "bytes": 124,
+      "sha256": "0246ecaa714d9ac84f2d999a0b76964222a9422100d558b3cbfa387e742be097"
+    },
+    {
+      "file": "lights.ini",
+      "bytes": 1134,
+      "sha256": "b9dce6824b8e1d92b56dc0e5fdc48d14c73621a0c7c218fb844ad197bb43a7f1"
+    },
+    {
+      "file": "lightsHKS.ini",
+      "bytes": 935,
+      "sha256": "3ecab9309c6cef868f82917f61923c9d7210b546e38e7c335663fa999e141faa"
+    },
+    {
+      "file": "lods.ini",
+      "bytes": 52,
+      "sha256": "dce2c1061da84b6f2b011aa9adbfee1b4ae7ee01cef3861b7cfed8bc98b0c7c0"
+    },
+    {
+      "file": "mirrors.ini",
+      "bytes": 92,
+      "sha256": "d994ae59b90b006f3c20b07784c28e74b1ddb4b560fdc85885640e55d5121666"
+    },
+    {
+      "file": "power.lut",
+      "bytes": 299,
+      "sha256": "ca79b59e05fa4548a2efcf9fed2094cc3b5877d52a7ad1cba8b84f8173accb77"
+    },
+    {
+      "file": "power_ORI.lut",
+      "bytes": 201,
+      "sha256": "dd34ea1770d16f595858d616c8b1030e8c925cb9aa1c24c9009c348e9def0b94"
+    },
+    {
+      "file": "proview_nodes.ini",
+      "bytes": 6683,
+      "sha256": "5dad716edc715972d73a91f17ef3651a9a66ffa22504b12fa77c8a04da9634f1"
+    },
+    {
+      "file": "semislicks.lut",
+      "bytes": 78,
+      "sha256": "31e17c77f5717c886885f9ddd368246c4fe554597b418be58ebe8edf7530d9cc"
+    },
+    {
+      "file": "setup.ini",
+      "bytes": 5854,
+      "sha256": "cb048ace013abde487664ccb6a3009431fa5d2485c62d4c29f9a53541a1be1e4"
+    },
+    {
+      "file": "sounds.ini",
+      "bytes": 1007,
+      "sha256": "2a01315428f997bf10ed92f2ea6bef74b20756d7159446c8ae40a6bac26b0131"
+    },
+    {
+      "file": "street.lut",
+      "bytes": 82,
+      "sha256": "49245974c79740536a6d38234bb7970ad7dde710ea6c9a77d42a25c97425dff2"
+    },
+    {
+      "file": "suspension_graphics.ini",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "file": "suspensions.ini",
+      "bytes": 3993,
+      "sha256": "65f3425ad257e7c710840ccb6cf6a990114e3081bf2363c056ff5e43f35753ec"
+    },
+    {
+      "file": "tcurve_semis.lut",
+      "bytes": 105,
+      "sha256": "7ddff32334505970f1b869e15aa7d4303e558186b3569e16bf441161d2460821"
+    },
+    {
+      "file": "tcurve_street.lut",
+      "bytes": 99,
+      "sha256": "4b1269d4b396dc6af5590497a22e4907627c727e0c2be9c01e38c52ac35ce71e"
+    },
+    {
+      "file": "throttle.lut",
+      "bytes": 75,
+      "sha256": "f8536f02b8e178964c76120c44346f7bacf421b46be5e0505a86cb711fdbd5bf"
+    },
+    {
+      "file": "tyres.ini",
+      "bytes": 5570,
+      "sha256": "e03b67ae3a77029c170732ec105fba1fdafba602651d7e9e6f2ebab5a07e3ec9"
+    },
+    {
+      "file": "wing_animations.ini",
+      "bytes": 120,
+      "sha256": "ae3d908fa044d601d37fe9c3a32a5a9a5a2846735d21e14025e387d994b32277"
+    },
+    {
+      "file": "wing_body_AOA_CD.lut",
+      "bytes": 105,
+      "sha256": "9b77add2da373e8de848864c3d3455a9adaaa5c2d7c07148ce480a48db3428b7"
+    },
+    {
+      "file": "wing_body_AOA_CL.lut",
+      "bytes": 74,
+      "sha256": "d2e12ee12ff3a4244b8cf0b37acd5b2b29e2c64b771e120755197afa9abf3b77"
+    },
+    {
+      "file": "wing_body_GH_CD.lut",
+      "bytes": 69,
+      "sha256": "12505dc82402b914aecfe46e13c937fce424f4c85f5e0ca7571c60ab24f6787d"
+    },
+    {
+      "file": "wing_controller_brake.lut",
+      "bytes": 32,
+      "sha256": "641744cae18b7ec2a349db7cad113e4cb445f9c17fde80e870ac0002c5100d75"
+    },
+    {
+      "file": "wing_controller_brakefront.lut",
+      "bytes": 28,
+      "sha256": "08cb9e187c50b9e9e8422a3dee5906653c4e931629f03444e68e0e59c15a61f7"
+    },
+    {
+      "file": "wing_controller_gas.lut",
+      "bytes": 30,
+      "sha256": "3e0aafcbb6f56146dbafe66009f27c05014531064ff7a0e30dc3192ced5bb6a4"
+    },
+    {
+      "file": "wing_controller_latg.lut",
+      "bytes": 36,
+      "sha256": "47bde9b6a3ca757f43cc8be85313da8f3ee2f3309d7a412acfcaccb159e2dc81"
+    },
+    {
+      "file": "wing_controller_long.lut",
+      "bytes": 21,
+      "sha256": "8fd84b42ee07aa27b5e705f5382408a956a8b6fff4f9305d6419b9dc258c0464"
+    },
+    {
+      "file": "wing_controller_speed.lut",
+      "bytes": 41,
+      "sha256": "c37428892be549e4dadb0b87433e43f6e5511308db9c46ed0dd986e772a74e25"
+    },
+    {
+      "file": "wing_controller_speeddirty.lut",
+      "bytes": 57,
+      "sha256": "c9dc60c360d96a0b29f2cd1119b63ffdfa5499009619315f5d2e235191d5aeb1"
+    },
+    {
+      "file": "wing_controller_steer.lut",
+      "bytes": 66,
+      "sha256": "f7716c19e5a349a607ad36516b7dac120c01b97d1bf013ab420f592b5b8bce07"
+    },
+    {
+      "file": "wing_diffuser_AOA_CD.lut",
+      "bytes": 31,
+      "sha256": "05cc873a10600b9b72a644a17251e778d04075d66fbba0577f89cc1f1ab99a44"
+    },
+    {
+      "file": "wing_diffuser_AOA_CL.lut",
+      "bytes": 86,
+      "sha256": "889f6562f3992bf72a781ef2fad9b3e144b50d365d6ea676ffe3e9da26fbb32c"
+    },
+    {
+      "file": "wing_diffuser_GH_CL.lut",
+      "bytes": 80,
+      "sha256": "ac8bc7b588c9c20a5fcda5d99e49f935709c35ac26d9383b5718d60895af1c5d"
+    },
+    {
+      "file": "wing_dirtyair_AOA_CD.lut",
+      "bytes": 88,
+      "sha256": "a4e9d4151ff3dd16a4eec24b1c9596360b41667ad610258d7644143be8933b1b"
+    },
+    {
+      "file": "wing_dirtyair_AOA_CL.lut",
+      "bytes": 110,
+      "sha256": "49207d122074979091dfa004871433ff65c72f464e751d0f667f74732eb1877a"
+    },
+    {
+      "file": "wing_ffoils_AOA_CL.lut",
+      "bytes": 92,
+      "sha256": "98779b083a92dbebf0165ad7b49bad76d17a9b5b7ea46521bea33f456baa2cc1"
+    },
+    {
+      "file": "wing_ffoils_GH_CL.lut",
+      "bytes": 66,
+      "sha256": "0eac0dc8ec393b5fb9df36e161657d0542c6c1fe68208372bf61a71cfed29c1d"
+    },
+    {
+      "file": "wing_flap_AOA_CD.lut",
+      "bytes": 150,
+      "sha256": "26e393e1e85a2f109e311ceb987f2752e2b424eef984361abf1ba6f473e131a8"
+    },
+    {
+      "file": "wing_flap_AOA_CL.lut",
+      "bytes": 144,
+      "sha256": "7cd70fd7df7e31b394f88d4c9022bd3904d690f26b840f56c613e6de809da918"
+    },
+    {
+      "file": "wing_floor_AOA_CD.lut",
+      "bytes": 30,
+      "sha256": "6ae64da8570ff1ea098934ae1a6982c84fbd7aa8f43f0f35c54e338fae3ed1ae"
+    },
+    {
+      "file": "wing_floor_AOA_CL.lut",
+      "bytes": 24,
+      "sha256": "a989d4f52927d7a8be04e0261d487e04466834212e6799a14dfeed238ebe062b"
+    },
+    {
+      "file": "wing_front_AOA_CD.lut",
+      "bytes": 94,
+      "sha256": "a932d46ef73d73f8830667c2591928b13d3a941fb4b43b97e19cf859e3440d01"
+    },
+    {
+      "file": "wing_front_AOA_CL.lut",
+      "bytes": 53,
+      "sha256": "e48a3da208e7c321ad6a853d35f792cbd56b3dd0eedb15f397901dd9c8705038"
+    },
+    {
+      "file": "wing_front_GH_CL.lut",
+      "bytes": 55,
+      "sha256": "5a44df1bdfd5edebff2fccf47909ee4f288aabd6f50d1dfd841760b3300583a7"
+    },
+    {
+      "file": "wing_ftray_AOA_CL.lut",
+      "bytes": 91,
+      "sha256": "eb810e9d3a2904d82fb12641b102d5ee9e5a41374cac969381d34942f6e9c9b7"
+    },
+    {
+      "file": "wing_ftray_GH_CL.lut",
+      "bytes": 64,
+      "sha256": "1d9c2451025dffd858fa9b32ea98a7c1185234f9d7813f01401f8044796b456a"
+    },
+    {
+      "file": "wing_rear_AOA_CD.lut",
+      "bytes": 121,
+      "sha256": "2ba5f037629d6ab8e46c69ce2f524d213abbf972837a82eca12dbb7ee4e542aa"
+    },
+    {
+      "file": "wing_rear_AOA_CL.lut",
+      "bytes": 108,
+      "sha256": "8c925f7e19359c6aa34a8b6631907dffa51b6cdef7ac8a05935e3d8f0897ece3"
+    },
+    {
+      "file": "wing_rear_GH_CL.lut",
+      "bytes": 45,
+      "sha256": "85df05ffdaa0a72589f18add4276eee528a348db6248b4946579bebe50a01df4"
+    },
+    {
+      "file": "wing_rear_Underbody_AOA.lut",
+      "bytes": 88,
+      "sha256": "70055f2c529fe3d2c70d2c6cc353c7e43242cf63b3c3dd7f793343945d08119c"
+    },
+    {
+      "file": "wing_rear_Underbody_GH.lut",
+      "bytes": 93,
+      "sha256": "cb60e933bb2f165511172317609b0e098066cc566408ac58b3e0cf3289646280"
+    },
+    {
+      "file": "wing_vent_AOA_CL.lut",
+      "bytes": 6,
+      "sha256": "07d9c08d366ae412cd7e3994f9b5e9c52e9cbeb0f1a0c8473fc5ba9ced990d24"
+    }
+  ]
+}
