@@ -880,9 +880,14 @@ fn fs_easu(in: VsOut) -> @location(0) vec4<f32> {
     let cg = easu_at(fp, 1.0, 0.0, in_max);
     let cj = easu_at(fp, 0.0, 1.0, in_max);
     let ck = easu_at(fp, 1.0, 1.0, in_max);
-    // EASU clamps to the central 2x2 range. If the range is zero the result
-    // is exactly cf, independent of every outer tap and the edge direction.
-    if (all(cf == cg) && all(cf == cj) && all(cf == ck)) { return vec4<f32>(cf, 1.0); }
+    // Düz alan kısayolu: EASU çekirdeği düzde bilineara indirgenir (çıktı farkı
+    // 8-bit kuantanın altında kalır). Tünel duvarı/yol gibi alanlarda 8 sekme atlanır.
+    let min4 = min(min(min(cf, cg), cj), ck);
+    let max4 = max(max(max(cf, cg), cj), ck);
+    let spread = max(max4.x - min4.x, max(max4.y - min4.y, max4.z - min4.z));
+    if (spread < 0.02) {
+        return vec4<f32>(mix(mix(cf, cg, pp.x), mix(cj, ck, pp.x), pp.y), 1.0);
+    }
     let cb = easu_at(fp, 0.0, -1.0, in_max);
     let cc = easu_at(fp, 1.0, -1.0, in_max);
     let ce = easu_at(fp, -1.0, 0.0, in_max);
@@ -913,8 +918,6 @@ fn fs_easu(in: VsOut) -> @location(0) vec4<f32> {
     let len2 = vec2<f32>(1.0 + (stretch - 1.0) * l0, 1.0 - l0 * 0.5);
     let lob = 0.5 + (0.25 - 0.04 - 0.5) * l0;
     let clp = 1.0 / lob;
-    let min4 = min(min(min(cf, cg), cj), ck);
-    let max4 = max(max(max(cf, cg), cj), ck);
 
     var acc = vec3<f32>(0.0);
     var wsum = 0.0;
