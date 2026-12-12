@@ -2,6 +2,49 @@
 // Directory and list offsets are scalar indices, lamp payloads use vec4 indices.
 @group(0) @binding(1) var<storage, read> grid_meta: array<i32>;
 @group(0) @binding(2) var<storage, read> grid_data: array<vec4<f32>>;
+// Kabin ızgarası (CPU pişmiş): başlık + lamba başına 4 kayıt + oklüzyon.
+// [0]=(sayı,GX,GY,GZ) [1]=min [2]=boyut; blok=124 vec4.
+@group(0) @binding(12) var<storage, read> cabin_grid: array<vec4<f32>>;
+
+fn grid_f(base: u32, idx: u32) -> f32 {
+    let w = cabin_grid[base + idx / 4u];
+    return w[idx % 4u];
+}
+
+fn grid_at(base: u32, gx: u32, gy: u32, x: u32, y: u32, z: u32) -> f32 {
+    return grid_f(base, (z * gy + y) * gx + x);
+}
+
+// Ay/güneş oklüzyonu (CPU ızgarası, düğüm başına 1 float; which: 0=ay, 1=güneş).
+fn grid_directional(which: u32, cabin_pos: vec3<f32>) -> f32 {
+    let hdr = cabin_grid[0];
+    let gdims = vec3<f32>(hdr.y, hdr.z, hdr.w);
+    let gmin = cabin_grid[1].xyz;
+    let gsize = cabin_grid[2].xyz;
+    let guvw = (cabin_pos - gmin) / max(gsize, vec3<f32>(1e-6));
+    let base = u32(cabin_grid[3].x) + which * 120u;
+    return grid_vis(base, guvw, gdims);
+}
+fn grid_vis(base: u32, uvw: vec3<f32>, gdims: vec3<f32>) -> f32 {
+    let gx = u32(gdims.x);
+    let gy = u32(gdims.y);
+    let gz = u32(gdims.z);
+    let p = clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)) * (gdims - vec3<f32>(1.0));
+    let ix0 = u32(floor(p.x));
+    let iy0 = u32(floor(p.y));
+    let iz0 = u32(floor(p.z));
+    let fx = p.x - f32(ix0);
+    let fy = p.y - f32(iy0);
+    let fz = p.z - f32(iz0);
+    let ix1 = min(ix0 + 1u, gx - 1u);
+    let iy1 = min(iy0 + 1u, gy - 1u);
+    let iz1 = min(iz0 + 1u, gz - 1u);
+    let c00 = mix(grid_at(base, gx, gy, ix0, iy0, iz0), grid_at(base, gx, gy, ix1, iy0, iz0), fx);
+    let c10 = mix(grid_at(base, gx, gy, ix0, iy1, iz0), grid_at(base, gx, gy, ix1, iy1, iz0), fx);
+    let c01 = mix(grid_at(base, gx, gy, ix0, iy0, iz1), grid_at(base, gx, gy, ix1, iy0, iz1), fx);
+    let c11 = mix(grid_at(base, gx, gy, ix0, iy1, iz1), grid_at(base, gx, gy, ix1, iy1, iz1), fx);
+    return mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+}
 
 fn grid_word(i: i32) -> i32 {
     return i32(grid_data[i / 4][i % 4]);
@@ -36,14 +79,48 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
                receiver: bool, cabin_pos: vec3<f32>) -> vec3<f32> {
     let axes = vec3<f32>(-1.0,1.0,-1.0);
     let native = vec3<f32>(frame.native_pos.x,0.0,frame.native_pos.z) + pos * axes;
-    let offset = lamp_offset(vec3<i32>(floor(native / f32(grid_meta[0]))));
-    if (offset < 0) { return vec3<f32>(0.0); }
-    let base = grid_meta[2] * 4 + offset;
-    let count = grid_word(base);
     let weights = vec3<f32>(0.2126,0.7152,0.0722);
     var irradiance = vec3<f32>(0.0);
     var flux = vec3<f32>(0.0);
     var direction = vec3<f32>(0.0);
+    // Kabin ızgarası: CPU top-K + pişmiş oklüzyon (pencere testi yok).
+    let grid_cnt = u32(cabin_grid[0].x);
+    if (receiver && grid_cnt > 0u) {
+        let gdims = vec3<f32>(cabin_grid[0].y, cabin_grid[0].z, cabin_grid[0].w);
+        let gmin = cabin_grid[1].xyz;
+        let gsize = cabin_grid[2].xyz;
+        let guvw = (cabin_pos - gmin) / max(gsize, vec3<f32>(1e-6));
+        for (var k = 0u; k < grid_cnt; k = k + 1u) {
+            let b = 4u + k * 124u;
+            let pr = cabin_grid[b];
+            let cp = cabin_grid[b + 1u];
+            if (cp.w <= 0.0) { continue; }
+            let delta = pr.xyz - native;
+            let d2 = dot(delta, delta);
+            let ratio = d2 * pr.w;
+            if (ratio >= 1.0) { continue; }
+            let dir = delta * inverseSqrt(max(d2, 0.000001));
+            var cutoff = (1.0 - ratio * ratio) * (1.0 - ratio * ratio);
+            let cd = cabin_grid[b + 2u];
+            let ca = cabin_grid[b + 3u];
+            if (ca.x > -1.0) {
+                let angle = dot(cd.xyz, -dir);
+                if (angle <= ca.y) { continue; }
+                cutoff *= smoothstep(ca.y, ca.x, angle);
+            }
+            let world_dir = dir * axes;
+            var color = cp.rgb * cutoff * cp.w / max(d2, 0.01);
+            color /= 1.0 + dot(color, weights) / 8.0;
+            color *= grid_vis(b + 4u, guvw, gdims);
+            irradiance += color * max(dot(n, world_dir), 0.0);
+            flux += color;
+            direction += world_dir * dot(color, weights);
+        }
+    } else {
+    let offset = lamp_offset(vec3<i32>(floor(native / f32(grid_meta[0]))));
+    if (offset < 0) { return vec3<f32>(0.0); }
+    let base = grid_meta[2] * 4 + offset;
+    let count = grid_word(base);
     var gaps: mat2x3<f32>;
     if (receiver) { gaps = cabin_gaps(cabin_pos); }
     for (var i = 0; i < count; i++) {
@@ -72,6 +149,7 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
         irradiance += color * max(dot(n,world_dir),0.0);
         flux += color;
         direction += world_dir * dot(color,weights);
+    }
     }
     let len = length(direction);
     if (len <= 0.00001) { return vec3<f32>(0.0); }

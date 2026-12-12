@@ -77,11 +77,11 @@ fn cabin_irradiance(n: vec3<f32>, pos: vec3<f32>, ibl: vec3<f32>, ao: f32) -> ve
     var direct = vec3<f32>(0.0);
     if (dot(frame.moon_rgb.rgb, vec3<f32>(1.0)) > 0.0) {
         let l = normalize(frame.moon_dir.xyz);
-        direct += frame.moon_rgb.rgb * max(dot(n, l), 0.0) * cabin_visibility(pos, l, 100000.0);
+        direct += frame.moon_rgb.rgb * max(dot(n, l), 0.0) * grid_directional(0u, pos);
     }
     if (dot(frame.sun_rgb.rgb, vec3<f32>(1.0)) > 0.0) {
         let l = frame.sun_dir.xyz;
-        direct += frame.sun_rgb.rgb * max(dot(n, l), 0.0) * cabin_visibility(pos, l, 100000.0);
+        direct += frame.sun_rgb.rgb * max(dot(n, l), 0.0) * grid_directional(1u, pos);
     }
     return (hemi + ibl) * ao + direct / 3.14159265;
 }

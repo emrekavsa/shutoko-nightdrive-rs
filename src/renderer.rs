@@ -447,6 +447,7 @@ pub struct Renderer {
     lightning_on: bool,
     road_bgl: wgpu::BindGroupLayout,
     cabin_buf: wgpu::Buffer,
+    cabin_grid_buf: wgpu::Buffer,
     cabin_mask_tex: wgpu::Texture,
     cabin_amb_tex: wgpu::Texture,
     road_bg: wgpu::BindGroup,
@@ -992,6 +993,16 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let mat_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1513,6 +1524,13 @@ impl Renderer {
         });
         let cabin_mask_view = cabin_mask_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let cabin_amb_view = cabin_amb_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D3), ..Default::default() });
+        // Kabin ızgarası: CPU pişmiş lamba kayıtları + oklüzyonlar (tek storage tampon).
+        let cabin_grid_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cabin-grid"),
+            size: (crate::cabin_grid::BUF_VEC4S * 16) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame-bg"),
             layout: &frame_bgl,
@@ -1529,6 +1547,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 9, resource: cabin_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&cabin_mask_view) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&cabin_amb_view) },
+                wgpu::BindGroupEntry { binding: 12, resource: cabin_grid_buf.as_entire_binding() },
             ],
         });
 
@@ -2552,6 +2571,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 9, resource: cabin_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&cabin_mask_view) },
                     wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&cabin_amb_view) },
+                    wgpu::BindGroupEntry { binding: 12, resource: cabin_grid_buf.as_entire_binding() },
                 ],
             });
             mirrors.push(MirrorTarget {
@@ -3312,6 +3332,7 @@ impl Renderer {
             lightning_on: false,
             road_bgl,
             cabin_buf,
+            cabin_grid_buf,
             cabin_mask_tex,
             cabin_amb_tex,
             road_bg,
@@ -4789,6 +4810,7 @@ impl Renderer {
         light_count: usize,
         traffic_instances: &[TrafficInstance],
         traffic_ranges: &[(usize, u32, u32)],
+        cabin_grid: &[f32],
         dt: f32,
         time: f32,
     ) -> Result<(), String> {
@@ -4799,6 +4821,9 @@ impl Renderer {
                 0,
                 bytemuck::cast_slice(&traffic_instances[..n]),
             );
+        }
+        if !cabin_grid.is_empty() {
+            self.queue.write_buffer(&self.cabin_grid_buf, 0, bytemuck::cast_slice(cabin_grid));
         }
 
         let lights_on = headlight_mode > 0;

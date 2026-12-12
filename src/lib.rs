@@ -1,4 +1,5 @@
 #![recursion_limit = "512"]
+mod cabin_grid;
 mod dds;
 mod driver;
 mod map;
@@ -246,6 +247,8 @@ pub struct Engine {
     fog_clock: f64,
     cabin_meshes: Vec<(Vec<f64>, Option<Vec<u32>>)>,
     cabin_info: String,
+    cabin_data: Option<cabin_lighting::CabinLighting>,
+    cabin_grid: cabin_grid::CabinGrid,
     rig_hold: rest_hold::RestHold,
     camera_hold: rest_hold::RestHold,
     last_cam: [f32; 6],
@@ -345,6 +348,8 @@ impl Engine {
             fog_clock: 0.0,
             cabin_meshes: Vec::new(),
             cabin_info: String::new(),
+            cabin_data: None,
+            cabin_grid: cabin_grid::CabinGrid::new(),
             rig_hold: rest_hold::RestHold::new(0.0005, 0.0004),
             camera_hold: rest_hold::RestHold::new(0.0003, 0.0003),
             last_cam: [0.0; 6],
@@ -1264,13 +1269,21 @@ impl Engine {
         };
         self.cabin_meshes.clear();
         self.renderer.set_cabin_lighting(built.as_ref());
-        built.is_some()
+        if let Some(c) = &built {
+            self.cabin_grid.set_cabin(&c.planes, &c.rects, &c.masks);
+        } else {
+            self.cabin_grid.clear_cabin();
+        }
+        self.cabin_data = built;
+        self.cabin_data.is_some()
     }
 
     pub fn set_cabin_debug(&mut self, v: f32) { self.renderer.set_cabin_debug(v); } // EXP
 
     pub fn clear_car(&mut self) {
         self.renderer.set_cabin_lighting(None);
+        self.cabin_data = None;
+        self.cabin_grid.clear_cabin();
         self.renderer.clear_car();
     }
 
@@ -1648,6 +1661,27 @@ impl Engine {
             &mut self.traffic_instances,
             &mut self.traffic_ranges,
         );
+        // Kabin ızgarası: arabaya en çok ışık veren lambaların oklüzyonu CPU'da.
+        if self.cabin_grid.db_len() == 0 {
+            if let Some(idx) = &self.lights {
+                self.cabin_grid.set_db(&idx.lights);
+            }
+        }
+        let amb = self.cabin_data.as_ref().map(|c| (c.amb_min, c.amb_size));
+        if let Some((amb_min, amb_size)) = amb {
+            let night_frac = (1.0 - self.day.sun_dir[3]).clamp(0.0, 1.0);
+            let sun_moon = [
+                ([self.day.moon[0], self.day.moon[1], self.day.moon[2]],
+                    [self.day.moon_rgb[0], self.day.moon_rgb[1], self.day.moon_rgb[2]]),
+                ([self.day.sun_dir[0], self.day.sun_dir[1], self.day.sun_dir[2]],
+                    [self.day.sun_rgb[0], self.day.sun_rgb[1], self.day.sun_rgb[2]]),
+            ];
+            self.cabin_grid.update(
+                native_pos.x, native_pos.z,
+                native_pos.x, native_pos.y, native_pos.z,
+                night_frac, amb_min, amb_size, sun_moon,
+            );
+        }
 
         let blink = (self.elapsed / 0.38).floor() as i64 % 2 == 0;
         let lit = |on: bool| if blink && on { 30.0 } else { 0.0 };
@@ -1880,6 +1914,7 @@ impl Engine {
                 self.active_lights.len(),
                 &self.traffic_instances,
                 &self.traffic_ranges,
+                self.cabin_grid.upload_data(),
                 dt,
                 self.elapsed,
             )

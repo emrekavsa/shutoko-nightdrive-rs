@@ -240,6 +240,7 @@ pub fn ambient_grid(windows: &[Window], min: V3, size: V3) -> Vec<u8> {
     data
 }
 
+#[derive(Clone)]
 pub struct CabinLighting {
     pub planes: Vec<f32>,
     /// Her pencere için maskenin tam 1.0 olduğu en büyük dikdörtgen (uv: umin, vmin, umax, vmax); içinde örnekleme gerekmez.
