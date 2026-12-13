@@ -263,7 +263,7 @@ async function main() {
     engine.set_spawn_override(dx, (groundY ?? 30) + 1.2, dz, Number(new URLSearchParams(location.search).get("heading") ?? 0));
     window.__devSpawn = { x: dx, z: dz, groundY, heading: Number(new URLSearchParams(location.search).get("heading") ?? 0) };
   }
-  engine.spawn_traffic(Number.isInteger(prefs.traffic.count) ? prefs.traffic.count : 32);
+  engine.spawn_traffic(Number.isInteger(prefs.traffic.count) ? prefs.traffic.count : 48);
   try {
     engine.init_drive();
   } catch (err) {
@@ -595,7 +595,7 @@ async function main() {
   });
 
   // Trafik (referans traffic-planner.js; Rust motoruna adaptör)
-  const trafficState = { enabled: true, count: 32, speedScale: 1, aggression: 0.5 };
+  const trafficState = { enabled: true, count: 48, speedScale: 1, aggression: 0.5 };
   const pushTraffic = () => engine.configure_traffic(trafficState.enabled, trafficState.count, trafficState.speedScale, trafficState.aggression);
   const trafficAdapter = {
     running: true, status: trafficInfo.error ? "error" : "ready", error: trafficInfo.error || "",
