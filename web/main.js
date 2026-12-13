@@ -115,21 +115,11 @@ function pushClouds(engine, sky) {
 }
 
 async function main() {
-  // WebGPU yoksa motor hiç kurulamaz (eski iOS'ta iPhone Chrome): sessiz ölüm yerine mesaj.
-  if (!navigator.gpu) {
-    if (loadingLabel) loadingLabel.textContent = "WebGPU yok: iOS'u güncelle ya da Safari'de dene";
-    return;
-  }
-  // iPhone Lite: sekme belleği kısıtlı (Jetsam) — iç render küçük, hacimsel sis ve
-  // saf bulut simülasyonu kapalı. ?lite=1 ile her cihazda zorlanabilir.
-  const liteIOS = new URLSearchParams(location.search).has("lite")
-    || (/iPhone|iPad|iPod/.test(navigator.userAgent || ""))
-    || (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
   // scene.js resize(): iç render sabit 1920×1080 (Rust tarafı); canvas pencerenin native boyutunda,
   // pixelRatioFor('high') = min(dpr, 2, sqrt(6,4M / (w·h))). Son geçiş sabit görüntüyü canvas'a büyütür.
   const sizeCanvas = () => {
     const w = innerWidth, h = innerHeight;
-    const ratio = Math.min(devicePixelRatio || 1, liteIOS ? 1.25 : 2, Math.sqrt(6_400_000 / Math.max(1, w * h)));
+    const ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(6_400_000 / Math.max(1, w * h)));
     canvas.width = Math.max(1, Math.round(w * ratio));
     canvas.height = Math.max(1, Math.round(h * ratio));
   };
@@ -149,8 +139,7 @@ async function main() {
   // (16:9'da 1920x1080 = referans, 16:10'da 1920x1200). ?render=1080 referans gibi sabit 16:9, 1440 | native | WxH.
   const renderParam = new URLSearchParams(location.search).get("render") || "auto";
   const even = (v) => Math.max(2, Math.round(v / 2) * 2);
-  const liteW = liteIOS ? 1280 : 1920;
-  const internal = renderParam === "auto" ? [liteW, even(liteW * canvas.height / canvas.width)]
+  const internal = renderParam === "auto" ? [1920, even(1920 * canvas.height / canvas.width)]
     : renderParam === "native" ? [canvas.width, canvas.height]
     : /^\d+x\d+$/.test(renderParam) ? renderParam.split("x").map(Number)
     : [Math.round((Number(renderParam) || 1080) * 16 / 9), Number(renderParam) || 1080];
@@ -165,7 +154,7 @@ async function main() {
   }).catch(() => {});
   const { env, owner } = createWorldEnvironment(engine);
   window.__env = env; window.__owner = owner;
-  if (new URLSearchParams(location.search).get("clouds") !== "off" && !liteIOS) owner.pureCloudsV2 = new RustPureCloudsV2(owner, engine);
+  if (new URLSearchParams(location.search).get("clouds") !== "off") owner.pureCloudsV2 = new RustPureCloudsV2(owner, engine);
   loadSkyTextures(engine).catch((e) => console.error("sky textures", e));
   owner.ppFilter = {
     baseCloudTint: new MColor(1, 1, 1),
@@ -416,11 +405,6 @@ async function main() {
   $("quit").addEventListener("click", () => { setMode("menu"); });
   $("brand")?.addEventListener("click", (e) => { e.preventDefault(); if (mode !== "menu") setMode("menu"); });
   $("pause")?.addEventListener("click", pauseGame);
-  // Mobil hamburger: mevcut duraklatma panelini aç/kapat (yan menü yok).
-  $("touch-menu")?.addEventListener("click", () => {
-    if (mode === "playing") pauseGame();
-    else if (mode === "paused") resumeGame();
-  });
   $("sound")?.addEventListener("click", () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM" })));
 
   // Kaplama ve başlangıç noktası seçimleri (değişince sayfa yeniden yüklenir: araç/harita baştan kurulur)
@@ -683,46 +667,11 @@ async function main() {
   for (const b of document.querySelectorAll("[data-control]")) {
     b.addEventListener("pointerdown", (e) => {
       e.preventDefault();
-      try { b.setPointerCapture(e.pointerId); } catch {}
+      b.setPointerCapture(e.pointerId);
       engine.control_event(b.dataset.control, true);
     });
     for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
       b.addEventListener(name, () => engine.control_event(b.dataset.control, false));
-    }
-  }
-  // Dokunmatik direksiyon: yatay analog joystick (-1..1). Fiziksel kol önceliklidir.
-  // Yalnız coarse-pointer cihazlarda görünür (CSS + #touch-controls ile birlikte).
-  const coarsePointer = matchMedia("(pointer: coarse)").matches;
-  const touchSteerState = { value: 0, id: null };
-  let touchSteerSm = 0; // kol hissi: parmak hareketini stick seğirmesine yumuşatır (aynı ayarlar korunur)
-  const joyZone = $("touch-joystick"), joyKnob = $("touch-knob");
-  if (joyZone && joyKnob) {
-    const setFromClientX = (clientX) => {
-      const r = joyZone.getBoundingClientRect();
-      const max = Math.max(1, r.width / 2 - 25);
-      const dx = Math.max(-max, Math.min(max, clientX - (r.left + r.width / 2)));
-      let v = dx / max;
-      if (Math.abs(v) < 0.04) v = 0; // titreme ölü bölgesi
-      touchSteerState.value = v;
-      joyKnob.style.transform = `translate(${dx}px, 0px)`;
-    };
-    const release = (e) => {
-      if (touchSteerState.id !== null && e.pointerId !== touchSteerState.id) return;
-      touchSteerState.id = null;
-      touchSteerState.value = 0;
-      joyKnob.style.transform = "";
-    };
-    joyZone.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      touchSteerState.id = e.pointerId;
-      try { joyZone.setPointerCapture(e.pointerId); } catch {}
-      setFromClientX(e.clientX);
-    });
-    joyZone.addEventListener("pointermove", (e) => {
-      if (e.pointerId === touchSteerState.id) { e.preventDefault(); setFromClientX(e.clientX); }
-    });
-    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
-      joyZone.addEventListener(name, release);
     }
   }
   const gamepadMenu = createGamepadMenuController({
@@ -952,29 +901,15 @@ async function main() {
     const pad = gamepad.poll(!document.hidden && document.hasFocus?.() !== false, gamepadTuning.values.steeringDeadzone);
     // drive-physics.js: boşta kol klavyeyi kesmez (pad.drive null → klavye yolu).
     const padDrive = pad?.drive ?? null;
-    // Dokunmatik joystick analog direksiyon verir; fiziksel kol varsa o önceliklidir.
-    // Slew sınırlayıcı parmak seğirmesini yumuşatır. Dokunmatik sabit lineerdir
-    // (kullanıcının kol gama ayarı dokunmatiği bozmaz); kol kendi ayarıyla şekillenir.
-    const rawTouch = touchSteerState.value || 0;
-    const expoTouch = rawTouch;
-    const sdt = Math.min(dtSec, 1 / 20);
-    touchSteerSm += Math.max(-4.5 * sdt, Math.min(4.5 * sdt, expoTouch - touchSteerSm));
-    if (Math.abs(touchSteerSm) < 0.004) touchSteerSm = 0;
-    const touchSteer = touchSteerSm;
-    const touchFiltered = shapeGamepadSteering(touchSteer, 0, 1);
-    const steerRaw = padDrive ? padDrive.steer : touchSteer;
-    const gpSteerFiltered = padDrive
-      ? shapeGamepadSteering(steerRaw, gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma)
-      : touchFiltered;
-    const touchDriving = rawTouch !== 0;
+    const gpSteerFiltered = shapeGamepadSteering((padDrive ?? { steer: 0 }).steer,
+      gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma);
     if (mode !== "playing") {
       gamepadTuning.close();
       if (pad) gamepadMenu.handle(pad, now / 1000);
     } else {
       document.body.classList.remove("gamepad-navigation");
       const tc = $("touch-controls");
-      // Kol bağlıysa dokunmatik gizlenir: fiziksel girdi önceliklidir.
-      if (tc) tc.hidden = !coarsePointer || !!pad;
+      if (tc) tc.hidden = !matchMedia("(pointer: coarse)").matches;
     }
     if (mode === "playing") {
       engine.update_look(dtSec, looking, looking ? mouseYaw : (pad?.lookX ?? 0),
@@ -999,7 +934,7 @@ async function main() {
       const boost = sky.cloudMaskBoost.value, offset = sky.cloudMaskOffset.value;
       wiperPhase = env.rs.apply_frame(engine, dtSec, wiperMode, performance.now(),
         moon.r, moon.g, moon.b, boost.x, boost.y, boost.z, offset.x, offset.y, sky.horizonOffset.value ?? 0);
-      if (!fogVolumeLoading && !liteIOS && engine.ground_fog_wants_volume()) {
+      if (!fogVolumeLoading && engine.ground_fog_wants_volume()) {
         fogVolumeLoading = true;
         fetch("/presets/pure/groundfog/smoke3D.r8").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`smoke3D HTTP ${r.status}`))))
           .then((buffer) => engine.set_ground_fog_volume(new Uint8Array(buffer)))
@@ -1049,7 +984,7 @@ async function main() {
         gamepadTuning.update(drive, { steer: gpSteerFiltered, speed });
       }
     }
-    engine.step_frame(dtSec, mode === "playing", collisionReady, !!(padDrive || touchDriving), !!pad?.handbrake,
+    engine.step_frame(dtSec, mode === "playing", collisionReady, !!padDrive, !!pad?.handbrake,
       pad?.shift || 0, padDrive?.throttle ?? 0, padDrive?.brake ?? 0, gpSteerFiltered,
       gamepadTuning.values.steeringSpeed, gamepadTuning.values.steeringFilter, gamepadTuning.values.speedSensitivity);
 

@@ -18,13 +18,6 @@ const COLLISION_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const RETRY_DELAY_MS: f64 = 1000.0;
 const RENDER_SLOTS: usize = 4;
 const TEXTURE_CAP: u32 = 2048;
-/// iPhone Lite (Jetsam): 512 LOD her dokuda mevcut (manifest: 512→474, 1024→171, 2048→18).
-/// Doku belleği ~16 kat, karo alanı ~4 kat düşer.
-const LITE_RENDER_RADIUS: f64 = 550.0;
-const LITE_RETAIN_RADIUS: f64 = LITE_RENDER_RADIUS + 50.0;
-const LITE_COLLISION_CACHE_BYTES: usize = 8 * 1024 * 1024;
-const LITE_RENDER_SLOTS: usize = 2;
-const LITE_TEXTURE_CAP: u32 = 512;
 /// Kare başına en fazla bu kadar karo/çarpışma grubu motora yüklenir (JS yieldTask ile aynı amaç: ani takılma yok).
 const UPLOADS_PER_PUMP: usize = 1;
 
@@ -92,13 +85,13 @@ struct Manifest {
     delivery: Option<Delivery>,
 }
 
-/// shutoko-map.js texturePath(): üst sınırı aşan dokular için varsa LOD yolu.
-fn apply_texture_lods(m: &mut Manifest, cap: u32) {
+/// shutoko-map.js texturePath(): üst sınırı aşan dokular için varsa 2048 LOD yolu.
+fn apply_texture_lods(m: &mut Manifest) {
     let (dims, lods) = (&m.texture_dimensions, &m.texture_lods);
     let pick = |path: &str| -> String {
         if let Some(size) = dims.get(path) {
-            if size.iter().copied().max().unwrap_or(0) > cap {
-                return lods.get(path).and_then(|l| l.get(&cap.to_string())).cloned().unwrap_or_else(|| path.to_string());
+            if size.iter().copied().max().unwrap_or(0) > TEXTURE_CAP {
+                return lods.get(path).and_then(|l| l.get(&TEXTURE_CAP.to_string())).cloned().unwrap_or_else(|| path.to_string());
             }
         }
         path.to_string()
@@ -260,9 +253,6 @@ struct Inner {
 
     prepare: PrepareJob,
     last_error: Option<String>,
-    /// iPhone sekmeleri Jetsam ile ölür: yarıçap/doku/önbellek bütçeleri kısılır (vendor JS'e dokunmadan,
-    /// Rust tarafı UA + ?lite ile kendi karar verir).
-    lite: bool,
 }
 
 type Shared = Rc<RefCell<Inner>>;
@@ -272,11 +262,6 @@ pub struct MapStream { inner: Shared }
 
 impl Inner {
     fn near(&self, x: f64, z: f64, radius: f64) -> Vec<usize> { self.index.nearby(x, z, radius) }
-
-    fn render_radius(&self) -> f64 { if self.lite { LITE_RENDER_RADIUS } else { RENDER_RADIUS } }
-    fn retain_radius(&self) -> f64 { if self.lite { LITE_RETAIN_RADIUS } else { RETAIN_RADIUS } }
-    fn render_slots(&self) -> usize { if self.lite { LITE_RENDER_SLOTS } else { RENDER_SLOTS } }
-    fn collision_cache_max(&self) -> usize { if self.lite { LITE_COLLISION_CACHE_BYTES } else { COLLISION_CACHE_BYTES } }
 
     fn pending_renders(&self) -> usize { self.decoding.len() + self.awaiting_tex.len() + self.ready_to_add.len() }
 
@@ -554,12 +539,12 @@ impl Inner {
     }
 
     fn stream_update(&mut self, engine: &mut Engine, x: f64, z: f64, heading: f64, speed: f64, now: f64, spawns: &mut Spawns) {
-        let keep: HashSet<usize> = self.near(x, z, self.retain_radius()).into_iter().collect();
+        let keep: HashSet<usize> = self.near(x, z, RETAIN_RADIUS).into_iter().collect();
         self.render_wanted = keep.clone();
         self.drop_unwanted_render(engine, &keep);
-        let available = self.render_slots().saturating_sub(self.pending_renders());
+        let available = RENDER_SLOTS.saturating_sub(self.pending_renders());
         if available > 0 {
-            let mut candidates: Vec<usize> = self.near(x, z, self.render_radius()).into_iter().filter(|t| {
+            let mut candidates: Vec<usize> = self.near(x, z, RENDER_RADIUS).into_iter().filter(|t| {
                 self.tiles[*t].render.is_some() && !self.render.contains_key(t) && !self.is_pending(*t)
                     && !(self.render_retries.get(t).copied().unwrap_or(0.0) > now)
             }).collect();
@@ -605,7 +590,7 @@ impl Inner {
             }
             return;
         }
-        while self.pending_renders() < self.render_slots() {
+        while self.pending_renders() < RENDER_SLOTS {
             let Some(t) = self.prepare.warm.pop_front() else { break };
             self.start_render_decode(t, true, spawns);
         }
@@ -702,7 +687,7 @@ impl Inner {
         self.active_collision = next;
         self.collision_center = Some(job.position);
         self.collision_revision += 1;
-        while self.collision_cache_bytes > self.collision_cache_max() {
+        while self.collision_cache_bytes > COLLISION_CACHE_BYTES {
             let Some((_, t)) = self.collision_cache.pop_front() else { break };
             self.collision_cache_bytes = self.collision_cache_bytes.saturating_sub(t.size);
             engine.physics.drop_collision_tile(t.track_id);
@@ -716,11 +701,10 @@ impl Inner {
 impl MapStream {
     /// `base`: "/maps/srp-093/". Manifesti kendisi indirir (tarayıcı önbelleği JS okumasıyla paylaşılır).
     pub async fn create(base: String) -> Result<MapStream, JsValue> {
-        let lite = Self::device_lite();
         let text = fetch_raw(&format!("{base}manifest.json")).await.map_err(|e| JsValue::from_str(&e))?;
         let mut manifest: Manifest = serde_json::from_slice(&text)
             .map_err(|e| JsValue::from_str(&format!("Geçersiz SRP harita kataloğu: {e}")))?;
-        apply_texture_lods(&mut manifest, if lite { LITE_TEXTURE_CAP } else { TEXTURE_CAP });
+        apply_texture_lods(&mut manifest);
         let tiles: Vec<TileInfo> = manifest.tiles.0.iter().enumerate().map(|(i, (id, t))| TileInfo {
             id: id.clone(), track_id: i as u32 + 1, bounds: t.bounds,
             render: t.render.clone(), collision: t.collision.clone(), positions: t.positions.clone(),
@@ -735,22 +719,7 @@ impl MapStream {
             active_collision: Vec::new(), collision_cache: VecDeque::new(), collision_cache_bytes: 0,
             collision_center: None, collision_job: None, next_job_id: 0, retry_collision_at: 0.0, collision_revision: 0,
             prepare: PrepareJob::default(), last_error: None,
-            lite,
         })) })
-    }
-
-    // iPhone/iPad sekmeleri dar bellekli: ?lite=1 her cihazda zorlar.
-    fn device_lite() -> bool {
-        let window = match web_sys::window() { Some(w) => w, None => return false };
-        // ?lite=1 tuşu JS tarafında (render/bulut/sis); karo bütçesi UA ile otomatik.
-        let nav = window.navigator();
-        let ua = nav.user_agent().unwrap_or_default();
-        if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") { return true; }
-        // Masaüstü kılıklı iPad: dokunmatik Mac.
-        let desktop_ipad = nav.platform().map(|p| p == "MacIntel").unwrap_or(false)
-            && nav.max_touch_points() > 1;
-        if desktop_ipad { return true; }
-        false
     }
 
     /// Her kare çağrılır: biten indirmeleri motora yükler, canlı akışı (`stream`) ve ön yüklemeyi yürütür.
@@ -765,7 +734,7 @@ impl MapStream {
     /// Spawn çevresini bekleyen ön yükleme: çarpışma yayımlanır, 450 m içindeki render karoları yüklenir.
     pub fn prepare_begin(&self, x: f64, z: f64) {
         let mut i = self.inner.borrow_mut();
-        let keep: HashSet<usize> = i.near(x, z, i.retain_radius()).into_iter().collect();
+        let keep: HashSet<usize> = i.near(x, z, RETAIN_RADIUS).into_iter().collect();
         i.render_wanted = keep;
         i.collision_job = None;
         i.collision_center = None;
