@@ -115,6 +115,11 @@ function pushClouds(engine, sky) {
 }
 
 async function main() {
+  // WebGPU yoksa motor hiç kurulamaz (eski iOS'ta iPhone Chrome): sessiz ölüm yerine mesaj.
+  if (!navigator.gpu) {
+    if (loadingLabel) loadingLabel.textContent = "WebGPU yok: iOS'u güncelle ya da Safari'de dene";
+    return;
+  }
   // scene.js resize(): iç render sabit 1920×1080 (Rust tarafı); canvas pencerenin native boyutunda,
   // pixelRatioFor('high') = min(dpr, 2, sqrt(6,4M / (w·h))). Son geçiş sabit görüntüyü canvas'a büyütür.
   const sizeCanvas = () => {
