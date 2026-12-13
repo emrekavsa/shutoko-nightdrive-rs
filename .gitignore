@@ -2,8 +2,8 @@
 /target/
 # Vite derleme çıktısı
 /web/dist/
-# wasm-pack çıktısı (yeniden üretilebilir)
-/web/pkg/
+# wasm-pack çıktısı: Vercel build için repoda tutulur (sunucular Rust derleyemez)
+# /web/pkg/
 # Node bağımlılıkları
 /web/node_modules/
 # macOS
