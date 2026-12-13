@@ -53,6 +53,11 @@
   body[data-mode="playing"] .masthead {
     justify-content: flex-end;
   }
+  /* Sürüşte ses tuşu da yok: sağ üstte yalnız hamburger. */
+  body[data-mode="playing"] #sound,
+  body[data-mode="paused"] #sound {
+    display: none;
+  }
   #pause {
     display: none;
   }
