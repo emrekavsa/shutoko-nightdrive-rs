@@ -1271,7 +1271,9 @@ impl TrafficWorld {
 
             let (pos, _) = car.lane(&self.lanes).sample(car.s);
             let away = horizontal_distance_squared(pos, player_pos);
-            let seen = away < 260.0_f32.powi(2)
+            // Görülmüş = render mesafesi içinde ya da kamerada: 260-500m ölü bölgesi kalkar,
+            // birleşen kolların akışı yaşar (6sn kuralı aynen durur).
+            let seen = away < DRAW_RANGE.powi(2)
                 || camera.intersects_sphere(
                     world_position(pos, player_pos) + Vec3::Y * 0.8,
                     SPAWN_RADIUS,
