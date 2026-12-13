@@ -688,7 +688,7 @@ async function main() {
   if (joyZone && joyKnob) {
     const setFromClientX = (clientX) => {
       const r = joyZone.getBoundingClientRect();
-      const max = Math.max(1, r.width / 2 - 18);
+      const max = Math.max(1, r.width / 2 - 16);
       const dx = Math.max(-max, Math.min(max, clientX - (r.left + r.width / 2)));
       let v = dx / max;
       if (Math.abs(v) < 0.04) v = 0; // titreme ölü bölgesi
