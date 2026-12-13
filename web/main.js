@@ -120,11 +120,16 @@ async function main() {
     if (loadingLabel) loadingLabel.textContent = "WebGPU yok: iOS'u güncelle ya da Safari'de dene";
     return;
   }
+  // iPhone Lite: sekme belleği kısıtlı (Jetsam) — iç render küçük, hacimsel sis ve
+  // saf bulut simülasyonu kapalı. ?lite=1 ile her cihazda zorlanabilir.
+  const liteIOS = new URLSearchParams(location.search).has("lite")
+    || (/iPhone|iPad|iPod/.test(navigator.userAgent || ""))
+    || (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1);
   // scene.js resize(): iç render sabit 1920×1080 (Rust tarafı); canvas pencerenin native boyutunda,
   // pixelRatioFor('high') = min(dpr, 2, sqrt(6,4M / (w·h))). Son geçiş sabit görüntüyü canvas'a büyütür.
   const sizeCanvas = () => {
     const w = innerWidth, h = innerHeight;
-    const ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(6_400_000 / Math.max(1, w * h)));
+    const ratio = Math.min(devicePixelRatio || 1, liteIOS ? 1.25 : 2, Math.sqrt(6_400_000 / Math.max(1, w * h)));
     canvas.width = Math.max(1, Math.round(w * ratio));
     canvas.height = Math.max(1, Math.round(h * ratio));
   };
@@ -144,7 +149,8 @@ async function main() {
   // (16:9'da 1920x1080 = referans, 16:10'da 1920x1200). ?render=1080 referans gibi sabit 16:9, 1440 | native | WxH.
   const renderParam = new URLSearchParams(location.search).get("render") || "auto";
   const even = (v) => Math.max(2, Math.round(v / 2) * 2);
-  const internal = renderParam === "auto" ? [1920, even(1920 * canvas.height / canvas.width)]
+  const liteW = liteIOS ? 1280 : 1920;
+  const internal = renderParam === "auto" ? [liteW, even(liteW * canvas.height / canvas.width)]
     : renderParam === "native" ? [canvas.width, canvas.height]
     : /^\d+x\d+$/.test(renderParam) ? renderParam.split("x").map(Number)
     : [Math.round((Number(renderParam) || 1080) * 16 / 9), Number(renderParam) || 1080];
@@ -159,7 +165,7 @@ async function main() {
   }).catch(() => {});
   const { env, owner } = createWorldEnvironment(engine);
   window.__env = env; window.__owner = owner;
-  if (new URLSearchParams(location.search).get("clouds") !== "off") owner.pureCloudsV2 = new RustPureCloudsV2(owner, engine);
+  if (new URLSearchParams(location.search).get("clouds") !== "off" && !liteIOS) owner.pureCloudsV2 = new RustPureCloudsV2(owner, engine);
   loadSkyTextures(engine).catch((e) => console.error("sky textures", e));
   owner.ppFilter = {
     baseCloudTint: new MColor(1, 1, 1),
@@ -993,7 +999,7 @@ async function main() {
       const boost = sky.cloudMaskBoost.value, offset = sky.cloudMaskOffset.value;
       wiperPhase = env.rs.apply_frame(engine, dtSec, wiperMode, performance.now(),
         moon.r, moon.g, moon.b, boost.x, boost.y, boost.z, offset.x, offset.y, sky.horizonOffset.value ?? 0);
-      if (!fogVolumeLoading && engine.ground_fog_wants_volume()) {
+      if (!fogVolumeLoading && !liteIOS && engine.ground_fog_wants_volume()) {
         fogVolumeLoading = true;
         fetch("/presets/pure/groundfog/smoke3D.r8").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`smoke3D HTTP ${r.status}`))))
           .then((buffer) => engine.set_ground_fog_volume(new Uint8Array(buffer)))
