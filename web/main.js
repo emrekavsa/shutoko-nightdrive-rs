@@ -688,7 +688,7 @@ async function main() {
   if (joyZone && joyKnob) {
     const setFromClientX = (clientX) => {
       const r = joyZone.getBoundingClientRect();
-      const max = Math.max(1, r.width / 2 - 16);
+      const max = Math.max(1, r.width / 2 - 25);
       const dx = Math.max(-max, Math.min(max, clientX - (r.left + r.width / 2)));
       let v = dx / max;
       if (Math.abs(v) < 0.04) v = 0; // titreme ölü bölgesi
@@ -942,15 +942,19 @@ async function main() {
     // drive-physics.js: boşta kol klavyeyi kesmez (pad.drive null → klavye yolu).
     const padDrive = pad?.drive ?? null;
     // Dokunmatik joystick analog direksiyon verir; fiziksel kol varsa o önceliklidir.
-    // Slew sınırlayıcı parmak seğirmesini stick fiziğine yaklaştırır (ayarlar aynı).
-    // Lineer: gamepad ile birebir aynı (gamma=1) — kaydırdığın kadar döner.
+    // Slew sınırlayıcı parmak seğirmesini yumuşatır. Dokunmatik sabit lineerdir
+    // (kullanıcının kol gama ayarı dokunmatiği bozmaz); kol kendi ayarıyla şekillenir.
     const rawTouch = touchSteerState.value || 0;
     const expoTouch = rawTouch;
     const sdt = Math.min(dtSec, 1 / 20);
     touchSteerSm += Math.max(-4.5 * sdt, Math.min(4.5 * sdt, expoTouch - touchSteerSm));
     if (Math.abs(touchSteerSm) < 0.004) touchSteerSm = 0;
     const touchSteer = touchSteerSm;
+    const touchFiltered = shapeGamepadSteering(touchSteer, 0, 1);
     const steerRaw = padDrive ? padDrive.steer : touchSteer;
+    const gpSteerFiltered = padDrive
+      ? shapeGamepadSteering(steerRaw, gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma)
+      : touchFiltered;
     const touchDriving = rawTouch !== 0;
     const gpSteerFiltered = shapeGamepadSteering(steerRaw,
       gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma);
