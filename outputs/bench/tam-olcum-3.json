@@ -1,0 +1,134 @@
+{
+ "label": "tam-olcum-3",
+ "gitHash": "5dd108c8",
+ "url": "http://127.0.0.1:8781/",
+ "viewport": [
+  1440,
+  900,
+  2
+ ],
+ "seconds": 5,
+ "rounds": 3,
+ "drive": false,
+ "chase": false,
+ "errors": [],
+ "conds": {
+  "base": {
+   "rafFps": 117.03511053315995,
+   "statsFps": 67.5,
+   "span": 9.485,
+   "main": 6.653,
+   "mirror": 0.986,
+   "easu": 0.721,
+   "n": 6
+  },
+  "R35 opak": {
+   "rafFps": 116.77282377933263,
+   "statsFps": 67.3,
+   "span": 7.553,
+   "main": 5.012,
+   "mirror": 0.863,
+   "easu": 0.611,
+   "n": 3
+  },
+  "R35 cam+sis": {
+   "rafFps": 117.10773911985066,
+   "statsFps": 67.5,
+   "span": 8.932,
+   "main": 6.235,
+   "mirror": 0.86,
+   "easu": 0.69,
+   "n": 3
+  },
+  "harita opak": {
+   "rafFps": 118.36931225409165,
+   "statsFps": 67.5,
+   "span": 7.513,
+   "main": 5.04,
+   "mirror": 0.804,
+   "easu": 0.571,
+   "n": 3
+  },
+  "trafik": {
+   "rafFps": 117.53851091086283,
+   "statsFps": 67.5,
+   "span": 9.418,
+   "main": 6.604,
+   "mirror": 0.904,
+   "easu": 0.731,
+   "n": 3
+  },
+  "gokyuzu": {
+   "rafFps": 117.8424232726591,
+   "statsFps": 67.6,
+   "span": 9.417,
+   "main": 6.666,
+   "mirror": 1.069,
+   "easu": 0.736,
+   "n": 3
+  },
+  "bulut": {
+   "rafFps": 116.88859432441541,
+   "statsFps": 67.4,
+   "span": 9.376,
+   "main": 6.641,
+   "mirror": 0.941,
+   "easu": 0.709,
+   "n": 3
+  },
+  "bloom": {
+   "rafFps": 118.17963304208308,
+   "statsFps": 67.4,
+   "span": 8.796,
+   "main": 6.492,
+   "mirror": 0.879,
+   "easu": 0.693,
+   "n": 3
+  },
+  "composite+fxaa": {
+   "rafFps": 118.0479005905365,
+   "statsFps": 67.5,
+   "span": 8.439,
+   "main": 6.694,
+   "mirror": 0.912,
+   "easu": 0.065,
+   "n": 3
+  },
+  "fsr": {
+   "rafFps": 117.83094865965384,
+   "statsFps": 67.5,
+   "span": 8.176,
+   "main": 6.462,
+   "mirror": 0.792,
+   "easu": 0,
+   "n": 3
+  },
+  "ssao/sslr": {
+   "rafFps": 117.44393808610548,
+   "statsFps": 67.6,
+   "span": 9.492,
+   "main": 6.617,
+   "mirror": 0.953,
+   "easu": 0.693,
+   "n": 3
+  },
+  "ayna": {
+   "rafFps": 116.4074259909684,
+   "statsFps": 67.6,
+   "span": 8.888,
+   "main": 6.761,
+   "mirror": 0.22,
+   "easu": 0.708,
+   "n": 3
+  },
+  "indirect-kapali": {
+   "rafFps": 118.1615744180008,
+   "statsFps": 67.6,
+   "span": 9.366,
+   "main": 6.461,
+   "mirror": 0.989,
+   "easu": 0.709,
+   "n": 3
+  }
+ }
+}

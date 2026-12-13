@@ -469,6 +469,12 @@ fn cell(value: f32) -> i32 {
     (value / CELL_SIZE).floor() as i32
 }
 
+/// Fren lambası kuralı: yavaşlarken yanar + dururken tutuşta yanık kalır.
+/// Gaz isteyen (kalkıştaki) araçta sönük kalır.
+pub fn brake_lights(speed: f32, desired: f32) -> bool {
+    desired < speed - 0.8 || (speed < 0.25 && desired < 0.25)
+}
+
 fn world_position(native: Vec3, player: Vec3) -> Vec3 {
     Vec3::new(player.x - native.x, native.y, player.z - native.z)
 }
@@ -1197,16 +1203,33 @@ impl TrafficWorld {
                 gap = stop;
                 ahead_speed = 0.0;
             }
-            let desired = (speed_limit.min(turn_limit) * car.speed_factor * self.speed_scale)
+            let mut desired = (speed_limit.min(turn_limit) * car.speed_factor * self.speed_scale)
                 .min(profile.max_speed)
                 .min(end_speed)
                 .min((ahead_speed + (gap - standstill - car.speed * headway) * 0.65).max(0.0));
+            // Görünür kilitlenme kurtarma: önü boş ama 8 sn+ duruyorsa (bayat blok),
+            // güvenli emekleme (1.5 m/s). movement gap-1 ile, s lane_len ile kısıldığından
+            // çarpma/taşma yok; şerit değişimleri exit_has_space'te kalır.
+            if car.stopped_for > 8.0
+                && gap > 20.0
+                && !car.changing.as_ref().is_some_and(|change| change.lateral)
+            {
+                let (cpos, _) = car.lane(&self.lanes).sample(car.s);
+                let caway = horizontal_distance_squared(cpos, player_pos);
+                let chidden = !camera.intersects_sphere(
+                    world_position(cpos, player_pos) + Vec3::Y * 0.8,
+                    SPAWN_RADIUS,
+                );
+                if !chidden && caway < 60.0_f32.powi(2) {
+                    desired = desired.max(1.5);
+                }
+            }
             let decel = if gap < standstill + car.speed * 0.8 {
                 8.5
             } else {
                 6.0
             };
-            car.braking = desired < car.speed - 0.8;
+            car.braking = brake_lights(car.speed, desired);
             car.last_gap = gap;
             let acceleration = 1.3 + profile.dynamic + 0.6 * self.aggression;
             car.speed += (desired - car.speed).clamp(-decel * dt, acceleration * dt);
@@ -1684,6 +1707,16 @@ fn exit_has_space(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Duruşta fren lambası: yavaşlarken + tutuşta yanar, kalkışta söner.
+    #[test]
+    fn brake_lights_hold_when_stopped() {
+        assert!(brake_lights(20.0, 10.0)); // sert yavaşlama
+        assert!(brake_lights(0.0, 0.0)); // duruşta tutuş
+        assert!(brake_lights(0.1, 0.1)); // kuyrukta emekleme tutuşu
+        assert!(!brake_lights(0.0, 10.0)); // kalkış
+        assert!(!brake_lights(20.0, 19.5)); // hafif gaz kesme
+    }
 
     #[test]
     fn stopped_leader_allows_merge_only_when_target_lane_is_safe() {

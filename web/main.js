@@ -405,6 +405,11 @@ async function main() {
   $("quit").addEventListener("click", () => { setMode("menu"); });
   $("brand")?.addEventListener("click", (e) => { e.preventDefault(); if (mode !== "menu") setMode("menu"); });
   $("pause")?.addEventListener("click", pauseGame);
+  // Mobil hamburger: mevcut duraklatma panelini aç/kapat (yan menü yok).
+  $("touch-menu")?.addEventListener("click", () => {
+    if (mode === "playing") pauseGame();
+    else if (mode === "paused") resumeGame();
+  });
   $("sound")?.addEventListener("click", () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM" })));
 
   // Kaplama ve başlangıç noktası seçimleri (değişince sayfa yeniden yüklenir: araç/harita baştan kurulur)
@@ -667,11 +672,46 @@ async function main() {
   for (const b of document.querySelectorAll("[data-control]")) {
     b.addEventListener("pointerdown", (e) => {
       e.preventDefault();
-      b.setPointerCapture(e.pointerId);
+      try { b.setPointerCapture(e.pointerId); } catch {}
       engine.control_event(b.dataset.control, true);
     });
     for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
       b.addEventListener(name, () => engine.control_event(b.dataset.control, false));
+    }
+  }
+  // Dokunmatik direksiyon: yatay analog joystick (-1..1). Fiziksel kol önceliklidir.
+  // Yalnız coarse-pointer cihazlarda görünür (CSS + #touch-controls ile birlikte).
+  const coarsePointer = matchMedia("(pointer: coarse)").matches;
+  const touchSteerState = { value: 0, id: null };
+  let touchSteerSm = 0; // kol hissi: parmak hareketini stick seğirmesine yumuşatır (aynı ayarlar korunur)
+  const joyZone = $("touch-joystick"), joyKnob = $("touch-knob");
+  if (joyZone && joyKnob) {
+    const setFromClientX = (clientX) => {
+      const r = joyZone.getBoundingClientRect();
+      const max = Math.max(1, r.width / 2 - 18);
+      const dx = Math.max(-max, Math.min(max, clientX - (r.left + r.width / 2)));
+      let v = dx / max;
+      if (Math.abs(v) < 0.04) v = 0; // titreme ölü bölgesi
+      touchSteerState.value = v;
+      joyKnob.style.transform = `translate(${dx}px, 0px)`;
+    };
+    const release = (e) => {
+      if (touchSteerState.id !== null && e.pointerId !== touchSteerState.id) return;
+      touchSteerState.id = null;
+      touchSteerState.value = 0;
+      joyKnob.style.transform = "";
+    };
+    joyZone.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      touchSteerState.id = e.pointerId;
+      try { joyZone.setPointerCapture(e.pointerId); } catch {}
+      setFromClientX(e.clientX);
+    });
+    joyZone.addEventListener("pointermove", (e) => {
+      if (e.pointerId === touchSteerState.id) { e.preventDefault(); setFromClientX(e.clientX); }
+    });
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      joyZone.addEventListener(name, release);
     }
   }
   const gamepadMenu = createGamepadMenuController({
@@ -901,7 +941,18 @@ async function main() {
     const pad = gamepad.poll(!document.hidden && document.hasFocus?.() !== false, gamepadTuning.values.steeringDeadzone);
     // drive-physics.js: boşta kol klavyeyi kesmez (pad.drive null → klavye yolu).
     const padDrive = pad?.drive ?? null;
-    const gpSteerFiltered = shapeGamepadSteering((padDrive ?? { steer: 0 }).steer,
+    // Dokunmatik joystick analog direksiyon verir; fiziksel kol varsa o önceliklidir.
+    // Slew sınırlayıcı parmak seğirmesini stick fiziğine yaklaştırır (ayarlar aynı).
+    // Expo: kısa parmak mesafesi stick kadar çözünürlük vermez; merkez yumuşar, uçlar birebir.
+    const rawTouch = touchSteerState.value || 0;
+    const expoTouch = rawTouch * (0.4 + 0.6 * Math.abs(rawTouch));
+    const sdt = Math.min(dtSec, 1 / 20);
+    touchSteerSm += Math.max(-4.5 * sdt, Math.min(4.5 * sdt, expoTouch - touchSteerSm));
+    if (Math.abs(touchSteerSm) < 0.004) touchSteerSm = 0;
+    const touchSteer = touchSteerSm;
+    const steerRaw = padDrive ? padDrive.steer : touchSteer;
+    const touchDriving = rawTouch !== 0;
+    const gpSteerFiltered = shapeGamepadSteering(steerRaw,
       gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma);
     if (mode !== "playing") {
       gamepadTuning.close();
@@ -909,7 +960,8 @@ async function main() {
     } else {
       document.body.classList.remove("gamepad-navigation");
       const tc = $("touch-controls");
-      if (tc) tc.hidden = !matchMedia("(pointer: coarse)").matches;
+      // Kol bağlıysa dokunmatik gizlenir: fiziksel girdi önceliklidir.
+      if (tc) tc.hidden = !coarsePointer || !!pad;
     }
     if (mode === "playing") {
       engine.update_look(dtSec, looking, looking ? mouseYaw : (pad?.lookX ?? 0),
@@ -984,7 +1036,7 @@ async function main() {
         gamepadTuning.update(drive, { steer: gpSteerFiltered, speed });
       }
     }
-    engine.step_frame(dtSec, mode === "playing", collisionReady, !!padDrive, !!pad?.handbrake,
+    engine.step_frame(dtSec, mode === "playing", collisionReady, !!(padDrive || touchDriving), !!pad?.handbrake,
       pad?.shift || 0, padDrive?.throttle ?? 0, padDrive?.brake ?? 0, gpSteerFiltered,
       gamepadTuning.values.steeringSpeed, gamepadTuning.values.steeringFilter, gamepadTuning.values.speedSensitivity);
 

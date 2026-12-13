@@ -7,6 +7,7 @@
     <title>assettokavsa</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/vendor/src/style.css" />
+    <link rel="stylesheet" href="/touch.css" />
   </head>
   <body>
     <canvas id="world" aria-label="Üç boyutlu kokpit sürüşü"></canvas>
@@ -45,6 +46,13 @@
           hidden
         >
           <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
+        </button><button
+          id="touch-menu"
+          class="icon-button"
+          aria-label="Duraklatma menüsü"
+          title="Menü"
+        >
+          <svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14" /></svg>
         </button>
       </div>
     </header>
@@ -184,14 +192,20 @@
       </div>
       <p data-status role="status" hidden></p>
     </section>
+    <div id="rotate-hint" aria-hidden="true"><span>Oyunu yatay oyna — telefonunu çevir</span></div>
     <div id="touch-controls" hidden>
       <div class="touch-steering">
-        <button data-control="left" aria-label="Sola dön">←</button
-        ><button data-control="right" aria-label="Sağa dön">→</button>
+        <div id="touch-joystick" role="slider" aria-label="Direksiyon" aria-valuemin="-1" aria-valuemax="1" tabindex="0"><div id="touch-knob"></div></div>
       </div>
       <div class="touch-pedals">
-        <button data-control="brake" aria-label="Fren">FREN</button
-        ><button data-control="throttle" aria-label="Gaz">GAZ</button>
+        <div class="touch-pedal-col">
+          <button data-control="KeyQ" class="touch-gear" aria-label="Vites düşür">−</button
+          ><button data-control="brake" aria-label="Fren">FREN</button>
+        </div>
+        <div class="touch-pedal-col">
+          <button data-control="KeyE" class="touch-gear" aria-label="Vites yükselt">+</button
+          ><button data-control="throttle" aria-label="Gaz">GAZ</button>
+        </div>
       </div>
     </div>
     <div id="fps-counter" role="status" aria-live="off" aria-label="Hedef FPS kare bütçesi kullanımı">

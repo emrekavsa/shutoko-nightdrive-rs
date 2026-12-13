@@ -1,0 +1,119 @@
+/* Referans vendor CSS oyunda #touch-controls'u gizler (ölü özellik);
+   coarse cihazda oyundayken goster (son dosya kazanir). */
+@media (pointer: coarse) {
+  body[data-mode="playing"] #touch-controls {
+    display: flex;
+    bottom: 20px;
+    left: 16px;
+    right: 130px;
+  }
+}
+/* Dikey tutan moblide yatay uyarısı (yalnız oyundayken; menüde engellemez). */
+#rotate-hint {
+  display: none;
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  body[data-mode="playing"] #rotate-hint,
+  body[data-mode="paused"] #rotate-hint {
+    display: flex;
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    align-items: center;
+    justify-content: center;
+    background: #0b0e12ee;
+    color: #ebf6d2;
+    font-size: 18px;
+    text-align: center;
+    padding: 0 30px;
+  }
+}
+/* Dokunmatik sürüş: joystick + vites (proje dosyası, vendor değil). */
+#touch-menu {
+  display: none;
+  width: 48px;
+  height: 48px;
+}
+@media (pointer: coarse) {
+  body[data-mode="playing"] #touch-menu,
+  body[data-mode="paused"] #touch-menu {
+    display: grid;
+  }
+  #pause {
+    display: none;
+  }
+}
+#touch-joystick {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  width: 96px;
+  height: 50px;
+  background: linear-gradient(#1b262e55, #10181d55);
+  border: 1px solid #9ca99a44;
+  border-radius: 25px;
+  position: relative;
+  box-shadow: 0 2px 10px #00000066;
+}
+#touch-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 36px;
+  height: 36px;
+  margin-left: -18px;
+  margin-top: -18px;
+  background: radial-gradient(circle at 35% 30%, #8a9a6dcc, #4c5a38cc 70%);
+  border: 1px solid #ebf6d277;
+  border-radius: 50%;
+  box-shadow: 0 2px 8px #00000077;
+}
+#touch-controls {
+  align-items: flex-end;
+}
+.touch-pedals {
+  display: flex;
+  gap: 12px;
+}
+.touch-pedal-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+}
+#touch-controls .touch-gear {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  width: 100%;
+  height: 30px;
+  background: linear-gradient(#1b262e55, #10181d55);
+  border: 1px solid #9ca99a44;
+  border-radius: 8px;
+  color: #ebf6d2;
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 2px 10px #00000066;
+}
+#touch-controls .touch-gear:active {
+  background: #63784b;
+  border-color: #ebf6d2;
+}
+#touch-controls .touch-pedals button {
+  width: 52px;
+  height: 68px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  border-radius: 12px;
+  border-width: 1px;
+  border-color: #9ca99a44;
+  background: linear-gradient(#1e2a3055, #11181d55);
+  box-shadow: 0 3px 12px #00000066;
+}
+#touch-controls .touch-pedals button:active {
+  background: #63784b;
+  border-color: #ebf6d2;
+  color: #ffffff;
+}
