@@ -40,6 +40,11 @@
   body[data-mode="paused"] #touch-menu {
     display: grid;
   }
+  /* Vendor sürüşte tüm üst barı gizler; hamburger onun içinde kalır. */
+  body[data-mode="playing"] .masthead,
+  body[data-mode="paused"] .masthead {
+    display: flex;
+  }
   #pause {
     display: none;
   }
