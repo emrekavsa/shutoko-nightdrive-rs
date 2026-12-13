@@ -737,13 +737,12 @@ impl MapStream {
             prepare: PrepareJob::default(), last_error: None,
             lite,
         })) })
+    }
 
-    /// iPhone/iPad sekmeleri dar bellekli: ?lite=1 her cihazda zorlar.
+    // iPhone/iPad sekmeleri dar bellekli: ?lite=1 her cihazda zorlar.
     fn device_lite() -> bool {
         let window = match web_sys::window() { Some(w) => w, None => return false };
-        if let Ok(search) = window.location().search() {
-            if search.contains("lite") { return true; }
-        }
+        // ?lite=1 tuşu JS tarafında (render/bulut/sis); karo bütçesi UA ile otomatik.
         let nav = window.navigator();
         let ua = nav.user_agent().unwrap_or_default();
         if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") { return true; }
@@ -752,7 +751,6 @@ impl MapStream {
             && nav.max_touch_points() > 1;
         if desktop_ipad { return true; }
         false
-    }
     }
 
     /// Her kare çağrılır: biten indirmeleri motora yükler, canlı akışı (`stream`) ve ön yüklemeyi yürütür.
@@ -767,7 +765,7 @@ impl MapStream {
     /// Spawn çevresini bekleyen ön yükleme: çarpışma yayımlanır, 450 m içindeki render karoları yüklenir.
     pub fn prepare_begin(&self, x: f64, z: f64) {
         let mut i = self.inner.borrow_mut();
-        let keep: HashSet<usize> = i.near(x, z, self.retain_radius()).into_iter().collect();
+        let keep: HashSet<usize> = i.near(x, z, i.retain_radius()).into_iter().collect();
         i.render_wanted = keep;
         i.collision_job = None;
         i.collision_center = None;
