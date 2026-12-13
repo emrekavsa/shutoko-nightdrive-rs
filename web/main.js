@@ -956,8 +956,6 @@ async function main() {
       ? shapeGamepadSteering(steerRaw, gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma)
       : touchFiltered;
     const touchDriving = rawTouch !== 0;
-    const gpSteerFiltered = shapeGamepadSteering(steerRaw,
-      gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma);
     if (mode !== "playing") {
       gamepadTuning.close();
       if (pad) gamepadMenu.handle(pad, now / 1000);
