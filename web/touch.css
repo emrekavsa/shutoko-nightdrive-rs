@@ -40,10 +40,18 @@
   body[data-mode="paused"] #touch-menu {
     display: grid;
   }
-  /* Vendor sürüşte tüm üst barı gizler; hamburger onun içinde kalır. */
+  /* Vendor sürüşte tüm üst barı gizler; hamburger onun içinde kalır.
+     Barı geri aç ama yazıları göm (yalnız hamburger sağ üstte). */
   body[data-mode="playing"] .masthead,
   body[data-mode="paused"] .masthead {
     display: flex;
+  }
+  body[data-mode="playing"] .masthead #brand,
+  body[data-mode="playing"] .masthead .session-tag {
+    display: none;
+  }
+  body[data-mode="playing"] .masthead {
+    justify-content: flex-end;
   }
   #pause {
     display: none;
