@@ -1,0 +1,16 @@
+{
+  "name": "shutoko-rs",
+  "type": "module",
+  "version": "0.1.0",
+  "license": "GPL-3.0-or-later",
+  "files": [
+    "shutoko_rs_bg.wasm",
+    "shutoko_rs.js",
+    "shutoko_rs.d.ts"
+  ],
+  "main": "shutoko_rs.js",
+  "types": "shutoko_rs.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
