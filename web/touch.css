@@ -3,9 +3,10 @@
 @media (pointer: coarse) {
   body[data-mode="playing"] #touch-controls {
     display: flex;
-    bottom: 20px;
-    left: 16px;
+    bottom: 14px;
+    left: 12px;
     right: 130px;
+    gap: 10px;
   }
 }
 /* Dikey tutan moblide yatay uyarısı (yalnız oyundayken; menüde engellemez). */
@@ -48,38 +49,38 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  width: 84px;
-  height: 44px;
-  background: linear-gradient(#1b262e55, #10181d55);
-  border: 1px solid #9ca99a44;
-  border-radius: 25px;
+  width: 68px;
+  height: 36px;
+  background: rgba(16, 24, 29, 0.28);
+  border: 1px solid rgba(235, 246, 210, 0.18);
+  border-radius: 18px;
   position: relative;
-  box-shadow: 0 2px 10px #00000066;
+  box-shadow: none;
 }
 #touch-knob {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 36px;
-  height: 36px;
-  margin-left: -18px;
-  margin-top: -18px;
-  background: radial-gradient(circle at 35% 30%, #8a9a6dcc, #4c5a38cc 70%);
-  border: 1px solid #ebf6d277;
+  width: 26px;
+  height: 26px;
+  margin-left: -13px;
+  margin-top: -13px;
+  background: rgba(99, 120, 75, 0.55);
+  border: 1px solid rgba(235, 246, 210, 0.35);
   border-radius: 50%;
-  box-shadow: 0 2px 8px #00000077;
+  box-shadow: none;
 }
 #touch-controls {
   align-items: flex-end;
 }
 .touch-pedals {
   display: flex;
-  gap: 12px;
+  gap: 8px;
 }
 .touch-pedal-col {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   align-items: stretch;
 }
 #touch-controls .touch-gear {
@@ -87,32 +88,33 @@
   touch-action: none;
   user-select: none;
   width: 100%;
-  height: 26px;
-  background: linear-gradient(#1b262e44, #10181d44);
-  border: 1px solid #9ca99a33;
-  border-radius: 7px;
-  color: #ebf6d299;
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: 0 2px 8px #00000055;
+  height: 20px;
+  background: rgba(16, 24, 29, 0.28);
+  border: 1px solid rgba(235, 246, 210, 0.18);
+  border-radius: 6px;
+  color: rgba(235, 246, 210, 0.6);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: none;
 }
 #touch-controls .touch-gear:active {
-  background: #63784b;
+  background: rgba(99, 120, 75, 0.8);
   border-color: #ebf6d2;
   color: #ffffff;
 }
 #touch-controls .touch-pedals button {
-  width: 46px;
-  height: 58px;
-  font-size: 10px;
+  width: 40px;
+  height: 48px;
+  font-size: 9px;
   font-weight: 600;
   letter-spacing: 1px;
-  border-radius: 10px;
+  border-radius: 9px;
   border-width: 1px;
-  border-color: #9ca99a33;
-  color: #ebf6d299;
-  background: linear-gradient(#1e2a3044, #11181d44);
-  box-shadow: 0 3px 10px #00000055;
+  border-color: rgba(235, 246, 210, 0.18);
+  color: rgba(235, 246, 210, 0.55);
+  background: rgba(16, 24, 29, 0.28);
+  box-shadow: none;
 }
 #touch-controls .touch-pedals button:active {
   background: #63784b;
