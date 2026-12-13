@@ -457,7 +457,7 @@ const DRAW_RANGE: f32 = 500.0;
 const SPAWN_RANGE: f32 = DRAW_RANGE + 140.0;
 const HIDE_RANGE: f32 = SPAWN_RANGE + 100.0;
 const INITIAL_SPAWN_RANGE: f32 = 380.0;
-const INITIAL_CARS: usize = 44;
+const INITIAL_CARS: usize = 28;
 const CELL_SIZE: f32 = 128.0;
 const SPAWN_ATTEMPTS: usize = 40;
 const SPAWN_RADIUS: f32 = 8.0;
@@ -947,8 +947,16 @@ impl TrafficWorld {
             }
         }
 
-        for _ in 0..SPAWN_ATTEMPTS.min(self.spawn_candidates.len()) {
-            let candidate = (self.next_rand() * self.spawn_candidates.len() as f32) as usize;
+        // Yakına öncelik: 32 araç halkanın her yerine değil, oyuncunun çevresine yığılır.
+        // İlk denemeler en yakın üçte birden (görüş dışı kuralı hâlâ patlamayı engeller).
+        self.spawn_candidates.sort_by(|a, b| {
+            horizontal_distance_squared(a.position, player)
+                .total_cmp(&horizontal_distance_squared(b.position, player))
+        });
+        let near_pool = (self.spawn_candidates.len() / 3).max(1);
+        for attempt in 0..SPAWN_ATTEMPTS.min(self.spawn_candidates.len()) {
+            let pool = if attempt < 3 { near_pool } else { self.spawn_candidates.len() };
+            let candidate = (self.next_rand() * pool as f32) as usize;
             let point = self.spawn_candidates.swap_remove(candidate);
             if point.direction.with_y(0.0).normalize_or_zero().dot(forward) < ONCOMING_DOT {
                 continue;
@@ -1302,7 +1310,7 @@ impl TrafficWorld {
             !(away > HIDE_RANGE.powi(2)
                 // Yoğunluk düşen fazla araçlar yalnız RETIRE_RANGE (300 m) ötesinde kaldırılır (görsel şart yok)
                 || (car.slot >= self.count && away > 300.0_f32.powi(2))
-                || car.unseen_for > 12.0
+                || car.unseen_for > 6.0
                 || (deadlock && hidden && away > 12.0_f32.powi(2))
                 || (deadlock && car.stopped_for > 20.0 && away > 25.0_f32.powi(2))
                 // Çıkmaz şerit sonu: devamı/planı yok, 3 m kaldı, uzakta -> sil
