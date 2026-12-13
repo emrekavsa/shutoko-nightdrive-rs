@@ -49,11 +49,11 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  width: 68px;
-  height: 36px;
+  width: 88px;
+  height: 44px;
   background: rgba(16, 24, 29, 0.28);
   border: 1px solid rgba(235, 246, 210, 0.18);
-  border-radius: 18px;
+  border-radius: 22px;
   position: relative;
   box-shadow: none;
 }
@@ -61,10 +61,10 @@
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 26px;
-  height: 26px;
-  margin-left: -13px;
-  margin-top: -13px;
+  width: 32px;
+  height: 32px;
+  margin-left: -16px;
+  margin-top: -16px;
   background: rgba(99, 120, 75, 0.55);
   border: 1px solid rgba(235, 246, 210, 0.35);
   border-radius: 50%;

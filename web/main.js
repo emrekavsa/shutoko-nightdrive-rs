@@ -943,9 +943,9 @@ async function main() {
     const padDrive = pad?.drive ?? null;
     // Dokunmatik joystick analog direksiyon verir; fiziksel kol varsa o önceliklidir.
     // Slew sınırlayıcı parmak seğirmesini stick fiziğine yaklaştırır (ayarlar aynı).
-    // Kubik: yarıda %14, sonda %100 — sona kadar itmeden tam kırmaz.
+    // Lineer: gamepad ile birebir aynı (gamma=1) — kaydırdığın kadar döner.
     const rawTouch = touchSteerState.value || 0;
-    const expoTouch = rawTouch * (0.25 + 0.75 * rawTouch * rawTouch);
+    const expoTouch = rawTouch;
     const sdt = Math.min(dtSec, 1 / 20);
     touchSteerSm += Math.max(-4.5 * sdt, Math.min(4.5 * sdt, expoTouch - touchSteerSm));
     if (Math.abs(touchSteerSm) < 0.004) touchSteerSm = 0;
