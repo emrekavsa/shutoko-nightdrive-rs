@@ -276,6 +276,22 @@ fn is_interior_name(n: &str) -> bool {
     ["interior", "seat", "leather", "carpet", "dash", "stitch", "alcantara", "plasticinteriorr", "carbonwheel"].iter().any(|k| l.contains(k))
 }
 
+fn remote_hidden_static_part_name(n: &str) -> bool {
+    // Uzak R35'te çizilmeyen statik parçalar (donmuş bind-pose gövde dönüşümüyle
+    // çizilip direksiyon/yaylanma ile hareket eden tekerleklerin içinden taşanlar):
+    // `hub_{lf,rf,lb,rb}_SUB*` (SUSP_* altında, WHEEL_* dış gövde RIM/TYRE/GEO_DISC
+    // tekerlek xform'uyla dönerken bunlar gövde xform'uyla donmuş kalır),
+    // `suspension*`, `enginebay*`. Gerçek GLB denetimi: hub_SUB* düğümleri
+    // WHEEL_LF/RF/LR/RR altında DEĞİL, SUSP altında ayrı dallardır.
+    // `lights_front_*`, `m_light_*`, `chassis_a`, `intercooler` uzak araçta
+    // görünür kalır (part_group 40). Bu parçalar part_group 42 alır: yerelde
+    // gövdeyle çizilir, uzak opak/ayna/şeffaf döngüler `0 | 34..=40` filtresiyle
+    // otomatik atlanır.
+    let l = n.to_ascii_lowercase();
+    let l = l.as_str();
+    for side in ["lf", "rf", "lb", "rb"] { if l.starts_with(&format!("hub_{side}_sub")) { return true; } }
+    l.starts_with("suspension") || l.starts_with("enginebay")
+}
 fn static_part_name(n: &str) -> bool {
     let l = n.to_ascii_lowercase();
     let l = l.as_str();
@@ -648,7 +664,9 @@ impl<'a, S: CarSink> Loader<'a, S> {
         } else if let Some(idx) = name.strip_prefix("LED_RPM_").filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).and_then(|d| d.parse::<usize>().ok()) {
             if idx < 20 { next_tag = 10 + idx as u8; }
         } else if next_tag == 0 && static_part_name(name) {
-            next_tag = 40;
+            // Donmuş bind-pose ile uzak tekerlekten taşanlar (hub/suspension/
+            // enginebay) 42: yerelde gövdeyle çizilir, uzak döngüler atlar.
+            next_tag = if remote_hidden_static_part_name(name) { 42 } else { 40 };
         }
         for a in ["DISPLAY_GEAR", "STEER_13", "DISPLAY_EVC"] { if name == a { self.anchors.insert(a, world); } }
         let mirror_idx: i32 = match name { "interior_Mirror" => 0, "door_lf_ok_Mirror" => 1, "door_rf_ok_Mirror" => 2, _ => -1 };
@@ -1322,7 +1340,12 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
         let mut unlit = false;
 
         let paint_hex = palette["carPaint"]["color"].as_str().filter(|c| is_hex(c, &[6, 8]));
-        if name == "skin3" && paint_hex.is_some() {
+        // `red-2` gibi kaplamalarda `carPaint.enabled == false` iken `#FFF7EFEF`
+        // beyazı gövdeye basma: yalnız enabled açıkken (veya anahtar yokken) boya.
+        let paint_enabled = palette["carPaint"]["enabled"].as_bool().unwrap_or(true);
+        // Uzak-araç yalıtımı için yerli cmSkin tonu izi (renksiz tabana dönüş için).
+        let mut skinned = false;
+        if name == "skin3" && paint_enabled && paint_hex.is_some() {
             let linear = hex_linear(paint_hex.unwrap());
             base_color = [linear[0], linear[1], linear[2], base_color[3]];
             paint_color = linear;
@@ -1331,6 +1354,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
                 if let Some(tint) = palette[key]["colors"][0].as_str().filter(|c| is_hex(c, &[6])) {
                     let l = hex_linear(tint);
                     base_color = [l[0], l[1], l[2], base_color[3]];
+                    skinned = true;
                 }
             }
         }
@@ -1350,6 +1374,17 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
         if (name == "Material #40" && img_name(tex_id) == "blue.png") || (name == "Material #41" && img_name(tex_id) == "1_700a.png") {
             unlit = true;
             emissive = [0.30, 0.55, 1.80];
+        }
+        // Uzak-araç renk yalıtımı: gövde-dışı malzemelerde `paint_color`
+        // (shader'da mat.paint.rgb bu malzemelerde ÖLÜDÜR — yalnız skin3
+        // karışımında ve cam bayrağında (`paint.w`) kullanılır) renksiz tabanı
+        // taşır, böylece renderer yerli cmSkin tonunu uzak arabaya kopyalamaz.
+        // Jant/fren denetimi: GLB'de `EXT_RIM*`/`tyre`/`Brake_Caliper_Color`
+        // malzemeleri `skin_tint_key` dışında — renkleri `metal_detail_rim`/
+        // `caliper_detail` doku override'larıyla gelir, taban tonu uygulanmaz.
+        if !is_skin3 {
+            let ub = if skinned { arr_f64(&pbr["baseColorFactor"], [1.0; 4]) } else { base_color };
+            paint_color = [ub[0], ub[1], ub[2]];
         }
         let mut spec = Map::new();
         spec.insert("id".into(), json!(i));

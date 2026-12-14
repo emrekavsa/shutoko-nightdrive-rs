@@ -384,8 +384,12 @@ export class FmodAudio {
         item = { name: "engine_ext", sourceName: "engine_ext", event: out.val, params: new Map(), started: false };
         this.remoteEngines.set(peer.id, item);
       }
-      const rpm = Math.min(7600, Math.max(800, Number(peer.rpm) || 900));
-      const throttle = Math.min(1, Math.max(0, Number(peer.throttle) || 0));
+      const rpm = Math.min(8500, Math.max(850, Number.isFinite(Number(peer.rpm)) ? Number(peer.rpm) : 900));
+      const rawThrottle = Number(peer.throttle);
+      let throttle = Number.isFinite(rawThrottle) ? Math.min(1, Math.max(0, rawThrottle)) : 0.22;
+      // Rölantide (~850-950 rpm) sıcak VR38DETT dış bankası duyulsun diye
+      // en az 0.22 akustik yük; hız 0 iken kesilme yok, 3B konum + sönüm korunur.
+      if (rpm < 1000 && throttle < 0.22) throttle = 0.22;
       this.parameter(item, "rpms", rpm);
       this.parameter(item, "throttle", throttle);
       const distGain = peer.gain ?? 1;

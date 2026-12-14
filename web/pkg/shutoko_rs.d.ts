@@ -230,6 +230,7 @@ export class Engine {
      * Referanstaki CanvasTexture+LinearFilter okumaları (sayaç yazıları, Pioneer): mip ve anisotropi yok.
      */
     mark_car_display_texture(id: number): void;
+    mark_car_local_skin_override(id: number): void;
     needs_recovery(dt: number, collision_ready: boolean): boolean;
     publish_collision_tiles(tiles: Uint32Array | number[]): void;
     /**
@@ -431,6 +432,8 @@ export class Engine {
     update_instruments(dt: number, now: number): number;
     update_look(dt: number, mouse: boolean, x: number, y: number): void;
     update_wipers(dt: number, mode: number, rain: number, wet: number, water: number): number;
+    upload_car_base_rgba_linear(id: number, width: number, height: number, rgba: Uint8Array | number[]): void;
+    upload_car_base_rgba_texture(id: number, width: number, height: number, rgba: Uint8Array | number[]): void;
     upload_car_rgba_linear(id: number, width: number, height: number, rgba: Uint8Array | number[]): void;
     upload_car_rgba_texture(id: number, width: number, height: number, rgba: Uint8Array | number[]): void;
     upload_dds_linear(path: string, bytes: Uint8Array | number[]): void;
@@ -638,10 +641,11 @@ export interface InitOutput {
     readonly drive_gamepad_race_tuning: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly drive_step: (a: number, b: number) => void;
     readonly drive_engine_throttle: () => number;
-    readonly drive_traffic_buffer: (a: number) => number;
-    readonly drive_traffic_register: (a: number, b: number) => number;
+    readonly drive_remote_register: (a: number) => number;
     readonly drive_traffic_pose: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly drive_traffic_velocity: (a: number, b: number, c: number, d: number) => void;
+    readonly drive_traffic_buffer: (a: number) => number;
+    readonly drive_traffic_register: (a: number, b: number) => number;
     readonly track_buffer: (a: number) => number;
     readonly track_tile_mesh: (a: number, b: number, c: number, d: number) => number;
     readonly track_begin: () => void;
@@ -734,6 +738,7 @@ export interface InitOutput {
     readonly engine_load_traffic_roads: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly engine_map_ground_height: (a: number, b: number, c: number, d: number) => number;
     readonly engine_mark_car_display_texture: (a: number, b: number) => void;
+    readonly engine_mark_car_local_skin_override: (a: number, b: number) => void;
     readonly engine_needs_recovery: (a: number, b: number, c: number) => number;
     readonly engine_publish_collision_tiles: (a: number, b: number, c: number) => [number, number];
     readonly engine_rain3d_count: (a: number) => number;
@@ -824,6 +829,8 @@ export interface InitOutput {
     readonly engine_update_instruments: (a: number, b: number, c: number) => number;
     readonly engine_update_look: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_update_wipers: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
+    readonly engine_upload_car_base_rgba_linear: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly engine_upload_car_base_rgba_texture: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_upload_car_rgba_linear: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_upload_car_rgba_texture: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_upload_dds_linear: (a: number, b: number, c: number, d: number, e: number) => [number, number];

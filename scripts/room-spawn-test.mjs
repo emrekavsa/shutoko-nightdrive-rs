@@ -242,6 +242,74 @@ try {
   assert.equal(g2Upd.settings.weather, "Rain");
   guest2.leave();
 
+  // ---- Pose v3 (62-byte rpm/throttle) relay + getPeerAudio round-trip ----
+  // Legacy 52-byte (v1) and 58-byte (v2) poses must still relay untouched.
+  {
+    const probe = new MultiplayerClient();
+    try {
+      const probeJoined = await probe.joinRoom(room.roomCode, "probe", url);
+      assert.ok(probeJoined.roomCode);
+      const probeSpot = await probe.requestSpawn(spots);
+      assert.ok(Array.isArray(probeSpot), "probe must get a spawn spot");
+      const nowFn = () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now());
+
+      // Legacy sizes still accepted by relay (sent first so they don't
+      // overwrite the v3 audio state asserted below).
+      // Chain the hand-built v2 seq off probe's counter, then advance the
+      // local counter too so the first real v3 packet is not a duplicate.
+      const seqBase = probe._seq & 0xffff;
+      const mkLegacy = (len) => {
+        const b = Buffer.alloc(len);
+        b[0] = 1;
+        b.writeFloatLE(11, 3); b.writeFloatLE(2, 7); b.writeFloatLE(31, 11);
+        b.writeFloatLE(0.6, 15); b.writeFloatLE(13, 19); b.writeFloatLE(0, 23);
+        b.writeFloatLE(0, 27); b.writeFloatLE(0, 31); b.writeFloatLE(0, 35);
+        b.writeFloatLE(0.9, 39); b.writeFloatLE(0.9, 43); b.writeFloatLE(0.95, 47);
+        b[51] = 0;
+        if (len >= 58) { b.writeUInt32LE((nowFn() - 60) >>> 0, 52); b.writeUInt16LE((seqBase + 1) & 0xffff, 56); }
+        return b;
+      };
+      guestBin.length = 0;
+      probe.ws.send(new Uint8Array(mkLegacy(58)));
+      await waitUntil(() => guestBin.some((b) => b.length === 58 && b[0] === 1), 1500);
+      assert.ok(guestBin.some((b) => b.length === 58 && b[0] === 1), "v2 58-byte pose must still relay");
+      probe._seq = (seqBase + 1) & 0xffff;
+      guestBin.length = 0;
+      probe.ws.send(new Uint8Array(mkLegacy(52)));
+      await waitUntil(() => guestBin.some((b) => b.length === 52 && b[0] === 1), 1500);
+      assert.ok(guestBin.some((b) => b.length === 52 && b[0] === 1), "v1 52-byte pose must still relay");
+
+      // v3 pose with real rpm/throttle via sendPose.
+      guestBin.length = 0;
+      const sendAt = nowFn();
+      probe.lastSendAt = 0;
+      probe.sendPose(sendAt, 10, 2, 30, 0.5, 12, 0, 0.1, 0, 0, [0.9, 0.9, 0.95], 0, 4500, 0.7, 0);
+      await waitUntil(() => guestBin.some((b) => b.length === 62 && b[0] === 1), 1500);
+      const relayedV3 = guestBin.find((b) => b.length === 62 && b[0] === 1);
+      assert.ok(relayedV3, "v3 62-byte pose must be relayed to room peer");
+      assert.equal(relayedV3.readUInt16LE(58), 4500, "v3 rpm must survive relay");
+      assert.equal(relayedV3[60], Math.round(0.7 * 255), "v3 throttle must survive relay");
+
+      // A few more v3 poses so the peer buffer holds consecutive v3 samples.
+      for (let i = 1; i <= 3; i++) {
+        await sleep(30);
+        probe.lastSendAt = 0;
+        probe.sendPose(nowFn(), 10 + i, 2, 30 + i, 0.5, 12, 0, 0.1, 0, 0, [0.9, 0.9, 0.95], 0, 4500, 0.7, 0);
+      }
+
+      // getPeerAudio round-trip: guest client decoded probe's v3 rpm/throttle.
+      await sleep(250);
+      guest.sampleRemoteArray(nowFn());
+      const audio = guest.getPeerAudio(probe.selfId);
+      assert.ok(audio, "getPeerAudio must return audio state for v3 peer");
+      assert.ok(Math.abs(audio.rpm - 4500) < 150, `rpm round-trip (got ${audio.rpm})`);
+      assert.ok(Math.abs(audio.throttle - 0.7) < 0.08, `throttle round-trip (got ${audio.throttle})`);
+      assert.equal(guest.getPeerAudio(9999), null, "unknown peer audio must be null");
+    } finally {
+      probe.leave();
+    }
+  }
+
   // Guest leaves to main menu -> room deleted on relay; fresh room creation after leave() works.
   guest.leave();
   assert.equal(guest.roomCode, null);

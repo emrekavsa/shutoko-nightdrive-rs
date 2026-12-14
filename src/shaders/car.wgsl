@@ -544,15 +544,16 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         }
     }
     // Yerel aracın kendi farları: arkadaşının R35'ini ve dış gövdesini aydınlatır.
+    // Kokpit içine far girmez (`!is_interior`): iç mekân yalnız kabin ızgarası + ortamla aydınlanır.
     // ÖLÇÜM 262144: iki far irradiance bloğunu atla.
-    if (frame.headlight_pos.w > 0.01 && (dbg & 262144u) == 0u) {
+    if (!is_interior && frame.headlight_pos.w > 0.01 && (dbg & 262144u) == 0u) {
         let lfwd = normalize(frame.headlight_dir.xyz);
         let lright = normalize(cross(lfwd, vec3<f32>(0.0, 1.0, 0.0)));
         let le = headlight_irradiance_at(in.world_pos, n, frame.headlight_pos.xyz, lfwd, lright, frame.hemi_ground.w, frame.headlight_pos.w);
         lit += albedo * (1.0 - metal) * (le / 3.14159265);
     }
-    // Uzak multiplayer farı: arkadaşının farları bu R35'i de aydınlatır.
-    if (frame.remote_hl_pos.w > 0.01 && (dbg & 262144u) == 0u) {
+    // Uzak multiplayer farı: arkadaşının farları bu R35'i de aydınlatır (kokpit hariç).
+    if (!is_interior && frame.remote_hl_pos.w > 0.01 && (dbg & 262144u) == 0u) {
         let rfwd = normalize(frame.remote_hl_dir.xyz);
         let rright = normalize(cross(rfwd, vec3<f32>(0.0, 1.0, 0.0)));
         let re = headlight_irradiance_at(in.world_pos, n, frame.remote_hl_pos.xyz, rfwd, rright, frame.remote_hl_dir.w, frame.remote_hl_pos.w);

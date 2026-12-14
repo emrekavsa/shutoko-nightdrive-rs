@@ -436,6 +436,36 @@ struct GpuCarMaterial {
     normal_tex_id: i32,
     mr_tex_id: i32,
     base_uniform: CarMaterialUniform,
+    /// Yerli cmSkin tonsuz taban (`mat.paint.rgb` taşıyıcısından): uzak araç
+    /// grupları/yedekleri bunu kullanır, yerli deri/trim/plastik tonu sızmaz.
+    /// Gövde (skin3) karışımında kullanılmaz (uzak boya `xform.paint`ten gelir).
+    remote_base: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemoteTextureSource {
+    Peer,
+    TransparentBody,
+    OriginalBase,
+    EmbeddedBase,
+    Neutral,
+}
+
+fn remote_texture_source(
+    id: i32,
+    body_main: bool,
+    peer: bool,
+    original: bool,
+    embedded: bool,
+    local_override: bool,
+    display: bool,
+) -> RemoteTextureSource {
+    if peer { return RemoteTextureSource::Peer; }
+    if body_main { return RemoteTextureSource::TransparentBody; }
+    if id < 0 || display { return RemoteTextureSource::Neutral; }
+    if original { return RemoteTextureSource::OriginalBase; }
+    if embedded && !local_override { return RemoteTextureSource::EmbeddedBase; }
+    RemoteTextureSource::Neutral
 }
 
 /// Exact remote R35 exterior skin textures (`AOBODY3`, `spoilAO`,
@@ -849,6 +879,9 @@ pub struct Renderer {
     car_xform_wipers: [(wgpu::Buffer, wgpu::BindGroup); 2],
     car_xform_wheels: [(wgpu::Buffer, wgpu::BindGroup); 4],
     car_textures: HashMap<u32, (wgpu::Texture, wgpu::TextureView, u32, u32)>,
+    // Original GLB texels for IDs replaced by the selected local skin.
+    car_base_textures: HashMap<u32, (wgpu::Texture, wgpu::TextureView, u32, u32)>,
+    car_local_override_tex_ids: HashSet<u32>,
     // Referanstaki CanvasTexture + LinearFilter (mip yok, anisotropi yok) okumaları: canlı sayaç yazıları ve Pioneer ekranı
     display_tex_ids: HashSet<u32>,
     // direksiyon LED halo'ları (webgpu/wheel-lights.js): (led, malzeme, vertex buffer, vertex sayısı)
@@ -885,6 +918,8 @@ pub struct Renderer {
     remote_car_mats: Vec<RemoteCarRender>,
     remote_car_bundle_skin: Vec<Option<String>>,
     remote_skins: HashMap<String, RemoteSkin>,
+    /// Her uzak malzeme için yerel skin'den bağımsız temel doku / nötr yedek grupları.
+    remote_fallback_mat_bgs: HashMap<u32, wgpu::BindGroup>,
     remote_hl_pos: [f32; 4],
     remote_hl_dir: [f32; 4],
 
@@ -4721,6 +4756,8 @@ impl Renderer {
             car_xform_wipers,
             car_xform_wheels,
             car_textures: HashMap::new(),
+            car_base_textures: HashMap::new(),
+            car_local_override_tex_ids: HashSet::new(),
             display_tex_ids: HashSet::new(),
             halo_meshes: Vec::new(),
             halo_pipeline,
@@ -4744,6 +4781,7 @@ impl Renderer {
             remote_car_mats: Vec::new(),
             remote_car_bundle_skin: (0..MAX_REMOTE_CARS).map(|_| None).collect(),
             remote_skins: HashMap::new(),
+            remote_fallback_mat_bgs: HashMap::new(),
             remote_hl_pos: [0.0; 4],
             remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
             driver_pipeline,
@@ -5841,6 +5879,30 @@ impl Renderer {
         self.car_textures.insert(id, (tex, view, width, height));
     }
 
+    /// Cache an unskinned GLB texture so a remote skin never falls back to local texels.
+    pub fn upload_car_base_rgba_texture(&mut self, id: u32, width: u32, height: u32, rgba: &[u8], srgb: bool) {
+        if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+            return;
+        }
+        let data = &rgba[..(width * height * 4) as usize];
+        let (tex, view) = upload_mipped(&self.device, &self.queue, &format!("car-base-tex-{id}"), width, height, data, srgb);
+        self.car_base_textures.insert(id, (tex, view, width, height));
+    }
+
+    pub fn mark_car_local_skin_override(&mut self, id: u32) {
+        self.car_local_override_tex_ids.insert(id);
+    }
+
+    fn remote_base_texture_view(&self, id: i32) -> Option<&wgpu::TextureView> {
+        if id < 0 || self.display_tex_ids.contains(&(id as u32)) {
+            return None;
+        }
+        self.car_base_textures
+            .get(&(id as u32))
+            .or_else(|| (!self.car_local_override_tex_ids.contains(&(id as u32))).then(|| self.car_textures.get(&(id as u32))).flatten())
+            .map(|entry| &entry.1)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn add_car_material(
         &mut self,
@@ -5953,6 +6015,15 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(mr_opt.unwrap_or(&self.white_view)) },
             ],
         });
+        // Uzak-araç tonsuz taban: car_loader gövde-dışı malzemelerde renksiz
+        // tabanı `paint_color` (mat.paint.rgb) ile taşır; shader yerelde onu
+        // okumaz. Gövde (decal) ve camda boya/cam anlamı korunur.
+        let is_body_decal = decal_mode > 0.5 && decal_mode < 1.5;
+        let remote_base = if is_body_decal || is_glass {
+            base_color
+        } else {
+            [paint_color[0], paint_color[1], paint_color[2], base_color[3]]
+        };
         self.car_materials.insert(
             id,
             GpuCarMaterial {
@@ -5970,8 +6041,41 @@ impl Renderer {
                 normal_tex_id,
                 mr_tex_id,
                 base_uniform: uni,
+                remote_base,
             },
         );
+        // Her uzak malzeme kendi yedek grubunu alır; mat.bind_group'a
+        // düşmek yerel skin dokularını uzaktaki araca sızdırır.
+        if !is_mirror {
+            let mut patched = uni;
+            patched.base_color = remote_base;
+            if is_body_decal { patched.pbr[1] = 0.0; }
+            let fallback_main = if is_body_decal { &self.transparent_view } else { self.remote_base_texture_view(tex_id).unwrap_or(&self.white_view) };
+            let fallback_detail = if detail_tex_id == -9 { None } else { self.remote_base_texture_view(detail_tex_id) };
+            let fallback_normal = self.remote_base_texture_view(normal_tex_id);
+            let fallback_mr = self.remote_base_texture_view(mr_tex_id);
+            if fallback_detail.is_none() { patched.detail[1] = 0.0; }
+            patched.flags[0] = if fallback_normal.is_some() { 1.0 } else { 0.0 };
+            patched.flags[1] = if fallback_mr.is_some() { 1.0 } else { 0.0 };
+            let fbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("car-mat-fallback-{id}")),
+                contents: bytemuck::bytes_of(&patched),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let fbg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&format!("car-mat-fallback-bg-{id}")),
+                layout: &self.car_mat_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: fbuf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(fallback_main) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(samp) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(fallback_detail.unwrap_or(&self.white_view)) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(fallback_normal.unwrap_or(&self.white_view)) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(fallback_mr.unwrap_or(&self.white_view)) },
+                ],
+            });
+            self.remote_fallback_mat_bgs.insert(id, fbg);
+        }
         self.car_gen = self.car_gen.wrapping_add(1);
     }
 
@@ -6014,30 +6118,40 @@ impl Renderer {
     fn refresh_remote_skin_groups(&mut self, skin_id: &str) {
         let gen = self.car_gen;
         // Collect first to avoid borrow conflicts below.
-        let mats: Vec<(u32, CarMaterialUniform, i32, i32, i32, i32, bool)> = self
+        let mats: Vec<(u32, CarMaterialUniform, [f32; 4], i32, i32, i32, i32, bool)> = self
             .car_materials
             .iter()
-            .map(|(id, m)| (*id, m.base_uniform, m.tex_id, m.detail_tex_id, m.normal_tex_id, m.mr_tex_id, m.is_mirror))
+            .filter(|(id, mat)| {
+                // The remote render paths draw exterior opaque parts (0,34..40)
+                // plus exterior transparent/glass parts (0,40) only.
+                self.car_meshes.iter().any(|mesh| {
+                    if mesh.material_id != **id { return false; }
+                    if matches!(mesh.part_group, 0 | 34..=40)
+                        && !mat.is_interior && !mat.is_mirror
+                        && !mat.transparent && !mat.is_glass
+                    {
+                        return true;
+                    }
+                    matches!(mesh.part_group, 0 | 40)
+                        && !mat.is_interior && !mat.is_mirror
+                        && (mat.transparent || mat.is_glass)
+                })
+            })
+            .map(|(id, m)| (*id, m.base_uniform, m.remote_base, m.tex_id, m.detail_tex_id, m.normal_tex_id, m.mr_tex_id, m.is_mirror))
             .collect();
-        let has_mirror9 = self.mirrors.len() > 9;
-        for (mat_id, uni, tex_id, detail_tex_id, normal_tex_id, mr_tex_id, is_mirror) in mats {
+        for (mat_id, uni, remote_base, tex_id, detail_tex_id, normal_tex_id, mr_tex_id, is_mirror) in mats {
             if is_mirror {
                 continue;
             }
-            // skin3 gövde: uzak AOBODY3 yoksa bile uzak grubu şart (düz boya).
+            // Uzak grup her malzemede kurulur; eksik skin-override için
+            // aşağıda özgün GLB dokusu (veya güvenli nötr) seçilir.
             let is_body_decal = uni.pbr[2] > 0.5 && uni.pbr[2] < 1.5;
-            let has_override = {
-                let Some(skin) = self.remote_skins.get(skin_id) else { continue };
-                [tex_id, detail_tex_id, normal_tex_id, mr_tex_id]
-                    .iter()
-                    .any(|id| *id >= 0 && skin.textures.contains_key(&(*id as u32)))
-            };
-            if !has_override && !is_body_decal {
-                continue;
-            }
             // Düz-boya yedeğinde alfa kesme kapalı olmalı; yoksa şeffaf
-            // doku gövdeyi deler (görünmez uzak araç).
+            // doku gövdeyi deler (görünmez uzak araç). Yerli cmSkin tonu ASLA
+            // kopyalanmaz: tonsuz `remote_base` kullanılır (deri/trim/plastik
+            // yerli tonu uzak arabaya sızmaz).
             let mut patched = uni;
+            patched.base_color = remote_base;
             if is_body_decal {
                 patched.pbr[2] = 1.0;
                 if tex_id < 0 || self.remote_skins.get(skin_id).is_none_or(|s| !s.textures.contains_key(&(tex_id as u32))) {
@@ -6048,23 +6162,37 @@ impl Renderer {
                 let skin = self.remote_skins.get(skin_id).expect("skin exists");
                 let pick = |id: i32| -> &wgpu::TextureView {
                     if id == -9 {
-                        if has_mirror9 {
-                            return &self.mirrors[9].color_view;
-                        }
+                        // Rear display/mirror content belongs to this client, not the peer.
                         return &self.white_view;
                     }
-                    if id >= 0 {
-                        if let Some((_, v)) = skin.textures.get(&(id as u32)) { return v; }
-                        if is_body_decal && id == tex_id {
-                            // Uzak kaplamada bu gövde dokusu yok: şeffaf
-                            // yedek → `mix(boya, _, 0)` = düz uzak boyası.
-                            return &self.transparent_view;
-                        }
-                        if let Some((_, v, _, _)) = self.car_textures.get(&(id as u32)) { return v; }
+                    let key = (id >= 0).then_some(id as u32);
+                    let peer = key.and_then(|k| skin.textures.get(&k));
+                    let original = key.and_then(|k| self.car_base_textures.get(&k));
+                    let embedded = key.and_then(|k| self.car_textures.get(&k));
+                    match remote_texture_source(
+                        id,
+                        is_body_decal && id == tex_id,
+                        peer.is_some(),
+                        original.is_some(),
+                        embedded.is_some(),
+                        key.is_some_and(|k| self.car_local_override_tex_ids.contains(&k)),
+                        key.is_some_and(|k| self.display_tex_ids.contains(&k)),
+                    ) {
+                        RemoteTextureSource::Peer => &peer.expect("peer source").1,
+                        RemoteTextureSource::TransparentBody => &self.transparent_view,
+                        RemoteTextureSource::OriginalBase => &original.expect("base source").1,
+                        RemoteTextureSource::EmbeddedBase => &embedded.expect("embedded source").1,
+                        RemoteTextureSource::Neutral => &self.white_view,
                     }
-                    &self.white_view
                 };
                 let (v_main, v_detail, v_normal, v_mr) = (pick(tex_id), pick(detail_tex_id), pick(normal_tex_id), pick(mr_tex_id));
+                let base_has_detail = detail_tex_id >= 0 && self.remote_base_texture_view(detail_tex_id).is_some();
+                let remote_has_detail = detail_tex_id >= 0 && skin.textures.contains_key(&(detail_tex_id as u32));
+                if detail_tex_id < 0 || detail_tex_id == -9 || (!base_has_detail && !remote_has_detail) { patched.detail[1] = 0.0; }
+                let base_has_normal = normal_tex_id >= 0 && self.remote_base_texture_view(normal_tex_id).is_some();
+                if normal_tex_id < 0 || (!base_has_normal && !skin.textures.contains_key(&(normal_tex_id as u32))) { patched.flags[0] = 0.0; }
+                let base_has_mr = mr_tex_id >= 0 && self.remote_base_texture_view(mr_tex_id).is_some();
+                if mr_tex_id < 0 || (!base_has_mr && !skin.textures.contains_key(&(mr_tex_id as u32))) { patched.flags[1] = 0.0; }
                 let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(&format!("remote-skin-{skin_id}-mat-{mat_id}")),
                     contents: bytemuck::bytes_of(&patched),
@@ -6092,13 +6220,10 @@ impl Renderer {
         }
     }
 
-    /// Build per-material bind groups for a remote skin: override any of
-    /// `tex_id` / `detail_tex_id` / `normal_tex_id` / `mr_tex_id` present in
-    /// `skin.textures`, falling back to `car_textures` / `white_view`.
-    /// Body (decal-coverage, `pbr.z == 1`) materials ALWAYS get a remote
-    /// group: without a remote AOBODY3 the diffuse binds the transparent
-    /// fallback so `mix(remote_paint, tex, 0)` yields plain remote paint
-    /// instead of leaking local decals — regardless of the local skin.
+    /// Build per-material groups for a remote skin: peer override, original
+    /// GLB base texture, untouched embedded base, then neutral. Local-skin
+    /// texels are never selected. Missing body AOBODY3 binds transparent so
+    /// `mix(remote_paint, tex, 0)` keeps the remote car's flat paint.
     /// Invalidates `remote_car_bundles` so the new skin takes effect.
     pub fn build_remote_skin(&mut self, skin_id: &str) {
         let skin_entry = self.remote_skins.entry(skin_id.to_string()).or_insert_with(|| RemoteSkin {
@@ -6202,6 +6327,10 @@ impl Renderer {
         self.mirror_visible = [false; 3];
         self.car_meshes.clear();
         self.halo_meshes.clear();
+        self.car_textures.clear();
+        self.car_base_textures.clear();
+        self.car_local_override_tex_ids.clear();
+        self.remote_fallback_mat_bgs.clear();
         // Skin reloads replace the car, but the driver meshes keep their material IDs.
         let driver_meshes = &self.driver_meshes;
         self.car_materials.retain(|id, _| driver_meshes.iter().any(|mesh| mesh.material_id == *id));
@@ -6876,7 +7005,7 @@ impl Renderer {
                 });
                 car_double = Some(key);
             }
-            enc.set_bind_group(1, skin_id.and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&m.material_id)).unwrap_or(&mat.bind_group), &[]);
+            enc.set_bind_group(1, skin_id.and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&m.material_id)).or_else(|| self.remote_fallback_mat_bgs.get(&m.material_id)).unwrap_or(&mat.bind_group), &[]);
             let xform_idx = match m.part_group {
                 36 => 1,
                 37 => 2,
@@ -7682,9 +7811,9 @@ impl Renderer {
         let car_view = &main_views[0];
         let legacy_cull = self.draw_mask & 16384 != 0;
         let outside = |mesh: &GpuCarMesh, views: &[Frustum; 15]| {
-            if legacy_cull && !matches!(mesh.part_group, 0 | 40) { return false; }
+            if legacy_cull && !matches!(mesh.part_group, 0 | 40 | 42) { return false; }
             mesh.local_bounds.is_some_and(|(lo, hi)| {
-                let pad = if matches!(mesh.part_group, 0 | 40) { Vec3::ZERO } else { Vec3::splat(0.01) };
+                let pad = if matches!(mesh.part_group, 0 | 40 | 42) { Vec3::ZERO } else { Vec3::splat(0.01) };
                 !views[car_slot(mesh.part_group)].intersects_aabb(lo - pad, hi + pad)
             })
         };
@@ -7936,7 +8065,7 @@ impl Renderer {
                     // Kendi gövdemiz yalnız aynalarda; geri görüş kamerasında (idx 9) yalnız uzak araçlar.
                     for cm in self.car_meshes.iter().filter(|_| idx < 3) {
                         if outside(cm, &mirror_views) { continue; }
-                        if cm.part_group == 40 { continue; }
+                        if cm.part_group == 40 || cm.part_group == 42 { continue; }
                         // Yan aynalarda (idx 1, 2) direksiyon/ibreler/LED'ler dışarıdan görünmez; gereksiz draw call atlanır.
                         if idx > 0 && ((cm.part_group >= 1 && cm.part_group <= 33) || cm.part_group == 41) { continue; }
                         // İç dikiz aynasında (idx 0) kokpit-içi parçalar ayna kamerasının
@@ -7972,7 +8101,7 @@ impl Renderer {
                                 mpass.set_pipeline(if mat.double_sided { &self.car_pipeline_double_1x } else { &self.car_pipeline_opaque_1x });
                                 car_double = Some(mat.double_sided);
                             }
-                            mpass.set_bind_group(1, rcar.skin_id.as_deref().and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&cm.material_id)).unwrap_or(&mat.bind_group), &[]);
+                            mpass.set_bind_group(1, rcar.skin_id.as_deref().and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&cm.material_id)).or_else(|| self.remote_fallback_mat_bgs.get(&cm.material_id)).unwrap_or(&mat.bind_group), &[]);
                             let xform_idx = match cm.part_group {
                                 36 => 1,
                                 37 => 2,
@@ -8379,7 +8508,7 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                             });
                             glass_double = Some((mat.double_sided, mat.polygon_offset));
                         }
-                        pass.set_bind_group(1, rcar.skin_id.as_deref().and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&m.material_id)).unwrap_or(&mat.bind_group), &[]);
+                        pass.set_bind_group(1, rcar.skin_id.as_deref().and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&m.material_id)).or_else(|| self.remote_fallback_mat_bgs.get(&m.material_id)).unwrap_or(&mat.bind_group), &[]);
                         pass.set_bind_group(2, &self.remote_car_xforms[slot][0].1, &[]);
                         pass.set_vertex_buffer(0, m.vertex_buffer.slice(..));
                         pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -9343,6 +9472,27 @@ mod car_visibility_tests {
         }
         for group in 4..=8 { assert_eq!(car_slot(group), 1); }
         for group in [10, 29, 40, 255] { assert_eq!(car_slot(group), 0); }
+    }
+}
+
+#[cfg(test)]
+mod remote_skin_isolation_tests {
+    use super::{remote_texture_source, RemoteTextureSource as S};
+
+    #[test]
+    fn peer_skin_precedes_base_and_local_skin_is_never_a_fallback() {
+        assert_eq!(remote_texture_source(12, false, true, true, true, true, false), S::Peer);
+        assert_eq!(remote_texture_source(12, false, false, true, true, true, false), S::OriginalBase);
+        assert_eq!(remote_texture_source(12, false, false, false, true, true, false), S::Neutral);
+        assert_eq!(remote_texture_source(12, false, false, false, true, false, false), S::EmbeddedBase);
+    }
+
+    #[test]
+    fn missing_body_decal_keeps_flat_remote_paint_and_local_displays_are_hidden() {
+        assert_eq!(remote_texture_source(12, true, false, false, true, true, false), S::TransparentBody);
+        assert_eq!(remote_texture_source(12, true, true, false, false, false, false), S::Peer);
+        assert_eq!(remote_texture_source(12, false, false, true, true, false, true), S::Neutral);
+        assert_eq!(remote_texture_source(-1, false, false, false, false, false, false), S::Neutral);
     }
 }
 

@@ -1170,6 +1170,12 @@ export class Engine {
         wasm.engine_mark_car_display_texture(this.__wbg_ptr, id);
     }
     /**
+     * @param {number} id
+     */
+    mark_car_local_skin_override(id) {
+        wasm.engine_mark_car_local_skin_override(this.__wbg_ptr, id);
+    }
+    /**
      * @param {number} dt
      * @param {boolean} collision_ready
      * @returns {boolean}
@@ -2187,6 +2193,34 @@ export class Engine {
     update_wipers(dt, mode, rain, wet, water) {
         const ret = wasm.engine_update_wipers(this.__wbg_ptr, dt, mode, rain, wet, water);
         return ret;
+    }
+    /**
+     * @param {number} id
+     * @param {number} width
+     * @param {number} height
+     * @param {Uint8Array | number[]} rgba
+     */
+    upload_car_base_rgba_linear(id, width, height, rgba) {
+        const val2 = +id;
+        const val3 = +width;
+        const val4 = +height;
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_upload_car_base_rgba_linear(this.__wbg_ptr, val2, val3, val4, ptr0, len0);
+    }
+    /**
+     * @param {number} id
+     * @param {number} width
+     * @param {number} height
+     * @param {Uint8Array | number[]} rgba
+     */
+    upload_car_base_rgba_texture(id, width, height, rgba) {
+        const val2 = +id;
+        const val3 = +width;
+        const val4 = +height;
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_upload_car_base_rgba_texture(this.__wbg_ptr, val2, val3, val4, ptr0, len0);
     }
     /**
      * @param {number} id

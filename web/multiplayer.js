@@ -1,19 +1,21 @@
 // Multiplayer WebSocket client + adaptive smooth interpolation buffer.
-// Binary pose packet v2 (58 bytes = v1 52 bytes + sender clock + sequence):
+// Binary pose packet v3 (62 bytes = v2 58 bytes + rpm + throttle + extraFlags):
 // [0] u8 type=1 | [1..3) u16 peerId | [3..7) f32 x | [7..11) f32 y | [11..15) f32 z
 // [15..19) f32 yaw | [19..23) f32 speed | [23..27) f32 brake | [27..31) f32 steer
 // [31..35) f32 pitch | [35..39) f32 roll | [39..43) f32 r | [43..47) f32 g
 // [47..51) f32 b | [51] u8 flags | [52..56) u32 senderMs (performance.now, wraps)
-// | [56..58) u16 seq  (total 58 bytes; 52-byte v1 still accepted for old clients)
+// | [56..58) u16 seq | [58..60) u16 rpm | [60] u8 throttleU8 | [61] u8 extraFlags
+// (total 62 bytes; 58-byte v2 and 52-byte v1 still accepted for old clients)
 
-const INTERP_DELAY_DEFAULT_MS = 65;
-const INTERP_DELAY_MIN_MS = 30;
-const INTERP_DELAY_MAX_MS = 120;
+const INTERP_DELAY_DEFAULT_MS = 95;
+const INTERP_DELAY_MIN_MS = 85;
+const INTERP_DELAY_MAX_MS = 165;
 const STALE_TIMEOUT_MS = 3000;
 const SEND_INTERVAL_MS = 16; // 60 Hz nominal
 const SEND_INTERVAL_CONGESTED_MS = 33; // fall back to 30 Hz when the socket backs up
 const SEND_CONGESTION_BYTES = 8192; // ws.bufferedAmount above this => congested
-const PACKET_BYTES = 58; // v2 size
+const PACKET_BYTES = 62; // v3 size
+const PACKET_BYTES_V2 = 58; // v2 size (sender clock + seq), still accepted on receive
 const PACKET_BYTES_V1 = 52; // legacy size, still accepted on receive
 const RECONNECT_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
 const BACKGROUND_TRIM_KEEP = 1; // samples kept per peer when the tab returns
@@ -72,6 +74,7 @@ export class MultiplayerClient {
     this.buffers = new Map(); // id -> Array<{ t, x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags }>
     this.peerClocks = new Map(); // id -> { lastRaw, unwrapped, lastSeq, offsetMs, hasSeq }
     this.corrections = new Map(); // id -> { dx, dy, dz, t0 } dead-reckoning reconcile offset
+    this.peerAudio = new Map(); // id -> { rpm, throttle } interpolated audio state per remote peer
     this.interpDelayMs = INTERP_DELAY_DEFAULT_MS;
     this._jitterMs = 4;
     this.reconnecting = false;
@@ -219,6 +222,7 @@ export class MultiplayerClient {
     this.buffers.clear();
     this.peerClocks.clear();
     this.corrections.clear();
+    this.peerAudio.clear();
     this.interpDelayMs = INTERP_DELAY_DEFAULT_MS;
     this._jitterMs = 4;
     this._clearTrafficState();
@@ -535,7 +539,7 @@ export class MultiplayerClient {
     };
   }
 
-  sendPose(now, x, y, z, yaw, speed, brake, steer = 0, pitch = 0, roll = 0, color = [0.9, 0.9, 0.95], flags = 0) {
+  sendPose(now, x, y, z, yaw, speed, brake, steer = 0, pitch = 0, roll = 0, color = [0.9, 0.9, 0.95], flags = 0, rpm = 900, throttle = 0, extraFlags = 0) {
     if (!this.roomCode || this.ws?.readyState !== WebSocket.OPEN) return;
     // Tıkanık sokette 60 Hz ısrar etmek kuyruğu şişirir; eşiğin üstünde 30 Hz'e in.
     const congested = typeof this.ws.bufferedAmount === "number" && this.ws.bufferedAmount > SEND_CONGESTION_BYTES;
@@ -561,6 +565,9 @@ export class MultiplayerClient {
     v.setUint32(52, now >>> 0, true); // gönderen saati (u32 ms, sarmalı)
     this._seq = (this._seq + 1) & 0xffff;
     v.setUint16(56, this._seq, true);
+    v.setUint16(58, Math.max(0, Math.min(12000, Math.round(rpm))), true);
+    v.setUint8(60, Math.max(0, Math.min(255, Math.round(Math.max(0, Math.min(1, throttle)) * 255))));
+    v.setUint8(61, extraFlags & 0xff);
     this.ws.send(this._sendBuf);
   }
 
@@ -574,6 +581,7 @@ export class MultiplayerClient {
         this.buffers.delete(id);
         this.peerClocks.delete(id);
         this.corrections.delete(id);
+        this.peerAudio.delete(id);
       }
     }
     let count = 0;
@@ -588,7 +596,7 @@ export class MultiplayerClient {
       if (id === this.selfId || buf.length === 0) continue;
       const latest = buf[buf.length - 1];
       while (buf.length >= 2 && buf[1].t <= renderTime) buf.shift();
-      let x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags;
+      let x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags, rpm, throttle;
       if (buf.length >= 2 && buf[0].t <= renderTime && buf[1].t >= renderTime) {
         const a = buf[0], c = buf[1];
         const span = Math.max(1, c.t - a.t);
@@ -603,41 +611,60 @@ export class MultiplayerClient {
         steer = lerp(a.steer, c.steer);
         pitch = lerp(a.pitch, c.pitch);
         roll = lerp(a.roll, c.roll);
+        // Mixed v2/v3 history: legacy samples use -1 sentinel. Never lerp
+        // that sentinel into real engine data; keep whichever real sample exists.
+        rpm = a.rpm < 0 ? c.rpm : (c.rpm < 0 ? a.rpm : lerp(a.rpm, c.rpm));
+        throttle = a.throttle < 0 ? c.throttle : (c.throttle < 0 ? a.throttle : lerp(a.throttle, c.throttle));
         r = c.r; g = c.g; b = c.b; flags = c.flags;
       } else if (buf.length >= 2 && renderTime < buf[0].t) {
         // Geçmiş yetersiz (yeni katılım/ışınlanma sonrası): öne atlamak yerine en eski örnekte bekle.
         const a = buf[0];
         x = a.x; y = a.y; z = a.z; yaw = a.yaw; speed = a.speed; brake = a.brake; steer = a.steer;
         pitch = a.pitch; roll = a.roll; r = a.r; g = a.g; b = a.b; flags = a.flags;
+        rpm = a.rpm; throttle = a.throttle;
       } else {
-        // Kısa kesintide ileri tahmin (max 500 ms). Paket native koordinatta: ileri = (+sin(yaw), +cos(yaw))
+        // Kısa kesintide ileri tahmin (max 200 ms). Paket native koordinatta: ileri = (+sin(yaw), +cos(yaw))
         // (dünya x'i render'da native x'in negatifidir; heading = atan2(f16, f18)).
-        const dt = Math.min(0.5, Math.max(0, (renderTime - latest.t) / 1000));
-        x = latest.x + Math.sin(latest.yaw) * latest.speed * dt;
+        // Geri viteste hız işaretlidir: işaretsiz speed ile ileri extrapolate etme.
+        const reverse = (latest.flags & 4) !== 0;
+        const signedSpeed = reverse ? -Math.abs(latest.speed) : Math.abs(latest.speed);
+        const dt = Math.min(0.20, Math.max(0, (renderTime - latest.t) / 1000));
+        const brakeDamp = Math.max(0.25, 1 - (latest.brake || 0) * dt * 2.5);
+        x = latest.x + Math.sin(latest.yaw) * signedSpeed * brakeDamp * dt;
         y = latest.y;
-        z = latest.z + Math.cos(latest.yaw) * latest.speed * dt;
+        z = latest.z + Math.cos(latest.yaw) * signedSpeed * brakeDamp * dt;
         yaw = latest.yaw;
         speed = latest.speed;
         brake = latest.brake;
         steer = latest.steer;
         pitch = latest.pitch;
         roll = latest.roll;
+        rpm = latest.rpm;
+        throttle = latest.throttle;
         r = latest.r; g = latest.g; b = latest.b; flags = latest.flags;
       }
-      // Yeni paket sonrası ani sıçrama yerine ~100 ms yumuşak toparlanma:
+      // Yeni paket sonrası ani sıçrama yerine ~200 ms yumuşak toparlanma:
       // alımda hesaplanan (tahmin - gerçek) farkı üstel sönümle ekle.
       const corr = this.corrections.get(id);
       if (corr) {
-        const k = Math.exp(-(now - corr.t0) / 100);
-        if (k < 0.02) this.corrections.delete(id);
+        const k = Math.exp(-(now - corr.t0) / 200);
+        if (k < 0.02 || now - corr.t0 >= 200) this.corrections.delete(id);
         else { x += corr.dx * k; y += corr.dy * k; z += corr.dz * k; }
       }
+      this.peerAudio.set(id, { rpm, throttle });
       out[o++] = x; out[o++] = y; out[o++] = z; out[o++] = yaw;
       out[o++] = speed; out[o++] = brake; out[o++] = steer; out[o++] = pitch;
       out[o++] = roll; out[o++] = r; out[o++] = g; out[o++] = b;
       out[o++] = flags; out[o++] = id;
     }
     return out;
+  }
+
+  // Interpolated remote-engine audio state for one peer, or null when unknown.
+  // rpm/throttle are -1 for legacy (v1/v2) peers that do not send them.
+  // Output stride of sampleRemoteArray stays 14 floats; audio rides side-channel here.
+  getPeerAudio(peerId) {
+    return this.peerAudio.get(peerId) ?? null;
   }
 
   _handleTrafficSnapshot(data) {
@@ -760,11 +787,11 @@ export class MultiplayerClient {
         return;
       }
       if (pktType !== 1) return;
-      if (data.byteLength !== PACKET_BYTES && data.byteLength !== PACKET_BYTES_V1) return;
+      if (data.byteLength !== PACKET_BYTES && data.byteLength !== PACKET_BYTES_V2 && data.byteLength !== PACKET_BYTES_V1) return;
       const v = new DataView(data);
       const id = v.getUint16(1, true);
       if (id === this.selfId) return;
-      const isV2 = data.byteLength === PACKET_BYTES;
+      const isV2 = data.byteLength === PACKET_BYTES || data.byteLength === PACKET_BYTES_V2;
       const arrival = performance.now();
       let sampleT = arrival;
       if (isV2) {
@@ -806,10 +833,10 @@ export class MultiplayerClient {
         clk.lastArrival = arrival;
         clk.lastUnwrapped = clk.unwrapped;
         sampleT = clk.unwrapped + clk.offsetMs;
-        // Uyarlanabilir enterpolasyon gecikmesi: 30..120 ms, yavaş artar yavaş düşer.
-        const target = Math.min(INTERP_DELAY_MAX_MS, Math.max(INTERP_DELAY_MIN_MS, 25 + this._jitterMs * 3));
-        if (target > this.interpDelayMs) this.interpDelayMs = Math.min(target, this.interpDelayMs + 1.0);
-        else this.interpDelayMs = Math.max(target, this.interpDelayMs - 0.15);
+        // Uyarlanabilir enterpolasyon gecikmesi: 85..165 ms, hızlı artar yavaş düşer.
+        const target = Math.min(INTERP_DELAY_MAX_MS, Math.max(INTERP_DELAY_MIN_MS, 75 + this._jitterMs * 3.5));
+        if (target > this.interpDelayMs) this.interpDelayMs = Math.min(target, this.interpDelayMs + 3.5);
+        else this.interpDelayMs = Math.max(target, this.interpDelayMs - 0.12);
       }
       const sample = {
         t: sampleT,
@@ -826,6 +853,8 @@ export class MultiplayerClient {
         g: v.getFloat32(43, true),
         b: v.getFloat32(47, true),
         flags: v.getUint8(51),
+        rpm: data.byteLength >= PACKET_BYTES ? v.getUint16(58, true) : -1,
+        throttle: data.byteLength >= PACKET_BYTES ? v.getUint8(60) / 255 : -1,
       };
       let buf = this.buffers.get(id);
       if (!buf) { buf = []; this.buffers.set(id, buf); }
@@ -849,15 +878,17 @@ export class MultiplayerClient {
           if (sample.t <= tail.t) sample.t = tail.t + 0.5;
         }
         // Dead-reckoning uzlaşması: örnekleme anı son örneği çoktan geçtiyse
-        // (tahminle gidiyorduk), (tahmin - gerçek) farkını ~100 ms'de sönümlenecek
+        // (tahminle gidiyorduk), (tahmin - gerçek) farkını ~200 ms'de sönümlenecek
         // düzeltme olarak sakla; ani sıçrama olmaz.
         if (tail) {
           const rt = arrival - this.interpDelayMs;
           if (rt >= sample.t - 5 && sample.t > tail.t) {
             const dt = (sample.t - tail.t) / 1000;
             if (dt > 0.02 && dt < 1.0) {
-              const px = tail.x + Math.sin(tail.yaw) * tail.speed * dt;
-              const pz = tail.z + Math.cos(tail.yaw) * tail.speed * dt;
+              const tailReverse = (tail.flags & 4) !== 0;
+              const tailSignedSpeed = tailReverse ? -Math.abs(tail.speed) : Math.abs(tail.speed);
+              const px = tail.x + Math.sin(tail.yaw) * tailSignedSpeed * dt;
+              const pz = tail.z + Math.cos(tail.yaw) * tailSignedSpeed * dt;
               const cx = px - sample.x, cz = pz - sample.z;
               if (Math.abs(cx) + Math.abs(cz) > 0.05 && Math.abs(cx) + Math.abs(cz) < 12) {
                 this.corrections.set(id, { dx: cx, dy: 0, dz: cz, t0: arrival });
@@ -907,6 +938,7 @@ export class MultiplayerClient {
       this.buffers.delete(msg.id);
       this.peerClocks.delete(msg.id);
       this.corrections.delete(msg.id);
+      this.peerAudio.delete(msg.id);
       this.peersMeta.clear();
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
       if (msg.settings) {

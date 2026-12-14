@@ -74,6 +74,22 @@ async function decodeExactRGBA(blob) {
   }
 }
 
+async function decodeCarRGBA(blob) {
+  const bmp = await createImageBitmap(blob);
+  try {
+    const maxD = 4096;
+    const scale = Math.min(1, maxD / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    const oc = new OffscreenCanvas(w, h);
+    const ctx = oc.getContext("2d");
+    ctx.drawImage(bmp, 0, 0, w, h);
+    return { width: w, height: h, data: ctx.getImageData(0, 0, w, h).data };
+  } finally {
+    bmp.close();
+  }
+}
+
 
 async function uploadImages(engine, assets, parsed, skinId) {
   const images = JSON.parse(parsed.images_json());
@@ -82,29 +98,42 @@ async function uploadImages(engine, assets, parsed, skinId) {
     const imgIdx = image.index;
     const stem = image.name?.split("/").pop().replace(/\.[^.]+$/, "").toLowerCase();
     const override = stem ? overrides?.[stem] : null;
+    const originalBlob = new Blob([parsed.image_bytes(k)], { type: image.mime || "image/webp" });
     let blob;
+    let hasLocalOverride = false;
     if (override) {
       const replaced = await fetch(override).catch(() => null);
-      if (replaced?.ok) blob = await replaced.blob();
+      if (replaced?.ok) {
+        blob = await replaced.blob();
+        hasLocalOverride = true;
+      }
     }
-    if (!blob) blob = new Blob([parsed.image_bytes(k)], { type: image.mime || "image/webp" });
+    if (!blob) blob = originalBlob;
+    if (hasLocalOverride) {
+      try {
+        if (image.srgb) engine.mark_car_local_skin_override(imgIdx);
+        if (image.linear) engine.mark_car_local_skin_override(imgIdx + 4000);
+        // AOBODY3 is only used by the body-decal slot, whose correct missing-peer
+        // behavior is transparent flat paint; keeping its huge 4K base copy wastes VRAM.
+        if (stem !== "aobody3") {
+          const base = (stem === "int_cage_ao" || stem === "ext_ao")
+            ? await decodeOpaqueAO(originalBlob).catch(() => null)
+            : null;
+          const exact = await decodeExactRGBA(originalBlob).catch(() => null);
+          const decoded = base ?? exact ?? await decodeCarRGBA(originalBlob);
+          if (image.srgb) engine.upload_car_base_rgba_texture(imgIdx, decoded.width, decoded.height, decoded.data);
+          if (image.linear) engine.upload_car_base_rgba_linear(imgIdx + 4000, decoded.width, decoded.height, decoded.data);
+        }
+      } catch {}
+    }
     if (!override && (stem === "int_cage_ao" || stem === "ext_ao")) {
       const ao = await decodeOpaqueAO(blob).catch(() => null);
       if (ao) { engine.upload_car_rgba_texture(imgIdx, ao.width, ao.height, ao.data); return; }
     }
     try {
-      const bmp = await createImageBitmap(blob);
-      const maxD = 4096; // referans dokuları küçültmez; R35'te yalnız AOBODY3 4096²
-      const scale = Math.min(1, maxD / Math.max(bmp.width, bmp.height));
-      const w = Math.max(1, Math.round(bmp.width * scale));
-      const h = Math.max(1, Math.round(bmp.height * scale));
-      const oc = new OffscreenCanvas(w, h);
-      const ctx = oc.getContext("2d");
-      ctx.drawImage(bmp, 0, 0, w, h);
-      const data = ctx.getImageData(0, 0, w, h).data;
-      bmp.close();
-      if (image.srgb) engine.upload_car_rgba_texture(imgIdx, w, h, data);
-      if (image.linear) engine.upload_car_rgba_linear(imgIdx + 4000, w, h, data);
+      const decoded = await decodeCarRGBA(blob);
+      if (image.srgb) engine.upload_car_rgba_texture(imgIdx, decoded.width, decoded.height, decoded.data);
+      if (image.linear) engine.upload_car_rgba_linear(imgIdx + 4000, decoded.width, decoded.height, decoded.data);
     } catch {}
   }));
 }
@@ -139,13 +168,13 @@ export async function ensureRemoteSkin(engine, skinId) {
       const override = overrides[stem];
       if (!override) continue;
       jobs.push((async () => {
-        const replaced = await fetch(override).catch(() => null);
-        if (!replaced?.ok) return;
+        const replaced = await fetch(override);
+        if (!replaced.ok) throw new Error(`Remote skin texture fetch failed: ${stem} (${replaced.status})`);
         const blob = await replaced.blob();
         let w, h, data;
         if (stem === "ext_ao") {
-          const ao = await decodeOpaqueAO(blob).catch(() => null);
-          if (!ao) return;
+          const ao = await decodeOpaqueAO(blob);
+          if (!ao) throw new Error(`Remote skin AO decode failed: ${stem}`);
           w = ao.width;
           h = ao.height;
           data = ao.data;
@@ -171,7 +200,7 @@ export async function ensureRemoteSkin(engine, skinId) {
               data = ctx.getImageData(0, 0, w, h).data;
               bmp.close();
             } catch {
-              return;
+              throw new Error(`Remote skin texture decode failed: ${stem}`);
             }
           }
         }
@@ -179,6 +208,9 @@ export async function ensureRemoteSkin(engine, skinId) {
         if (image.linear) engine.upload_remote_skin_rgba(skinId, image.index + 4000, w, h, data, true);
       })());
     }
+    // `Promise.all([])` anında çözülür; sıfır override'lı skinler (örn.
+    // red-2) yine build edilir. Gerçek upload hatasında build'i işaretleme:
+    // sonraki skin isteği başarısız dokuları yeniden deneyebilsin.
     await Promise.all(jobs);
     engine.build_remote_skin(skinId);
   })();

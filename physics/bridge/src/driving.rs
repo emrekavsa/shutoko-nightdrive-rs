@@ -848,6 +848,70 @@ pub fn drive_traffic_register(slot: usize, vertex_words: usize) -> i32 {
     })
 }
 
+/// Register a remote player with this session's actual car collider. Remote
+/// players are always the same R35 as the local car, so borrowing the first
+/// traffic profile here gives them the wrong hull (and can create large,
+/// invisible collision gaps). Keep the collider's model-to-body transform.
+#[no_mangle]
+pub fn drive_remote_register(slot: usize) -> i32 {
+    DRIVE.with(|state| {
+        let mut state = state.borrow_mut();
+        let Driving { car, traffic, traffic_box, .. } = &mut *state;
+        let Some((c, entry)) = car.as_mut().zip(traffic.get_mut(slot)) else { return 0 };
+        if entry.is_some() { return 1; }
+        let Some(mesh) = c.car.colliders.mesh.as_ref() else { return 0 };
+        if mesh.vertices.len() < 3 || mesh.indices.len() < 3 { return 0; }
+
+        // The mesh vertices are in model space. Bounds for the host-side
+        // contact backstop must use the same model-to-body transform as the
+        // native triangle collider below.
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for v in &mesh.vertices {
+            let p = [v[0], v[1], v[2]];
+            for axis in 0..3 {
+                let q = p[0] * mesh.matrix.m[0][axis]
+                    + p[1] * mesh.matrix.m[1][axis]
+                    + p[2] * mesh.matrix.m[2][axis]
+                    + mesh.matrix.m[3][axis];
+                if !q.is_finite() { return 0; }
+                lo[axis] = lo[axis].min(q);
+                hi[axis] = hi[axis].max(q);
+            }
+        }
+        let bounds = TrafficBox {
+            centre: [(lo[0] + hi[0]) * 0.5, (lo[2] + hi[2]) * 0.5],
+            half: [(hi[0] - lo[0]) * 0.5, (hi[2] - lo[2]) * 0.5],
+            y: [lo[1], hi[1]],
+            ..TrafficBox::default()
+        };
+        if bounds.half.iter().any(|v| !v.is_finite() || *v <= 0.0)
+            || bounds.y.iter().any(|v| !v.is_finite())
+        {
+            return 0;
+        }
+
+        let body = c.car.core.create_rigid_body();
+        let geom = c.car.core.add_mesh_collider(
+            body,
+            mesh.vertices.clone(),
+            mesh.indices.clone(),
+            &mesh.matrix,
+            category::REMOTE_CAR,
+            category::CAR,
+            1024 + slot as u32,
+        );
+        let rigid = c.car.core.world.body_mut(body.id);
+        rigid.inv_mass = 0.0;
+        rigid.inv_i.fill(0.0);
+        c.car.core.set_auto_disable(body, false);
+        traffic_box[slot] = bounds;
+        *entry = Some((body, geom));
+        set_traffic_active(&mut c.car.core, body, geom, false);
+        1
+    })
+}
+
 fn set_traffic_active(core: &mut rustyac_physics::car::body::PhysicsCore, body: RigidBody, geom: GeomId, active: bool) {
     let flags = &mut core.world.collision.geom_mut(geom).gflags;
     if active { *flags |= GEOM_ENABLED; } else { *flags &= !GEOM_ENABLED; }
@@ -1279,6 +1343,72 @@ mod crash_tests {
         upload[..FLEET_V.len()].copy_from_slice(&FLEET_V);
         upload[FLEET_V.len()..].copy_from_slice(&FLEET_I);
         assert_eq!(drive_traffic_register(slot, FLEET_V.len()), 1);
+    }
+    #[test]
+    fn remote_shape_reuses_exact_player_r35_collider_and_hits_it() {
+        flat_long();
+        let slot = 63;
+        assert_eq!(drive_remote_register(slot), 1, "remote must clone the loaded R35 collider");
+
+        // The remote backstop box must be derived from the same transformed
+        // collider mesh, not from a traffic profile or a hand-authored hull.
+        DRIVE.with(|s| {
+            let s = s.borrow();
+            let c = &s.car.as_ref().unwrap().car;
+            let mesh = c.colliders.mesh.as_ref().unwrap();
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for v in &mesh.vertices {
+                for axis in 0..3 {
+                    let q = v[0] * mesh.matrix.m[0][axis]
+                        + v[1] * mesh.matrix.m[1][axis]
+                        + v[2] * mesh.matrix.m[2][axis]
+                        + mesh.matrix.m[3][axis];
+                    lo[axis] = lo[axis].min(q);
+                    hi[axis] = hi[axis].max(q);
+                }
+            }
+            let b = s.traffic_box[slot];
+            assert!((b.centre[0] - (lo[0] + hi[0]) * 0.5).abs() < 1e-5);
+            assert!((b.centre[1] - (lo[2] + hi[2]) * 0.5).abs() < 1e-5);
+            assert!((b.half[0] - (hi[0] - lo[0]) * 0.5).abs() < 1e-5);
+            assert!((b.half[1] - (hi[2] - lo[2]) * 0.5).abs() < 1e-5);
+            assert!((b.y[0] - lo[1]).abs() < 1e-5 && (b.y[1] - hi[1]).abs() < 1e-5);
+        });
+
+        let start = player_position();
+        for _ in 0..200 { drive_step(1, 0); }
+        let moved = player_position();
+        let dx = moved.x - start.x;
+        let dz = moved.z - start.z;
+        let len = (dx * dx + dz * dz).sqrt().max(1e-3);
+        let (fx, fz) = (dx / len, dz / len);
+        let yaw = fx.atan2(fz);
+        let mut remote_x = moved.x + fx * 35.0;
+        let mut remote_z = moved.z + fz * 35.0;
+        let mut contact_count = 0;
+        let mut passed = 0.0f32;
+        for step in 0..5000 {
+            drive_step(1, 0);
+            if step % 5 == 0 {
+                drive_traffic_pose(slot, remote_x, start.y, remote_z, yaw + std::f32::consts::PI, 0.0, 0.0);
+            }
+            let (events, _) = contact_events();
+            contact_count += events;
+            let p = player_position();
+            let along = (p.x - remote_x) * fx + (p.z - remote_z) * fz;
+            let lateral = ((p.x - remote_x) * fz - (p.z - remote_z) * fx).abs();
+            if along > passed && lateral < 0.7 { passed = along; }
+            if along > 2.5 && lateral < 0.7 { break; }
+            if along > 8.0 { break; }
+            // Move the kinematic R35 forward on the same line, matching a
+            // slow remote update stream without using any traffic profile.
+            if step % 5 == 4 {
+                remote_x += fx * 0.015;
+                remote_z += fz * 0.015;
+            }
+        }
+        assert!(contact_count > 0, "player must contact the remote R35 collider");
+        assert!(passed < 1.0, "player passed through remote R35 (along={passed})");
     }
     fn player_position() -> Vec3f {
         DRIVE.with(|s| { let s = s.borrow(); let c = &s.car.as_ref().unwrap().car; c.core.get_position(c.body) })

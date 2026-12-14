@@ -5,7 +5,7 @@ use shutoko_physics_bridge::{
     drive_car_pack_apply, drive_car_pack_buffer,
     driving::{
         drive_condition, drive_config, drive_engine_throttle, drive_init, drive_state_len, drive_state_ptr,
-        drive_step, drive_step_gamepad, drive_traffic_buffer, drive_traffic_disable,
+        drive_step, drive_step_gamepad, drive_traffic_buffer, drive_traffic_disable, drive_remote_register,
         drive_traffic_impacts_clear, drive_traffic_impacts_ptr, drive_traffic_pose,
         drive_traffic_register, drive_traffic_velocity, track_ray_distance, track_ray_height, track_begin, track_buffer, track_end, track_spawn,
         track_drop_tile, track_tile_mesh, track_use_tile,
@@ -58,16 +58,56 @@ fn still_gate(speed: f32, side: f32, vertical: f32, yaw_rate: f32, gas: f32) -> 
         && !(gas > 0.05)
 }
 
-/// Çarpışma için uzak oyuncu duruşu (native koordinat, zemin seviyesinde taban).
+/// Çarpışma için uzak oyuncu duruşu (native koordinat; konum Y'si fizik CoG).
 #[derive(Clone, Copy)]
 pub struct RemoteBody {
     pub position: Vec3,
     pub yaw: f32,
     pub pitch: f32,
     pub speed: f32,
+    /// İşaretli hız: geri viteste `-speed.abs()`, aksi halde `+speed.abs()`.
+    /// Trafik gövde hızı (`drive_traffic_velocity`) ve tekerlek dönüş yönü için kullanılır.
+    pub signed_speed: f32,
 }
 
-#[derive(Clone, Debug, Default)]
+/// Uzak oyuncu işaretli hızı: geri viteste negatif, aksi halde pozitif.
+pub fn remote_signed_speed(speed: f32, reverse: bool) -> f32 {
+    if reverse {
+        -speed.abs()
+    } else {
+        speed.abs()
+    }
+}
+
+/// R35 fizik gövdesinin dünya hızı. Bridge `grade * heading` matrisinin
+/// `-row2 * speed` hesabıyla eşleşir (R35 ileri ekseni model uzayında `-Z`).
+pub fn remote_velocity(yaw: f32, pitch: f32, signed_speed: f32) -> Vec3 {
+    if !yaw.is_finite() || !pitch.is_finite() || !signed_speed.is_finite() {
+        return Vec3::ZERO;
+    }
+    let (sy, cy) = yaw.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    Vec3::new(-sy * cp * signed_speed, sp * signed_speed, -cy * cp * signed_speed)
+}
+
+/// Direksiyon kolon açısından (radyan) yol tekeri açısı (radyan).
+/// `450° kolon -> ~30° teker` (`/ steer_ratio`, `±0.62 rad` kapı).
+pub fn road_steer_from_column(column_rad: f32, steer_ratio: f32) -> f32 {
+    // RustyAC: hub +Y dönüşü kolon işaretiyle aynı yöndedir (STEER_SIGN = +1).
+    (column_rad / steer_ratio.max(10.0)).clamp(-0.62, 0.62)
+}
+
+/// Fizik CoG (`body`) → görsel taban (`graphics`) dikey ofseti (yalnız Y).
+/// Canlı süspansiyon zıplamasını uzak arabalara sızdırmamak için önbelleğe alınır.
+pub fn clamp_gfx_y_offset(y: f32) -> f32 {
+    if y.is_finite() {
+        y.clamp(-0.85, -0.25)
+    } else {
+        -0.55
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct DriveTelemetry {
     pub native_pos: Vec3,
     pub speed_mps: f32,
@@ -105,6 +145,46 @@ pub struct DriveTelemetry {
     pub body_matrix: Mat4,
     /// drive-physics.js `wheels[i].rotation`: açısal hızın her fizik adımında (PHYSICS_STEP) biriktirilmesi.
     pub wheel_rotation: [f32; 4],
+    /// RustyAC `car.steer_ratio` (f[33]): kolon → yol tekeri oranı (varsayılan 14.8).
+    pub steer_ratio: f32,
+}
+
+impl Default for DriveTelemetry {
+    fn default() -> Self {
+        Self {
+            native_pos: Vec3::ZERO,
+            speed_mps: 0.0,
+            side_speed_mps: 0.0,
+            local_vertical_speed: 0.0,
+            neck_ground: [0., 1., 0.],
+            acc_g: [0.0; 3],
+            steer_norm: 0.0,
+            yaw_rate: 0.0,
+            rpm: 0.0,
+            gear: 0,
+            heading: 0.0,
+            body_pitch: 0.0,
+            body_roll: 0.0,
+            steer_angle: 0.0,
+            brake_pedal: 0.0,
+            throttle: 0.0,
+            turbo: 0.0,
+            gas_pedal: 0.0,
+            fuel: 0.0,
+            shifting: false,
+            graphics_matrix: Mat4::IDENTITY,
+            rear_axle: None,
+            upright: true,
+            wheels: [[0.0; 6]; 4],
+            limiter_active: false,
+            brake_lock: 0.0,
+            lateral_acceleration: 0.0,
+            wheel_hub: [Mat4::IDENTITY; 4],
+            body_matrix: Mat4::IDENTITY,
+            wheel_rotation: [0.0; 4],
+            steer_ratio: 14.8,
+        }
+    }
 }
 
 // Compare to the last supported road height, not sea level (underground roads).
@@ -199,17 +279,6 @@ pub struct PhysicsWorld {
     pub traffic_collision: bool,
 }
 
-/// Trafik profili henüz yüklenmediyken (trafik kapalı / filo inmeden) uzak araç
-/// çarpışmasız kalmasın diye R35 ölçüsünde yedek kutu (~1.9 x 4.72 m, h 0.12..1.35).
-const REMOTE_FALLBACK_VERTICES: [f32; 24] = [
-    -0.95, 0.12, -2.36, 0.95, 0.12, -2.36, 0.95, 1.35, -2.36, -0.95, 1.35, -2.36,
-    -0.95, 0.12, 2.36, 0.95, 0.12, 2.36, 0.95, 1.35, 2.36, -0.95, 1.35, 2.36,
-];
-const REMOTE_FALLBACK_INDICES: [f32; 36] = [
-    0.0, 2.0, 1.0, 0.0, 3.0, 2.0, 4.0, 5.0, 6.0, 4.0, 6.0, 7.0,
-    0.0, 4.0, 7.0, 0.0, 7.0, 3.0, 1.0, 2.0, 6.0, 1.0, 6.0, 5.0,
-    3.0, 7.0, 6.0, 3.0, 6.0, 2.0, 0.0, 1.0, 5.0, 0.0, 5.0, 4.0,
-];
 /// Ağ gecikmeli teleport patlaması: tek karede bu mesafeden fazla sıçrayan uzak
 /// gövde önce kapatılıp yeniden yerleştirilir (temas artığı kalmaz).
 const REMOTE_TELEPORT_DIST2: f32 = 8.0 * 8.0;
@@ -280,32 +349,13 @@ impl PhysicsWorld {
                 near[slot] = true;
             });
         }
-        // Uzak gövdeler: profil varsa onu kullan, yoksa (trafik kapalı/filo
-        // inmeden) R35 ölçüsünde yedek kutuyla kaydet — çarpışma hiç kaybolmaz.
+        // Uzak oyuncular yerel R35 ile aynı fizik collider'ını kullanır. Trafik
+        // profilinden veya tahmini kutudan şekil alma geniş temas boşluğu üretirdi.
         if self.player_collision {
             for (i, remote) in remotes.iter().take(11).enumerate() {
                 let slot = Self::REMOTE_SLOT_BASE + 1 + i;
                 if !self.traffic_shapes[slot] {
-                    let (vertices, indices): (&[f32], &[f32]) =
-                        match traffic.profiles.first() {
-                            Some(p)
-                                if !p.shape_vertices.is_empty()
-                                    && !p.shape_indices.is_empty() =>
-                            {
-                                (&p.shape_vertices, &p.shape_indices)
-                            }
-                            _ => (&REMOTE_FALLBACK_VERTICES, &REMOTE_FALLBACK_INDICES),
-                        };
-                    let pointer = drive_traffic_buffer(vertices.len() + indices.len());
-                    if pointer.is_null() {
-                        break;
-                    }
-                    let upload = unsafe {
-                        std::slice::from_raw_parts_mut(pointer, vertices.len() + indices.len())
-                    };
-                    upload[..vertices.len()].copy_from_slice(vertices);
-                    upload[vertices.len()..].copy_from_slice(indices);
-                    if drive_traffic_register(slot, vertices.len()) == 0 {
+                    if drive_remote_register(slot) == 0 {
                         continue;
                     }
                     self.traffic_shapes[slot] = true;
@@ -317,11 +367,22 @@ impl PhysicsWorld {
                         drive_traffic_disable(slot);
                     }
                 }
+                // Uzak pozun y'si doğrudan R35 fizik CoG'sidir; gerçek collider'ın
+                // mesh.matrix'i gövdeye göre taban ofsetini zaten içerir.
                 let p = remote.position;
                 let yaw = if remote.yaw.is_finite() { remote.yaw } else { 0.0 };
                 let pitch = if remote.pitch.is_finite() { remote.pitch } else { 0.0 };
                 let speed = if remote.speed.is_finite() { remote.speed } else { 0.0 };
-                drive_traffic_pose(slot, p.x, p.y + 0.025, p.z, yaw, pitch, speed);
+                let signed = if remote.signed_speed.is_finite() {
+                    remote.signed_speed
+                } else {
+                    speed
+                };
+                drive_traffic_pose(slot, p.x, p.y, p.z, yaw, pitch, speed);
+                // `drive_traffic_pose` hızını, R35'in -Z ileri eksenine göre
+                // işaretli yatay ve eğim bileşenleriyle değiştir.
+                let velocity = remote_velocity(yaw, pitch, signed);
+                drive_traffic_velocity(slot, velocity.x, velocity.y, velocity.z);
                 near[slot] = true;
                 self.last_remote[i] = Some(p);
             }
@@ -638,6 +699,15 @@ impl PhysicsWorld {
         cols[14] += f[2];
 
         let old_side = self.telemetry.side_speed_mps;
+        let old_ratio = self.telemetry.steer_ratio;
+        // driving.rs `update_frame`: f[32] = steer_lock, f[33] = steer_ratio.
+        let new_ratio = if len > 33 && f[33].is_finite() && f[33] > 1.0 {
+            f[33]
+        } else if old_ratio.is_finite() && old_ratio > 1.0 {
+            old_ratio
+        } else {
+            14.8
+        };
         self.telemetry = DriveTelemetry {
             native_pos: Vec3::new(f[0], f[1], f[2]),
             speed_mps: f[5],
@@ -679,6 +749,7 @@ impl PhysicsWorld {
             }),
             wheel_rotation: self.wheel_rotation,
             body_matrix: Mat4::from_cols_array(&body),
+            steer_ratio: new_ratio,
         };
     }
 }
@@ -725,5 +796,55 @@ mod tests {
         // Başlatılmamış dünyada adım erken döner; bayrak korunur.
         world.step(0.016, 0, 0);
         assert!(world.config_dirty);
+    }
+
+    #[test]
+    fn remote_signed_speed_sign_matches_reverse_flag() {
+        assert_eq!(remote_signed_speed(12.5, false), 12.5);
+        assert_eq!(remote_signed_speed(12.5, true), -12.5);
+        assert_eq!(remote_signed_speed(0.0, true), 0.0);
+        // Hız zaten negatif gelse bile işaret bayrağa uyar.
+        assert_eq!(remote_signed_speed(-7.0, false), 7.0);
+        assert_eq!(remote_signed_speed(-7.0, true), -7.0);
+    }
+
+    #[test]
+    fn remote_velocity_matches_r35_forward_reverse_and_ramp_axes() {
+        let forward = remote_velocity(0.0, 0.0, 10.0);
+        assert_eq!(forward, Vec3::new(0.0, 0.0, -10.0));
+        let reverse = remote_velocity(0.0, 0.0, -10.0);
+        assert_eq!(reverse, Vec3::new(0.0, 0.0, 10.0));
+        let right_turn = remote_velocity(std::f32::consts::FRAC_PI_2, 0.0, 10.0);
+        assert!(right_turn.x < -9.99 && right_turn.z.abs() < 1e-4);
+        let uphill = remote_velocity(0.0, 0.2, 10.0);
+        assert!(uphill.y > 1.98 && uphill.z < -9.79);
+        assert_eq!(remote_velocity(f32::NAN, 0.0, 10.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn road_steer_scales_column_by_ratio() {
+        // 450° kolon -> ~30° yol tekeri (14.8 oran).
+        let column = 450.0_f32.to_radians();
+        let road = road_steer_from_column(column, 14.8);
+        assert!((road.to_degrees() - 30.4).abs() < 0.5, "got {road}");
+        assert_eq!(road_steer_from_column(0.0, 14.8), 0.0);
+        // Kapı: ±0.62 rad.
+        assert_eq!(road_steer_from_column(10.0, 14.8), 0.62);
+        assert_eq!(road_steer_from_column(-10.0, 14.8), -0.62);
+        // Bozuk oran alt sınırı (10.0) kullanır.
+        assert!(road_steer_from_column(column, 0.0).is_finite());
+    }
+
+    #[test]
+    fn gfx_y_offset_clamp_keeps_remote_wheels_grounded() {
+        assert_eq!(clamp_gfx_y_offset(-0.55), -0.55);
+        assert_eq!(clamp_gfx_y_offset(-2.0), -0.85);
+        assert_eq!(clamp_gfx_y_offset(0.5), -0.25);
+        assert_eq!(clamp_gfx_y_offset(f32::NAN), -0.55);
+    }
+
+    #[test]
+    fn telemetry_default_steer_ratio_is_r35() {
+        assert!((DriveTelemetry::default().steer_ratio - 14.8).abs() < 1e-6);
     }
 }

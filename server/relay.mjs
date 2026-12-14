@@ -155,7 +155,7 @@ function handleMessage(peer, opcode, payload) {
     return;
   }
   if (opcode === 0x2) {
-    // Binary state frame (52-byte v1 or 58-byte v2 with sender clock + seq):
+    // Binary state frame (62-byte v3, 58-byte v2 with sender clock + seq, or 52-byte v1):
     // stamp peer.id into bytes [1..3) and relay to room.
     // Binary traffic snapshot (type 3, host -> guests) and hit impulse (type 4, guest -> host)
     // are handled below before the pose path.
@@ -223,7 +223,7 @@ function handleMessage(peer, opcode, payload) {
       host.socket.write(encodeFrame(0x2, out));
       return;
     }
-    if (payload.length !== 52 && payload.length !== 58) return;
+    if (payload.length !== 52 && payload.length !== 58 && payload.length !== 62) return;
     if (!peer.spot || payload[0] !== 1) return;
     const position = [3, 7, 11].map(offset => payload.readFloatLE(offset));
     if (!position.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)) return;
@@ -383,7 +383,7 @@ server.on("upgrade", (req, socket) => {
     return;
   }
   ipCounts.set(ip, activeForIp + 1);
-  // 52 baytlık pozlar Nagle gecikmesine takılmasın; ölü bağlantıyı TCP seviyesinde de fark et.
+  // Poz paketleri Nagle gecikmesine takılmasın; ölü bağlantıyı TCP seviyesinde de fark et.
   socket.setNoDelay(true);
   socket.setKeepAlive(true, 15000);
   const accept = crypto.createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");

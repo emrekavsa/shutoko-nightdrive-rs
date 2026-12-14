@@ -510,7 +510,9 @@ async function main() {
     if (!v.every(Number.isFinite)) return null;
     return v.map(srgbToLinear);
   };
-  // skin.preview (or skins/<id>/AOBODY3.webp) dominant non-dark paint color, 16x16 offscreen sample.
+  // skin.preview dominant parlak/doymuş boya rengi, 16x16 offscreen örnek.
+  // Merkez ağırlıklı: köşelerdeki fon/zemin elenir; koyu ve gri pikseller
+  // sayılmaz (AOBODY3 asla örneklenmez: gri AO/dekal maskesidir, boya değil!).
   const sampleSkinImage = (src) => new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
@@ -521,10 +523,19 @@ async function main() {
         ctx.drawImage(img, 0, 0, 16, 16);
         const px = ctx.getImageData(0, 0, 16, 16).data;
         let r = 0, g = 0, b = 0, n = 0;
-        for (let i = 0; i < px.length; i += 4) {
-          if (px[i + 3] < 128) continue;
-          if (Math.max(px[i], px[i + 1], px[i + 2]) < 24) continue;
-          r += px[i]; g += px[i + 1]; b += px[i + 2]; n++;
+        for (let y = 0; y < 16; y++) {
+          for (let x = 0; x < 16; x++) {
+            const i = (y * 16 + x) * 4;
+            if (px[i + 3] < 128) continue;
+            // Merkezden uzak köşeler genelde fon: yarıçapı ~0.9'un üstünü ele.
+            const nx = (x / 15 - 0.5) * 2, ny = (y / 15 - 0.5) * 2;
+            if (nx * nx + ny * ny > 0.81) continue;
+            const pr = px[i], pg = px[i + 1], pb = px[i + 2];
+            const mx = Math.max(pr, pg, pb), mn = Math.min(pr, pg, pb);
+            if (mx < 40) continue; // karanlık zemin/gölge değil boya
+            if (mx - mn < 18) continue; // gri/beyaz fon değil doymuş boya
+            r += pr; g += pg; b += pb; n++;
+          }
         }
         if (!n) return resolve(null);
         resolve([r / n / 255, g / n / 255, b / n / 255].map(srgbToLinear));
@@ -535,21 +546,38 @@ async function main() {
   });
   const refreshSkinColor = (skinId) => {
     const skin = skinById.get(skinId);
-    const parsed = parseSkinHex(skin?.cmSkin?.carPaint?.color);
+    // carPaint.enabled === false ise color alanı güvenilmezdir
+    // (örn. red-2: devre dışı beyaz "#FFF7EFEF"!). Yalnız açıkken kullan.
+    const cp = skin?.cmSkin?.carPaint;
+    const parsed = (cp && cp.enabled !== false) ? parseSkinHex(cp?.color) : null;
     if (parsed) {
       activeSkinColor = parsed;
       skinColorCache.set(skinId, parsed);
       return Promise.resolve(parsed);
     }
+    // Devre dışı carPaint'te carPaint3 yedeğine bak (colors[0] öncelikli).
+    const cp3 = skin?.cmSkin?.carPaint3;
+    const parsed3 = parseSkinHex(cp3?.colors?.[0] ?? cp3?.color);
+    if (parsed3) {
+      activeSkinColor = parsed3;
+      skinColorCache.set(skinId, parsed3);
+      return Promise.resolve(parsed3);
+    }
     if (skinColorCache.has(skinId)) {
       activeSkinColor = skinColorCache.get(skinId);
       return Promise.resolve(activeSkinColor);
     }
-    const src = skin?.preview || skin?.overrides?.aobody3
-      || (skinId ? `/cars/bkxhm-nissan-gtr-21-rb-kit/skins/${skinId}/AOBODY3.webp` : null);
-    if (!src) return Promise.resolve(activeSkinColor);
+    // AOBODY3.webp asla örneklenmez (gri AO maskesi). Yalnız preview;
+    // örnek boş dönerse kırmızı tonlar için kırmızı, yoksa varsayılan.
+    const fallback = /^red/i.test(skinId ?? "") ? [0.72, 0.06, 0.06] : [0.07, 0.075, 0.09];
+    const src = skin?.preview || null;
+    if (!src) {
+      activeSkinColor = fallback;
+      skinColorCache.set(skinId, fallback);
+      return Promise.resolve(activeSkinColor);
+    }
     return sampleSkinImage(src).then((c) => {
-      const color = c ?? [0.07, 0.075, 0.09];
+      const color = c ?? fallback;
       skinColorCache.set(skinId, color);
       if ((skinSelect?.value ?? skinId) === skinId) activeSkinColor = color;
       return color;
@@ -694,12 +722,13 @@ async function main() {
     };
     syncPreview();
     sel.addEventListener("input", syncPreview);
-    sel.addEventListener("change", () => {
+    sel.addEventListener("change", async () => {
       syncPreview();
       try { localStorage.setItem("nightdrive-car-skin:bkxhm-nissan-gtr-21-rb-kit", sel.value); } catch {}
-      // Await the color refresh before broadcasting the skin id so peers
-      // never see the [0.07, 0.075, 0.09] fallback for a known skins.json color.
-      refreshSkinColor(sel.value).catch(() => {}).finally(() => mp.sendSkin(sel.value));
+      // Rengi ÖNCE tazele (activeSkinColor hemen güncellenir), SONRA skin id'yi
+      // yayınla; pose rengiyle skinId asla ayrışmaz.
+      try { await refreshSkinColor(sel.value); } catch {}
+      mp.sendSkin(sel.value);
     });
     $("garage-skin-row").hidden = false;
     // Liste açıldığında yakın seçeneklerin küçük resimlerini hazırla.
@@ -1632,8 +1661,10 @@ async function main() {
   document.addEventListener("visibilitychange", () => { if (document.hidden) { engine.clear_controls(); pauseGame(); } });
   window.addEventListener("keyup", (e) => engine.control_event(e.code, false));
 
-  // Uzak sürücülerin motor sesi: konumu yerel araç uzayına çevir, hızdan rpm/gaz tahmin et
-  // (pakette rpm yok). Render dünyası: x = oyuncu.x - uzak.x, z = oyuncu.z - uzak.z.
+  // Uzak sürücülerin motor sesi: konumu yerel araç uzayına çevir, varsa
+  // gerçek rpm/gaz telemetrisini kullan (rölanti + nötrde gaz sesiyle),
+  // yoksa hızdan rpm/gaz tahmin et (pakette rpm yok, legacy paket).
+  // Render dünyası: x = oyuncu.x - uzak.x, z = oyuncu.z - uzak.z.
   const REMOTE_GEAR_TOP_KMH = [62, 100, 140, 180, 225, 270];
   function buildRemoteAudio(remotes, localPos, localHeading) {
     if (!remotes || remotes.length < 14 || !Number.isFinite(localHeading)) return [];
@@ -1651,11 +1682,21 @@ async function main() {
       const ex = -1.1 * Math.sin(yaw), ez = -1.1 * Math.cos(yaw);
       const wx = dx + ex, wy = dy + 0.6, wz = dz + ez;
       const kmh = Math.abs(speed) * 3.6;
-      let gear = REMOTE_GEAR_TOP_KMH.findIndex((top) => kmh <= top * 0.92);
-      if (gear < 0) gear = REMOTE_GEAR_TOP_KMH.length - 1;
-      const rpm = Math.min(7600, Math.max(900, 900 + (kmh / REMOTE_GEAR_TOP_KMH[gear]) * 6200));
       const brake = remotes[i + 5];
-      const throttle = brake > 0.3 ? 0 : (kmh > 2 ? 0.55 : 0);
+      const peerId = remotes[i + 13];
+      const peerAud = typeof mp.getPeerAudio === "function" ? mp.getPeerAudio(peerId) : null;
+      let rpm, throttle;
+      if (peerAud && peerAud.rpm > 0) {
+        // Gerçek telemetri: rölantide sıcak VR38DETT dış bankası için
+        // en az 0.22 akustik yük, nötrde gazlayınca 1.0'a kadar.
+        rpm = Math.min(8500, Math.max(850, peerAud.rpm));
+        throttle = Math.max(0.22, Math.min(1, peerAud.throttle >= 0 ? peerAud.throttle : 0));
+      } else {
+        let gear = REMOTE_GEAR_TOP_KMH.findIndex((top) => kmh <= top * 0.92);
+        if (gear < 0) gear = REMOTE_GEAR_TOP_KMH.length - 1;
+        rpm = Math.min(7600, Math.max(900, 900 + (kmh / REMOTE_GEAR_TOP_KMH[gear]) * 6200));
+        throttle = brake > 0.3 ? 0.15 : (kmh > 2 ? 0.55 : 0.22);
+      }
       // FMOD 3B sönüme ek manuel sönüm: 25 m'de yarı, 160 m'de ~20'de 1 (kesim üstü zaten elenir).
       const gain = 1 / (1 + (dist / 25) * (dist / 25));
       out.push({
@@ -1859,7 +1900,7 @@ async function main() {
       wheel.locked = frameData[base + 4] > 0.5;
       wheel.ndSlip = frameData[base + 5];
     }
-    // Çok oyunculu: konum yayınla + uzak oyuncuları Rust'a ver (multiplayer.js 65 ms enterpolasyon).
+    // Çok oyunculu: konum yayınla + uzak oyuncuları Rust'a ver (multiplayer.js uyarlanabilir 85–165 ms enterpolasyon).
     // tPost.pos = frameData[0..3) (read_frame konumu), heading/speed/brake üstte telemetriden gelir.
     let remotePlayers;
     if (mp.roomCode && mode !== "menu") {
@@ -1870,7 +1911,8 @@ async function main() {
           | (signal === 1 ? 16 : 0) | (hazards ? 32 : 0);
         mp.sendPose(performance.now(), tPost.pos[0], tPost.pos[1], tPost.pos[2],
           tPost.heading ?? 0, tPost.speed ?? 0, tPost.brake ?? 0,
-          frameData[48] ?? 0, frameData[49] ?? 0, frameData[50] ?? 0, activeSkinColor, flags);
+          frameData[48] ?? 0, frameData[49] ?? 0, frameData[50] ?? 0, activeSkinColor, flags,
+          tPost.rpm ?? 900, tPost.gasPedal ?? tPost.throttle ?? 0);
       }
       remotePlayers = mp.sampleRemoteArray(performance.now());
       if (typeof engine.set_remote_players === "function") {
