@@ -251,6 +251,7 @@ pub struct Engine {
     flame_remaining: f32,
     tire_smoke: tire_smoke::TireSmoke,
     remote_players: Vec<f32>,
+    remote_wheel_spin: [f32; 11],
     car_matrix: Mat4,
     carlight_state: (bool, f32),
     last_native_pos: Vec3,
@@ -401,6 +402,7 @@ impl Engine {
             flame_remaining: 0.0,
             tire_smoke: tire_smoke::TireSmoke::new(),
             remote_players: Vec::new(),
+            remote_wheel_spin: [0.0; 11],
             car_matrix: Mat4::IDENTITY,
             carlight_state: (false, 0.0),
             last_native_pos: Vec3::ZERO,
@@ -664,7 +666,7 @@ impl Engine {
 
     pub fn read_frame(&self, out: &js_sys::Float64Array) {
         let t = &self.physics.telemetry;
-        let mut data = [0.0; 48];
+        let mut data = [0.0; 51];
         data[..24].copy_from_slice(&[
             t.native_pos.x as f64, t.native_pos.y as f64, t.native_pos.z as f64,
             t.heading as f64, t.speed_mps as f64, (t.speed_mps * 3.6) as f64,
@@ -677,9 +679,12 @@ impl Engine {
             self.renderer.tiles.len() as f64, self.active_lights.len() as f64,
             self.traffic_instances.len() as f64,
         ]);
-        for (dst, wheel) in data[24..].chunks_exact_mut(6).zip(t.wheels.iter()) {
+        for (dst, wheel) in data[24..48].chunks_exact_mut(6).zip(t.wheels.iter()) {
             dst.copy_from_slice(&wheel.map(f64::from));
         }
+        data[48] = t.steer_angle as f64;
+        data[49] = t.body_pitch as f64;
+        data[50] = t.body_roll as f64;
         out.copy_from(&data);
     }
 
@@ -1250,7 +1255,11 @@ impl Engine {
         self.traffic.request_reseed();
     }
 
-    /// Multiplayer remote players: packed [x, y, z, yaw, r, g, b, brake, ...].
+    /// Multiplayer remote players: 13 floats per player
+    /// `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32]`
+    /// where `flags = flags_f32 as u32`: `headlight_mode = flags & 3` (0=off,1=low,2=high),
+    /// `reverse = flags & 4 != 0`, `sig_left = flags & 8 != 0`, `sig_right = flags & 16 != 0`,
+    /// `hazards = flags & 32 != 0`.
     pub fn set_remote_players(&mut self, data: &[f32]) {
         self.remote_players.clear();
         self.remote_players.extend_from_slice(data);
@@ -2532,17 +2541,68 @@ impl Engine {
         } else {
             Mat4::IDENTITY
         };
-        let mut remote_mats = Vec::with_capacity(self.remote_players.len() / 8);
-        for chunk in self.remote_players.chunks_exact(8) {
-            let remote_native = Vec3::new(chunk[0], chunk[1], chunk[2]);
+        let remote_blink = (self.elapsed / 0.38).floor() as i64 % 2 == 0;
+        let mut remote_cars = Vec::with_capacity(self.remote_players.len() / 13);
+        for (slot, chunk) in self.remote_players.chunks_exact(13).enumerate().take(11) {
+            let (x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f) =
+                (chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
+                 chunk[7], chunk[8], chunk[9], chunk[10], chunk[11], chunk[12]);
+            // Wheel spin integrates per slot: spin += speed * dt / 0.34.
+            self.remote_wheel_spin[slot] += speed * dt.max(0.0) / 0.34;
+            let remote_native = Vec3::new(x, y, z);
             let dx = remote_native.x - native_pos.x;
             let dz = remote_native.z - native_pos.z;
             if dx * dx + dz * dz > 500.0 * 500.0 {
                 continue;
             }
-            remote_mats.push(remote_car_matrix(native_pos, remote_native, chunk[3], local_gfx_offset));
+            let flags = flags_f as u32;
+            let hl = (flags & 3) as u8;
+            let reverse = (flags & 4) != 0;
+            let sig_left = (flags & 8) != 0;
+            let sig_right = (flags & 16) != 0;
+            let hazards = (flags & 32) != 0;
+            let body = remote_car_matrix(native_pos, remote_native, yaw, pitch, roll, local_gfx_offset);
+            let spin = self.remote_wheel_spin[slot];
+            let wheels: [Mat4; 4] = std::array::from_fn(|i| {
+                let Some((parent, world)) = self.wheel_nodes[i] else { return body };
+                let (rest_scale, rest_rot, rest_pos) =
+                    (parent.inverse() * world).to_scale_rotation_translation();
+                let wheel_rot = if i < 2 {
+                    Quat::from_axis_angle(Vec3::Y, steer)
+                        * Quat::from_axis_angle(Vec3::X, spin)
+                } else {
+                    Quat::from_axis_angle(Vec3::X, spin)
+                };
+                body * parent
+                    * Mat4::from_scale_rotation_translation(
+                        rest_scale,
+                        rest_rot * wheel_rot,
+                        rest_pos,
+                    )
+                    * world.inverse()
+            });
+            // Exact same formula as local car in renderer.rs render().
+            let lamps = [
+                if brake > 0.3 { 130.0 } else if hl > 0 { 16.0 } else { 0.0 },
+                if hl > 0 { 40.0 } else { 0.0 },
+                if hl > 0 { 6.0 } else { 0.0 },
+                if hl == 2 { 4.0 } else { 0.0 },
+            ];
+            let lamps2 = [
+                if reverse { 10.0 } else { 0.0 },
+                if remote_blink && (hazards || sig_left) { 30.0 } else { 0.0 },
+                if remote_blink && (hazards || sig_right) { 30.0 } else { 0.0 },
+                if hl > 0 { 10.0 } else { 0.0 },
+            ];
+            remote_cars.push(renderer::RemoteCarRender {
+                body,
+                wheels,
+                lamps,
+                lamps2,
+                paint: [r, g, b],
+            });
         }
-        self.renderer.set_remote_cars(&remote_mats);
+        self.renderer.set_remote_cars(&remote_cars);
         // Kabin ızgarası: arabaya en çok ışık veren lambaların oklüzyonu CPU'da.
         if self.cabin_grid.db_len() == 0 {
             if let Some(idx) = &self.lights {
@@ -3349,7 +3409,7 @@ mod glass_history_tests {
         let yaw = 0.75_f32;
         let local_gfx = Mat4::from_translation(Vec3::new(0.0, -0.55, 0.04));
         // Same position/heading as local car -> visual origin Y must sit at 12.00 (not CoG 12.55).
-        let same = remote_car_matrix(player, player, yaw, local_gfx);
+        let same = remote_car_matrix(player, player, yaw, 0.0, 0.0, local_gfx);
         let expected_local = Mat4::from_translation(Vec3::new(0.0, player.y, 0.0))
             * Mat4::from_rotation_y(yaw)
             * local_gfx;
@@ -3359,19 +3419,44 @@ mod glass_history_tests {
         }
         // Remote car 6 m ahead on native X -> floating-origin X = player.x - remote.x = -6.0.
         let remote = Vec3::new(106.0, 12.55, -250.0);
-        let m = remote_car_matrix(player, remote, 0.0, local_gfx);
+        let m = remote_car_matrix(player, remote, 0.0, 0.0, 0.0, local_gfx);
         assert!((m.w_axis.x - (-6.0)).abs() < 1e-4);
         assert!((m.w_axis.y - 12.0).abs() < 1e-4);
+        // Pitch sign: physics body_pitch > 0 (braking dive, backward +Y) must pitch the nose down.
+        let dive = remote_car_matrix(player, player, 0.0, 0.2, 0.0, Mat4::IDENTITY);
+        let fwd = dive.transform_vector3(Vec3::new(0.0, 0.0, -1.0));
+        assert!(fwd.y < -1e-4, "nose should dip on braking, got fwd.y={}", fwd.y);
+        // Roll sign: physics body_roll must match local -Y/-X convention (outward lean).
+        let rolled = remote_car_matrix(player, player, 0.0, 0.0, 0.2, Mat4::IDENTITY);
+        let up = rolled.transform_vector3(Vec3::Y);
+        let expected_up = (Quat::from_axis_angle(Vec3::X, -0.0) * Quat::from_axis_angle(Vec3::Z, -0.2)) * Vec3::Y;
+        assert!((up - expected_up).length() < 1e-4, "roll mismatch: got {up:?}, want {expected_up:?}");
     }
 }
 
 /// Uzak oyuncunun R35 dünya matrisi: yüzen merkezli `(player.x - remote.x, remote.y, player.z - remote.z)`
-/// üzerine yön açısı ve fizik ağırlık merkezinden R35 görsel tabanına olan ofset uygulanır.
-fn remote_car_matrix(player_native: Vec3, remote_native: Vec3, remote_yaw: f32, local_gfx_offset: Mat4) -> Mat4 {
+/// üzerine yön açısı, gövde yunuslama/yatma ve fizik ağırlık merkezinden R35 görsel
+/// tabanına olan ofset uygulanır.
+///
+/// İşaret kuralı `physics.rs` ile birebir (`body_pitch = asin(f[17])`,
+/// `body_roll = atan2(-f[9], f[13])`): pozitif pitch frende burnu indirir,
+/// roll virajda yerel araçla aynı yöne yatar.
+fn remote_car_matrix(
+    player_native: Vec3,
+    remote_native: Vec3,
+    remote_yaw: f32,
+    remote_pitch: f32,
+    remote_roll: f32,
+    local_gfx_offset: Mat4,
+) -> Mat4 {
     let world = Vec3::new(
         player_native.x - remote_native.x,
         remote_native.y,
         player_native.z - remote_native.z,
     );
-    Mat4::from_translation(world) * Mat4::from_rotation_y(remote_yaw) * local_gfx_offset
+    Mat4::from_translation(world)
+        * Mat4::from_rotation_y(remote_yaw)
+        * Mat4::from_rotation_x(-remote_pitch)
+        * Mat4::from_rotation_z(-remote_roll)
+        * local_gfx_offset
 }

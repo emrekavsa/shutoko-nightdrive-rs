@@ -126,14 +126,14 @@ function handleMessage(peer, opcode, payload) {
     return;
   }
   if (opcode === 0x2) {
-    // Binary state frame: stamp peer.id into bytes [1..3) and relay to room
-    if (!peer.roomCode || payload.length < 35) return;
+    // Binary state frame (52 bytes): stamp peer.id into bytes [1..3) and relay to room
+    if (!peer.roomCode || payload.length < 52) return;
     const room = rooms.get(peer.roomCode);
     if (!room) return;
-    if (!peer.spot || payload.length !== 39 || payload[0] !== 1) return;
+    if (!peer.spot || payload.length !== 52 || payload[0] !== 1) return;
     const position = [3, 7, 11].map(offset => payload.readFloatLE(offset));
     if (!position.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)) return;
-    if (![15, 19, 23, 27, 31, 35].every((offset) => Number.isFinite(payload.readFloatLE(offset)))) return;
+    if (![15, 19, 23, 27, 31, 35, 39, 43, 47].every((offset) => Number.isFinite(payload.readFloatLE(offset)))) return;
     peer.position = position;
     const out = Buffer.from(payload);
     out.writeUInt16LE(peer.id & 0xffff, 1);

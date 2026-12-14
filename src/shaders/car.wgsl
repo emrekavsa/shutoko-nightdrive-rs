@@ -50,6 +50,9 @@ struct CarMaterialUniform {
 
 struct CarTransformUniform {
     model: mat4x4<f32>,
+    lamps: vec4<f32>,
+    lamps2: vec4<f32>,
+    paint: vec4<f32>, // rgb = remote paint, w = 1.0 if remote else 0.0
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -206,6 +209,10 @@ override CABIN_RECEIVER: bool = false;
 fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let tex = textureSample(t_diffuse, s_diffuse, in.uv);
 
+    // Remote car: mirrors stay dark (no live mirror passes for FPS).
+    if (xform.paint.w > 0.5 && !LIT_SURFACE && mat.pbr.w > 0.5) {
+        return vec4<f32>(0.012, 0.012, 0.015, 1.0);
+    }
     // Live mirror surface: sample HDR mirror render target directly (+ MirrorWater on side mirrors when raining)
     if (!LIT_SURFACE && mat.pbr.w > 0.5) {
         var muv = vec2<f32>(1.0 - in.uv.x, 1.0 - in.uv.y);
@@ -336,7 +343,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     var albedo: vec3<f32>;
     if (mat.pbr.z > 0.5 && mat.pbr.z < 1.5) {
         // Skin AOBODY3 çıkartma-only (alfa = kapsam): alfa 0 gövde boyası, 1 çıkartma (materials.js decalMode)
-        albedo = mix(mat.paint.rgb, tex.rgb, tex.a);
+        let body_paint = select(mat.paint.rgb, xform.paint.rgb, xform.paint.w > 0.5);
+        albedo = mix(body_paint, tex.rgb, tex.a);
     } else {
         albedo = tex.rgb * mat.base_color.rgb;
     }
@@ -475,9 +483,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         let mask = select(tex.rgb, vec3<f32>(1.0), mat.flags.w > 0.5);
         var k = 0.0;
         if (lamp <= 4u) {
-            k = frame.car_lamps[lamp - 1u];
+            k = select(frame.car_lamps[lamp - 1u], xform.lamps[lamp - 1u], xform.paint.w > 0.5);
         } else if (lamp <= 8u) {
-            k = frame.car_lamps2[lamp - 5u];
+            k = select(frame.car_lamps2[lamp - 5u], xform.lamps2[lamp - 5u], xform.paint.w > 0.5);
         } else if (lamp >= 20u && lamp <= 23u) {
             // car-model.js brakeDiscs: emissiveIntensity = glow / R35_BRAKE_GLOW_MAX[0]
             k = frame.car_discs[lamp - 20u];

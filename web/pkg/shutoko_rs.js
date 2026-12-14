@@ -1536,7 +1536,11 @@ export class Engine {
         wasm.engine_set_rain_haze_noise(this.__wbg_ptr, ptr0, len0);
     }
     /**
-     * Multiplayer remote players: packed [x, y, z, yaw, r, g, b, brake, ...].
+     * Multiplayer remote players: 13 floats per player
+     * `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32]`
+     * where `flags = flags_f32 as u32`: `headlight_mode = flags & 3` (0=off,1=low,2=high),
+     * `reverse = flags & 4 != 0`, `sig_left = flags & 8 != 0`, `sig_right = flags & 16 != 0`,
+     * `hazards = flags & 32 != 0`.
      * @param {Float32Array | number[]} data
      */
     set_remote_players(data) {

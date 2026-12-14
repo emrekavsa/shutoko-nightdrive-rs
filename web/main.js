@@ -285,7 +285,7 @@ async function main() {
       selfMarker.style.transform = `translate(-50%, -50%) rotate(${Math.PI - heading}rad)`;
       let count = 0;
       const zoom = peers?.length ? fullMap.clientWidth / mmImg.naturalWidth : 0;
-      for (let i = 0; i < (peers?.length ?? 0); i += 8) {
+      for (let i = 0; i < (peers?.length ?? 0); i += 13) {
         const x = mapX + (peers[i] - px) * ratioX / mmCfg.SCALE_FACTOR;
         const y = mapY + (peers[i + 2] - pz) * ratioY / mmCfg.SCALE_FACTOR;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -321,7 +321,7 @@ async function main() {
       mmCtx.fillStyle = "#2894ff";
       mmCtx.strokeStyle = "#09192b";
       mmCtx.lineWidth = 2;
-      for (let i = 0; i < peers.length; i += 8) {
+      for (let i = 0; i < peers.length; i += 13) {
         const x = (peers[i] - px) * scale;
         const y = (peers[i + 2] - pz) * scale;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -446,6 +446,65 @@ async function main() {
   let startingSpawn = false;
   const skinSelect = $("car-skin");
   let loadedSkin = prefs.skin;
+  // Multiplayer pose: local headlight mode (0 kapalı, 1 kısa, 2 uzun) + selected skin linear RGB.
+  let headlightMode = 0;
+  const skinById = new Map(); // skinId -> skins.json entry
+  const skinColorCache = new Map(); // skinId -> [r, g, b] linear
+  let activeSkinColor = [0.07, 0.075, 0.09];
+  const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const parseSkinHex = (hex) => {
+    if (typeof hex !== "string" || !hex.startsWith("#")) return null;
+    const body = hex.length === 9 ? hex.slice(3) : hex.length === 7 ? hex.slice(1) : null;
+    if (!body || !/^[0-9a-fA-F]{6}$/.test(body)) return null;
+    const v = [0, 2, 4].map((i) => parseInt(body.slice(i, i + 2), 16) / 255);
+    if (!v.every(Number.isFinite)) return null;
+    return v.map(srgbToLinear);
+  };
+  // skin.preview (or skins/<id>/AOBODY3.webp) dominant non-dark paint color, 16x16 offscreen sample.
+  const sampleSkinImage = (src) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 16; canvas.height = 16;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const px = ctx.getImageData(0, 0, 16, 16).data;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          if (px[i + 3] < 128) continue;
+          if (Math.max(px[i], px[i + 1], px[i + 2]) < 24) continue;
+          r += px[i]; g += px[i + 1]; b += px[i + 2]; n++;
+        }
+        if (!n) return resolve(null);
+        resolve([r / n / 255, g / n / 255, b / n / 255].map(srgbToLinear));
+      } catch { resolve(null); }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+  const refreshSkinColor = (skinId) => {
+    const skin = skinById.get(skinId);
+    const parsed = parseSkinHex(skin?.cmSkin?.carPaint?.color);
+    if (parsed) {
+      activeSkinColor = parsed;
+      skinColorCache.set(skinId, parsed);
+      return Promise.resolve(parsed);
+    }
+    if (skinColorCache.has(skinId)) {
+      activeSkinColor = skinColorCache.get(skinId);
+      return Promise.resolve(activeSkinColor);
+    }
+    const src = skin?.preview || skin?.overrides?.aobody3
+      || (skinId ? `/cars/bkxhm-nissan-gtr-21-rb-kit/skins/${skinId}/AOBODY3.webp` : null);
+    if (!src) return Promise.resolve(activeSkinColor);
+    return sampleSkinImage(src).then((c) => {
+      const color = c ?? [0.07, 0.075, 0.09];
+      skinColorCache.set(skinId, color);
+      if ((skinSelect?.value ?? skinId) === skinId) activeSkinColor = color;
+      return color;
+    });
+  };
   let recoveryRetryAt = 0;
   const startGame = async (requested, recovering = false) => {
     if (startingSpawn || roomPending) return;
@@ -466,6 +525,7 @@ async function main() {
         engine.clear_car();
         window.__carInfo = await loadR35Car(engine, { skinId });
         loadedSkin = skinId;
+        void refreshSkinColor(skinId);
       } catch (err) {
         console.error(err);
         showToast("Kaplama yüklenemedi. Tekrar dene.");
@@ -567,6 +627,8 @@ async function main() {
     const carImg = document.querySelector(".garage-car img");
     const carPreview = carImg?.getAttribute("src");
     loadedSkin = sel.value;
+    for (const k of d.skins) skinById.set(k.id, k);
+    void refreshSkinColor(sel.value);
     const previews = new Map(d.skins.map(k => [k.id, k.preview || carPreview]));
     const syncPreview = () => {
       const src = previews.get(sel.value);
@@ -576,6 +638,7 @@ async function main() {
     sel.addEventListener("input", syncPreview);
     sel.addEventListener("change", () => {
       syncPreview();
+      void refreshSkinColor(sel.value);
       try { localStorage.setItem("nightdrive-car-skin:bkxhm-nissan-gtr-21-rb-kit", sel.value); } catch {}
     });
     $("garage-skin-row").hidden = false;
@@ -1272,8 +1335,8 @@ async function main() {
       } else showToast("Lastik değiştirilemedi");
     }
     if (e.code === "KeyL") {
-      const hlMode = engine.cycle_headlights();
-      showToast(["FARLAR KAPALI", "KISA FAR", "UZUN FAR"][hlMode]);
+      headlightMode = engine.cycle_headlights();
+      showToast(["FARLAR KAPALI", "KISA FAR", "UZUN FAR"][headlightMode]);
     }
     if (e.code === "KeyV" || e.code === "KeyB") {
       wiperMode = e.code === "KeyB" ? Math.min(2, wiperMode + 1) : Math.max(0, wiperMode - 1);
@@ -1302,8 +1365,9 @@ async function main() {
   let wiperMode = Number(prefs.wipers) || 0;
   let wiperPhase = 0;
   // Engine::read_pose / read_frame. Keep the JS objects used by FMOD and the HUD stable.
+  // frameData[48] steerAngle, [49] bodyPitch, [50] bodyRoll (0 when the core writes fewer floats).
   const pose = new Float64Array(5);
-  const frameData = new Float64Array(24 + 4 * 6);
+  const frameData = new Float64Array(51);
   const tPost = { pos: frameData.subarray(0, 3), wheels: Array.from({ length: 4 }, () => ({})) };
   let rafRate = 0;
   let lastStream = 0;
@@ -1433,8 +1497,8 @@ async function main() {
           gamepadTuning.navigate(pad, now / 1000);
         } else {
           if (pad.lights) {
-            const hlMode = engine.cycle_headlights();
-            showToast(["FARLAR KAPALI", "KISA FAR", "UZUN FAR"][hlMode]);
+            headlightMode = engine.cycle_headlights();
+            showToast(["FARLAR KAPALI", "KISA FAR", "UZUN FAR"][headlightMode]);
           }
           if (pad.view) {
             changeView();
@@ -1493,8 +1557,13 @@ async function main() {
     // tPost.pos = frameData[0..3) (read_frame konumu), heading/speed/brake üstte telemetriden gelir.
     let remotePlayers;
     if (mp.roomCode && mode !== "menu") {
-      if (roomSettings?.spawned && !startingSpawn) mp.sendPose(performance.now(), tPost.pos[0], tPost.pos[1], tPost.pos[2],
-        tPost.heading ?? 0, tPost.speed ?? 0, tPost.brake ?? 0);
+      if (roomSettings?.spawned && !startingSpawn) {
+        const flags = (headlightMode & 3) | (tPost.gear < 0 ? 4 : 0) | (signal === -1 ? 8 : 0)
+          | (signal === 1 ? 16 : 0) | (hazards ? 32 : 0);
+        mp.sendPose(performance.now(), tPost.pos[0], tPost.pos[1], tPost.pos[2],
+          tPost.heading ?? 0, tPost.speed ?? 0, tPost.brake ?? 0,
+          frameData[48] ?? 0, frameData[49] ?? 0, frameData[50] ?? 0, activeSkinColor, flags);
+      }
       remotePlayers = mp.sampleRemoteArray(performance.now());
       if (typeof engine.set_remote_players === "function") engine.set_remote_players(remotePlayers);
       mpRemotesCleared = false;

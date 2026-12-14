@@ -1,13 +1,14 @@
 // Multiplayer WebSocket client + 90 ms smooth interpolation buffer.
-// Binary state packet (36 bytes):
+// Binary state packet (52 bytes):
 // [0] u8 type=1 | [1..3) u16 peerId | [3..7) f32 x | [7..11) f32 y | [11..15) f32 z
-// [15..19) f32 yaw | [19..23) f32 speed | [23..27) f32 brake | [27..31) f32 r
-// [31..35) f32 g | [35..39) f32 b  (total 39 bytes)
+// [15..19) f32 yaw | [19..23) f32 speed | [23..27) f32 brake | [27..31) f32 steer
+// [31..35) f32 pitch | [35..39) f32 roll | [39..43) f32 r | [43..47) f32 g
+// [47..51) f32 b | [51] u8 flags  (total 52 bytes)
 
 const INTERP_DELAY_MS = 90;
 const STALE_TIMEOUT_MS = 3000;
 const SEND_INTERVAL_MS = 50; // 20 Hz
-const PACKET_BYTES = 39;
+const PACKET_BYTES = 52;
 const CONNECT_TIMEOUT_MS = 8000;
 const HANDSHAKE_TIMEOUT_MS = 8000;
 
@@ -43,7 +44,7 @@ export class MultiplayerClient {
     this.hostId = 0;
     this.rttMs = 0;
     this.peersMeta = new Map(); // id -> { id, name, color }
-    this.buffers = new Map(); // id -> Array<{ t, x, y, z, yaw, speed, brake, r, g, b }>
+    this.buffers = new Map(); // id -> Array<{ t, x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags }>
     this.lastSendAt = 0;
     this.pingTimer = null;
     this.onRoomChange = null;
@@ -245,7 +246,7 @@ export class MultiplayerClient {
     };
   }
 
-  sendPose(now, x, y, z, yaw, speed, brake, color = [0.9, 0.9, 0.95]) {
+  sendPose(now, x, y, z, yaw, speed, brake, steer = 0, pitch = 0, roll = 0, color = [0.9, 0.9, 0.95], flags = 0) {
     if (!this.roomCode || this.ws?.readyState !== WebSocket.OPEN) return;
     if (now - this.lastSendAt < SEND_INTERVAL_MS) return;
     this.lastSendAt = now;
@@ -258,13 +259,17 @@ export class MultiplayerClient {
     v.setFloat32(15, yaw, true);
     v.setFloat32(19, speed, true);
     v.setFloat32(23, brake, true);
-    v.setFloat32(27, color[0], true);
-    v.setFloat32(31, color[1], true);
-    v.setFloat32(35, color[2], true);
+    v.setFloat32(27, steer, true);
+    v.setFloat32(31, pitch, true);
+    v.setFloat32(35, roll, true);
+    v.setFloat32(39, color[0], true);
+    v.setFloat32(43, color[1], true);
+    v.setFloat32(47, color[2], true);
+    v.setUint8(51, flags & 0xff);
     this.ws.send(this._sendBuf);
   }
 
-  // Returns packed Float32Array [x, y, z, yaw, r, g, b, brake, ...] for Engine::set_remote_players
+  // Returns packed Float32Array [x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags] for Engine::set_remote_players
   sampleRemoteArray(now) {
     if (!this.roomCode || this.buffers.size === 0) return new Float32Array(0);
     const renderTime = now - INTERP_DELAY_MS;
@@ -277,17 +282,22 @@ export class MultiplayerClient {
         continue;
       }
       while (buf.length >= 2 && buf[1].t <= renderTime) buf.shift();
-      let x, y, z, yaw, brake, r, g, b;
+      let x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags;
       if (buf.length >= 2 && buf[0].t <= renderTime && buf[1].t >= renderTime) {
         const a = buf[0], c = buf[1];
         const span = Math.max(1, c.t - a.t);
         const alpha = (renderTime - a.t) / span;
-        x = a.x + (c.x - a.x) * alpha;
-        y = a.y + (c.y - a.y) * alpha;
-        z = a.z + (c.z - a.z) * alpha;
+        const lerp = (u, w) => u + (w - u) * alpha;
+        x = lerp(a.x, c.x);
+        y = lerp(a.y, c.y);
+        z = lerp(a.z, c.z);
         yaw = lerpAngle(a.yaw, c.yaw, alpha);
-        brake = c.brake;
-        r = c.r; g = c.g; b = c.b;
+        speed = lerp(a.speed, c.speed);
+        brake = lerp(a.brake, c.brake);
+        steer = lerp(a.steer, c.steer);
+        pitch = lerp(a.pitch, c.pitch);
+        roll = lerp(a.roll, c.roll);
+        r = c.r; g = c.g; b = c.b; flags = c.flags;
       } else {
         // Slight dead-reckoning (max 200 ms)
         const dt = Math.min(0.2, Math.max(0, (renderTime - latest.t) / 1000));
@@ -295,10 +305,14 @@ export class MultiplayerClient {
         y = latest.y;
         z = latest.z + Math.cos(latest.yaw) * latest.speed * dt;
         yaw = latest.yaw;
+        speed = latest.speed;
         brake = latest.brake;
-        r = latest.r; g = latest.g; b = latest.b;
+        steer = latest.steer;
+        pitch = latest.pitch;
+        roll = latest.roll;
+        r = latest.r; g = latest.g; b = latest.b; flags = latest.flags;
       }
-      out.push(x, y, z, yaw, r, g, b, brake);
+      out.push(x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags);
     }
     return Float32Array.from(out);
   }
@@ -318,9 +332,13 @@ export class MultiplayerClient {
         yaw: v.getFloat32(15, true),
         speed: v.getFloat32(19, true),
         brake: v.getFloat32(23, true),
-        r: v.getFloat32(27, true),
-        g: v.getFloat32(31, true),
-        b: v.getFloat32(35, true),
+        steer: v.getFloat32(27, true),
+        pitch: v.getFloat32(31, true),
+        roll: v.getFloat32(35, true),
+        r: v.getFloat32(39, true),
+        g: v.getFloat32(43, true),
+        b: v.getFloat32(47, true),
+        flags: v.getUint8(51),
       };
       let buf = this.buffers.get(id);
       if (!buf) { buf = []; this.buffers.set(id, buf); }

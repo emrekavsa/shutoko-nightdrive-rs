@@ -263,6 +263,28 @@ struct CarMaterialUniform {
 #[derive(Copy, Clone, Pod, Zeroable)]
 struct CarTransformUniform {
     model: [[f32; 4]; 4],
+    lamps: [f32; 4],
+    lamps2: [f32; 4],
+    paint: [f32; 4], // rgb = remote paint, w = 1.0 if remote else 0.0
+}
+
+fn local_car_xform(model: Mat4) -> CarTransformUniform {
+    CarTransformUniform {
+        model: model.to_cols_array_2d(),
+        lamps: [0.0; 4],
+        lamps2: [0.0; 4],
+        paint: [0.0; 4],
+    }
+}
+
+/// Multiplayer remote R35 exterior state (full body + wheels + lamps + paint).
+#[derive(Clone, Copy)]
+pub struct RemoteCarRender {
+    pub body: Mat4,
+    pub wheels: [Mat4; 4],
+    pub lamps: [f32; 4],
+    pub lamps2: [f32; 4],
+    pub paint: [f32; 3],
 }
 
 /// cabin-lighting.js: dünya→kabin matrisi, ortam ızgarası kutusu ve 6 cam düzlemi (3 vec4/cam)
@@ -403,6 +425,7 @@ struct GpuCarMaterial {
     transparent: bool,
     is_glass: bool,
     is_mirror: bool,
+    is_interior: bool,
     polygon_offset: bool,
 }
 
@@ -818,11 +841,12 @@ pub struct Renderer {
     car_static_gen: [u64; 2],
     car_gen: u64,
     /// Multiplayer uzak R35 dış görünümü (en fazla 11 uzak oyuncu, aynı R35 mesh/doku tamponlarını paylaşır).
-    remote_car_xforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// Her slotta 5 xform tamponu: [body, wheel_lf, wheel_rf, wheel_lr, wheel_rr].
+    remote_car_xforms: Vec<[(wgpu::Buffer, wgpu::BindGroup); 5]>,
     remote_car_bundles: Vec<Option<wgpu::RenderBundle>>,
     remote_car_draws: Vec<u32>,
     remote_car_gen: Vec<u64>,
-    remote_car_mats: Vec<Mat4>,
+    remote_car_mats: Vec<RemoteCarRender>,
 
     driver_pipeline: wgpu::RenderPipeline,
     driver_joints_buf: wgpu::Buffer,
@@ -2774,7 +2798,7 @@ impl Renderer {
             label: Some("car-xform-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -2885,9 +2909,7 @@ impl Renderer {
         let make_xform_slot = |label: &str| {
             let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
-                contents: bytemuck::bytes_of(&CarTransformUniform {
-                    model: Mat4::IDENTITY.to_cols_array_2d(),
-                }),
+                contents: bytemuck::bytes_of(&local_car_xform(Mat4::IDENTITY)),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2912,8 +2934,16 @@ impl Renderer {
             make_xform_slot("car-wheel-rr"),
         ];
         const MAX_REMOTE_CARS: usize = 11;
-        let remote_car_xforms: Vec<(wgpu::Buffer, wgpu::BindGroup)> = (0..MAX_REMOTE_CARS)
-            .map(|i| make_xform_slot(&format!("remote-car-xform-{i}")))
+        let remote_car_xforms: Vec<[(wgpu::Buffer, wgpu::BindGroup); 5]> = (0..MAX_REMOTE_CARS)
+            .map(|i| {
+                [
+                    make_xform_slot(&format!("remote-car-xform-{i}-body")),
+                    make_xform_slot(&format!("remote-car-xform-{i}-wlf")),
+                    make_xform_slot(&format!("remote-car-xform-{i}-wrf")),
+                    make_xform_slot(&format!("remote-car-xform-{i}-wlr")),
+                    make_xform_slot(&format!("remote-car-xform-{i}-wrr")),
+                ]
+            })
             .collect();
 
         let halo_depth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5780,6 +5810,7 @@ impl Renderer {
                 transparent: transparent || is_glass,
                 is_glass,
                 is_mirror,
+                is_interior,
                 polygon_offset,
             },
         );
@@ -6293,16 +6324,31 @@ impl Renderer {
         (enc.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }), draws)
     }
 
-    pub fn set_remote_cars(&mut self, mats: &[Mat4]) {
-        let count = mats.len().min(self.remote_car_xforms.len());
+    pub fn set_remote_cars(&mut self, cars: &[RemoteCarRender]) {
+        let count = cars.len().min(self.remote_car_xforms.len());
         self.remote_car_mats.clear();
-        self.remote_car_mats.extend_from_slice(&mats[..count]);
-        for (i, mat) in mats[..count].iter().enumerate() {
-            self.queue.write_buffer(
-                &self.remote_car_xforms[i].0,
-                0,
-                bytemuck::bytes_of(&CarTransformUniform { model: mat.to_cols_array_2d() }),
-            );
+        self.remote_car_mats.extend_from_slice(&cars[..count]);
+        for (i, car) in cars[..count].iter().enumerate() {
+            let uni = CarTransformUniform {
+                model: car.body.to_cols_array_2d(),
+                lamps: car.lamps,
+                lamps2: car.lamps2,
+                paint: [car.paint[0], car.paint[1], car.paint[2], 1.0],
+            };
+            let bytes = bytemuck::bytes_of(&uni);
+            for (buf, _) in self.remote_car_xforms[i].iter() {
+                self.queue.write_buffer(buf, 0, bytes);
+            }
+            // Wheels share lamps/paint but use their own model matrices.
+            for (w, (buf, _)) in car.wheels.iter().zip(self.remote_car_xforms[i][1..].iter()) {
+                let wuni = CarTransformUniform {
+                    model: w.to_cols_array_2d(),
+                    lamps: car.lamps,
+                    lamps2: car.lamps2,
+                    paint: [car.paint[0], car.paint[1], car.paint[2], 1.0],
+                };
+                self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&wuni));
+            }
         }
     }
 
@@ -6323,7 +6369,8 @@ impl Renderer {
             // Yalnız R35 dış görünümü, tekerlekler ve dış lambalar; ayrıntılı kokpit çizilmez.
             if !matches!(m.part_group, 0 | 34..=40) { continue; }
             let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
-            if mat.transparent || mat.is_glass || mat.is_mirror { continue; }
+            if mat.is_interior { continue; }
+            if mat.transparent || mat.is_glass { continue; }
             let surface = if mat.solid && !mat.polygon_offset { mat.lit_surface } else { None };
             let surface_bias = if mat.solid && mat.polygon_offset { mat.lit_surface } else { None };
             let key = (mat.double_sided, mat.polygon_offset, mat.solid, surface, surface_bias);
@@ -6345,7 +6392,14 @@ impl Renderer {
                 car_double = Some(key);
             }
             enc.set_bind_group(1, &mat.bind_group, &[]);
-            enc.set_bind_group(2, &self.remote_car_xforms[slot].1, &[]);
+            let xform_idx = match m.part_group {
+                36 => 1,
+                37 => 2,
+                38 => 3,
+                39 => 4,
+                _ => 0,
+            };
+            enc.set_bind_group(2, &self.remote_car_xforms[slot][xform_idx].1, &[]);
             enc.set_vertex_buffer(0, m.vertex_buffer.slice(..));
             enc.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             enc.draw_indexed(0..m.index_count, 0, 0..1);
@@ -6629,7 +6683,7 @@ impl Renderer {
         self.queue.write_buffer(
             &self.car_xform_buf_body,
             0,
-            bytemuck::bytes_of(&CarTransformUniform { model: car_model_matrix.to_cols_array_2d() }),
+            bytemuck::bytes_of(&local_car_xform(car_model_matrix)),
         );
         // cabin-lighting.js worldToCabin: sürülen gövdenin tersi (kabin uzayı = araç-kök uzayı)
         self.queue.write_buffer(
@@ -6640,36 +6694,36 @@ impl Renderer {
         self.queue.write_buffer(
             &self.car_xform_buf_steer,
             0,
-            bytemuck::bytes_of(&CarTransformUniform { model: steer_model_matrix.to_cols_array_2d() }),
+            bytemuck::bytes_of(&local_car_xform(steer_model_matrix)),
         );
         self.queue.write_buffer(
             &self.car_xform_buf_rpm,
             0,
-            bytemuck::bytes_of(&CarTransformUniform { model: rpm_needle_matrix.to_cols_array_2d() }),
+            bytemuck::bytes_of(&local_car_xform(rpm_needle_matrix)),
         );
         self.queue.write_buffer(
             &self.car_xform_buf_speed,
             0,
-            bytemuck::bytes_of(&CarTransformUniform { model: speed_needle_matrix.to_cols_array_2d() }),
+            bytemuck::bytes_of(&local_car_xform(speed_needle_matrix)),
         );
         self.queue.write_buffer(
             &self.car_xform_buf_fuel,
             0,
-            bytemuck::bytes_of(&CarTransformUniform { model: fuel_needle_matrix.to_cols_array_2d() }),
+            bytemuck::bytes_of(&local_car_xform(fuel_needle_matrix)),
         );
         self.queue.write_buffer(
             &self.car_xform_buf_water,
             0,
-            bytemuck::bytes_of(&CarTransformUniform { model: water_needle_matrix.to_cols_array_2d() }),
+            bytemuck::bytes_of(&local_car_xform(water_needle_matrix)),
         );
         for ((buffer, _), matrix) in self.car_xform_paddles.iter().zip(paddle_matrices) {
-            self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&CarTransformUniform { model: matrix.to_cols_array_2d() }));
+            self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&local_car_xform(matrix)));
         }
         for ((buffer, _), matrix) in self.car_xform_wipers.iter().zip(wiper_matrices) {
-            self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&CarTransformUniform { model: matrix.to_cols_array_2d() }));
+            self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&local_car_xform(matrix)));
         }
         for ((buffer, _), matrix) in self.car_xform_wheels.iter().zip(wheel_matrices) {
-            self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&CarTransformUniform { model: matrix.to_cols_array_2d() }));
+            self.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&local_car_xform(matrix)));
         }
 
         let frame = self
@@ -7409,19 +7463,26 @@ impl Renderer {
                         draw_calls += 1;
                     }
                     // Uzak multiplayer R35 araçları aynalarda da görünsün (1x, yalnız dış görünüm).
-                    for (slot, rmat) in self.remote_car_mats.iter().enumerate() {
-                        let center = rmat.transform_point3(Vec3::new(0.0, 0.7, 0.0));
+                    for (slot, rcar) in self.remote_car_mats.iter().enumerate() {
+                        let center = rcar.body.transform_point3(Vec3::new(0.0, 0.7, 0.0));
                         if !m_frustum.intersects_sphere(center, 3.5) { continue; }
                         for cm in &self.car_meshes {
                             if !matches!(cm.part_group, 0 | 36..=40) { continue; }
                             let Some(mat) = self.car_materials.get(&cm.material_id) else { continue };
-                            if mat.is_mirror || mat.transparent || mat.is_glass { continue; }
+                            if mat.is_interior || mat.is_mirror || mat.transparent || mat.is_glass { continue; }
                             if car_double != Some(mat.double_sided) {
                                 mpass.set_pipeline(if mat.double_sided { &self.car_pipeline_double_1x } else { &self.car_pipeline_opaque_1x });
                                 car_double = Some(mat.double_sided);
                             }
                             mpass.set_bind_group(1, &mat.bind_group, &[]);
-                            mpass.set_bind_group(2, &self.remote_car_xforms[slot].1, &[]);
+                            let xform_idx = match cm.part_group {
+                                36 => 1,
+                                37 => 2,
+                                38 => 3,
+                                39 => 4,
+                                _ => 0,
+                            };
+                            mpass.set_bind_group(2, &self.remote_car_xforms[slot][xform_idx].1, &[]);
                             mpass.set_vertex_buffer(0, cm.vertex_buffer.slice(..));
                             mpass.set_index_buffer(cm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                             mpass.draw_indexed(0..cm.index_count, 0, 0..1);
@@ -7637,8 +7698,8 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                 // Uzak multiplayer R35 araçları (opak dış görünüm, önceden kaydedilmiş RenderBundle).
                 if !self.remote_car_mats.is_empty() {
                     pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                    for (slot, rmat) in self.remote_car_mats.iter().enumerate() {
-                        let center = rmat.transform_point3(Vec3::new(0.0, 0.7, 0.0));
+                    for (slot, rcar) in self.remote_car_mats.iter().enumerate() {
+                        let center = rcar.body.transform_point3(Vec3::new(0.0, 0.7, 0.0));
                         if !frustum.intersects_sphere(center, 3.5) { continue; }
                         if let Some(bundle) = &self.remote_car_bundles[slot] {
                             pass.execute_bundles(std::iter::once(bundle));
@@ -7775,13 +7836,13 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                     draw_calls += 1;
                 }
                 // Uzak multiplayer R35 camları ve dış şeffaf far/stop lensleri.
-                for (slot, rmat) in self.remote_car_mats.iter().enumerate() {
-                    let center = rmat.transform_point3(Vec3::new(0.0, 0.7, 0.0));
+                for (slot, rcar) in self.remote_car_mats.iter().enumerate() {
+                    let center = rcar.body.transform_point3(Vec3::new(0.0, 0.7, 0.0));
                     if !frustum.intersects_sphere(center, 3.5) { continue; }
                     for m in &self.car_meshes {
                         if !matches!(m.part_group, 0 | 40) { continue; }
                         let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
-                        if (!mat.transparent && !mat.is_glass) || mat.is_mirror { continue; }
+                        if (!mat.transparent && !mat.is_glass) || mat.is_mirror || mat.is_interior { continue; }
                         if glass_double != Some((mat.double_sided, mat.polygon_offset)) {
                             pass.set_pipeline(match (mat.double_sided, mat.polygon_offset) {
                                 (false, false) => &self.car_pipeline_glass_front,
@@ -7792,7 +7853,7 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                             glass_double = Some((mat.double_sided, mat.polygon_offset));
                         }
                         pass.set_bind_group(1, &mat.bind_group, &[]);
-                        pass.set_bind_group(2, &self.remote_car_xforms[slot].1, &[]);
+                        pass.set_bind_group(2, &self.remote_car_xforms[slot][0].1, &[]);
                         pass.set_vertex_buffer(0, m.vertex_buffer.slice(..));
                         pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..m.index_count, 0, 0..1);

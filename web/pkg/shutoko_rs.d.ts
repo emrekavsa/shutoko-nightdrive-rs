@@ -298,7 +298,11 @@ export class Engine {
     set_rain_haze(intensity: number, distance: number, wind_x: number, wind_y: number, wind_z: number): void;
     set_rain_haze_noise(bytes: Uint8Array | number[]): void;
     /**
-     * Multiplayer remote players: packed [x, y, z, yaw, r, g, b, brake, ...].
+     * Multiplayer remote players: 13 floats per player
+     * `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32]`
+     * where `flags = flags_f32 as u32`: `headlight_mode = flags & 3` (0=off,1=low,2=high),
+     * `reverse = flags & 4 != 0`, `sig_left = flags & 8 != 0`, `sig_right = flags & 16 != 0`,
+     * `hazards = flags & 32 != 0`.
      */
     set_remote_players(data: Float32Array | number[]): void;
     /**
