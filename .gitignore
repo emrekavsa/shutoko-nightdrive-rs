@@ -16,3 +16,4 @@
 # Playwright artifakları
 test-results/
 playwright-report/
+.vercel

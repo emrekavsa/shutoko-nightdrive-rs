@@ -1,0 +1,10 @@
+{
+  "name": "assettokavsa-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency WebSocket room relay for Shutoko Nightdrive multiplayer.",
+  "main": "relay.mjs",
+  "scripts": { "start": "node relay.mjs" },
+  "engines": { "node": "22.x" }
+}
