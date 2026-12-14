@@ -2630,8 +2630,8 @@ impl Engine {
             let lamps = [
                 if brake > 0.3 { 130.0 } else if hl > 0 { 16.0 } else { 0.0 },
                 if hl > 0 { 40.0 } else { 0.0 },
-                if hl > 0 { 6.0 } else { 0.0 },
-                if hl == 2 { 4.0 } else { 0.0 },
+                if hl > 0 { 24.0 } else { 0.0 },
+                if hl == 2 { 36.0 } else { 0.0 },
             ];
             let lamps2 = [
                 if reverse { 10.0 } else { 0.0 },

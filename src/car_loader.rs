@@ -1209,7 +1209,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
     for (index, (names, color)) in groups.iter().enumerate() {
         let emissive: Vec<f64> = if index >= 8 { vec![150.0 / 255.0; 3] } else { [16u32, 8, 0].iter().map(|s| srgb_to_linear(((color >> s) & 255) as f64 / 255.0)).collect() };
         for name in names {
-            let unmasked = *name == "ledrearbrake" || (4..=6).contains(&index);
+            let unmasked = *name == "ledrearbrake" || (2..=6).contains(&index);
             lamp_nodes.insert((*name).to_string(), Lamp {
                 fields: vec![("lamp_kind", json!(index + 1)), ("emissive", json!(emissive)), ("lamp_unmasked", json!(unmasked))],
                 lamp_kind: index as i64 + 1, unmasked,

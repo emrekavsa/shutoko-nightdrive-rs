@@ -515,6 +515,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     if (!glass) {
         lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, select(1.0, 0.0, is_interior && rough > 0.65), rx, cabin_pos);
     }
+    // Yerel aracın kendi farları: arkadaşının R35'ini ve dış gövdesini aydınlatır.
+    if (frame.headlight_pos.w > 0.01) {
+        let lfwd = normalize(frame.headlight_dir.xyz);
+        let lright = normalize(cross(lfwd, vec3<f32>(0.0, 1.0, 0.0)));
+        let le = headlight_irradiance_at(in.world_pos, n, frame.headlight_pos.xyz, lfwd, lright, frame.hemi_ground.w, frame.headlight_pos.w);
+        lit += albedo * (1.0 - metal) * (le / 3.14159265);
+    }
     // Uzak multiplayer farı: arkadaşının farları bu R35'i de aydınlatır.
     if (frame.remote_hl_pos.w > 0.01) {
         let rfwd = normalize(frame.remote_hl_dir.xyz);

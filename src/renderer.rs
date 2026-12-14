@@ -6748,8 +6748,8 @@ impl Renderer {
         let car_lamps = [
             if brake_pressed { 130.0 } else if lights_on { 16.0 } else { 0.0 },
             if lights_on { 40.0 } else { 0.0 },
-            if lights_on { 6.0 } else { 0.0 },
-            if headlight_mode == 2 { 4.0 } else { 0.0 },
+            if lights_on { 24.0 } else { 0.0 },
+            if headlight_mode == 2 { 36.0 } else { 0.0 },
         ];
         let inv_vp = view_proj.inverse();
         // Egzoz alevi saati (`exhaust_flame::FlameClock`): `lib.rs` JS `update()`
