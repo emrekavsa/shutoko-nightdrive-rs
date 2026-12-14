@@ -26,7 +26,7 @@ struct FrameUniform {
     flame_anim: vec4<f32>,
     remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
-    dbg: vec4<f32>, // ÖLÇÜM (car.wgsl): düzen eşleşmesi için eklendi, bu shader okumaz
+    dbg: vec4<f32>, // x = draw_mask (car.wgsl ile aynı düzen), y = opt_mask (?opt=; opt&8 fast IBL burada okunur)
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
@@ -371,10 +371,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let daylight = frame.sun_dir.w;
     // Ay yönü fragment başına 1 kez normalize edilir; world_irradiance ile paylaşılır (bit-eşdeğer).
     let moon_l = normalize(frame.moon_dir.xyz);
+    // ?opt=8 (fast): gece (sun_dir.w < 0.1) veya mat yüzeyde (rough > 0.78)
+    // ana geçişte de 1-tap gökyüzü IBL (MAP_CHEAP yolu).
+    let fast_path = (u32(frame.dbg.y) & 8u) != 0u && (daylight < 0.1 || rough > 0.78);
     // Hemisfer + ay + güneş, artı scene.environment (IBL, environmentIntensity 0.55).
     // MAP_CHEAP (1x aynalar): tek-tap gökyüzü IBL; 7-tap env_diffuse (6 sin/cos + 7 tap) atlanır.
     var ibl: vec3<f32>;
-    if (MAP_CHEAP) {
+    if (MAP_CHEAP || fast_path) {
         ibl = probe_sample(n) * 0.55;
     } else {
         ibl = env_diffuse(n) * 0.55;
@@ -387,7 +390,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     // MAP_CHEAP (1x aynalar): speküler döngü (env_spec 5-tap koni + 2 GGX)
     // atlanır; difüz albedo, world_lamps difüz, emissive ve sis aynen korunur
     // (IBL difüz yukarıda tek-tap gökyüzü örneklemesine iner).
-    if (!MAP_CHEAP && spec_on > 0.5) {
+    // ?opt=8 fast_path: ana geçişte de aynı ucuz yol izlenir.
+    if (!MAP_CHEAP && !fast_path && spec_on > 0.5) {
         // (1-ndotv)^5: genel pow yerine çarpımlar (Schlick fresneli; tonemap+LDR kuantada aynı).
         let fres_vh = 1.0 - ndotv;
         let fres_q = fres_vh * fres_vh;

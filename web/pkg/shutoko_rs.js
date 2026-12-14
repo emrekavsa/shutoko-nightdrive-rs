@@ -1496,6 +1496,14 @@ export class Engine {
         wasm.engine_set_needle_pivot(this.__wbg_ptr, kind, x, y, z);
     }
     /**
+     * Deneysel `?opt=` maskesi -> `Renderer::set_opt_mask` -> `FrameUniform.dbg.y`.
+     * `0` iken varsayılan render davranışı değişmez.
+     * @param {number} mask
+     */
+    set_opt_mask(mask) {
+        wasm.engine_set_opt_mask(this.__wbg_ptr, mask);
+    }
+    /**
      * @param {number} direction
      * @param {string} json
      */

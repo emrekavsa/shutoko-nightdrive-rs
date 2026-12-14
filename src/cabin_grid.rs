@@ -25,6 +25,15 @@ pub const LAMP_BLOCK: usize = 4 + GRID_PTS / 4;
 /// Ay/güneş bölgesi (düğüm başına 1 float, R32 düğüm dizimiyle aynı sıra).
 pub const SUN_PTS: usize = GRID_PTS;
 pub const SUN_BLOCK: usize = SUN_PTS / 4;
+/// 3D `R8Unorm` kabin atlası: 18 dilim × (8 × 6 × 12).
+/// Dilim 0..15 = lamba 0..15 (seçili değilse 0), 16 = ay, 17 = güneş.
+/// Her dilimde `lz_pad = 0` `lz = 0`'ı kopyalar, `lz_pad = 1..=10`
+/// `lz = 0..=9`'u taşır, `lz_pad = 11` `lz = 9`'u kopyalar (12 derinlik,
+/// üçlü-doğrusal kenar kıskaçları için).
+pub const ATLAS_SLICES: usize = 18;
+pub const ATLAS_LZ: usize = 12;
+pub const ATLAS_D: usize = ATLAS_SLICES * ATLAS_LZ;
+pub const ATLAS_BYTES: usize = GX * GY * ATLAS_D;
 /// Tampon boyutu (vec4): 4 başlık + K blok + ay + güneş.
 pub const BUF_VEC4S: usize = 4 + GRID_K * LAMP_BLOCK + 2 * SUN_BLOCK;
 
@@ -49,6 +58,8 @@ pub struct CabinGrid {
     masks: Vec<u8>,
     has_cabin: bool,
     buf: Vec<f32>,
+    /// 3D `R8Unorm` atlas (`ATLAS_BYTES = 8 * 6 * 216 = 10368` bayt).
+    pub atlas: Vec<u8>,
     /// Geçici tanı anahtarı: true ise ızgara sayısı 0 yazılır, shader
     /// pencere-başına ışın geri-dönüş yolunu kullanır (JS ile aynı matematik).
     pub force_fallback: bool,
@@ -82,6 +93,7 @@ impl CabinGrid {
             masks: Vec::new(),
             has_cabin: false,
             buf: vec![0.0; BUF_VEC4S * 4],
+            atlas: vec![0u8; ATLAS_BYTES],
             force_fallback: false,
             sel: Vec::new(),
         }
@@ -163,6 +175,7 @@ impl CabinGrid {
         self.buf[8..11].copy_from_slice(&amb_size);
         self.buf[12] = (4 + GRID_K * LAMP_BLOCK) as f32; // ay/güneş bölgesi tabanı (vec4)
         if !self.has_cabin || self.db.is_empty() {
+            self.atlas.fill(0);
             return 0;
         }
         // Izgara düğüm noktaları + pencere gap'leri lamba/güneş/ay yönünden
@@ -294,6 +307,7 @@ impl CabinGrid {
                 n += 1;
             }
         }
+        self.bake_atlas(count);
         count
     }
 
@@ -335,6 +349,50 @@ impl CabinGrid {
 
     pub fn upload_len(&self) -> usize {
         BUF_VEC4S * 4
+    }
+
+    /// 3D `R8Unorm` atlas görünümü (`ATLAS_BYTES` bayt).
+    pub fn atlas_u8(&self) -> &[u8] {
+        &self.atlas
+    }
+
+    /// `buf` ızgaralarından 3D atlası pişirir (`update()` sonunda çağrılır).
+    /// Düzen: 18 dilim × (8 × 6 × 12); dilim `s = 0..15` lamba `s`
+    /// (seçili değilse 0), `16` = ay, `17` = güneş. Her dilimde
+    /// `lz_pad = 0` → `lz = 0`, `1..=10` → `lz = 0..=9`, `11` → `lz = 9`.
+    fn bake_atlas(&mut self, count: usize) {
+        self.atlas.fill(0);
+        let quant = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        for s in 0..GRID_K {
+            if s >= count {
+                break;
+            }
+            let base = (4 + s * LAMP_BLOCK) * 4 + 16;
+            for lz_pad in 0..ATLAS_LZ {
+                let lz_src = lz_pad.saturating_sub(1).min(GZ - 1);
+                for ly in 0..GY {
+                    for lx in 0..GX {
+                        let n = (lz_src * GY + ly) * GX + lx;
+                        let z = s * ATLAS_LZ + lz_pad;
+                        self.atlas[(z * GY + ly) * GX + lx] = quant(self.buf[base + n]);
+                    }
+                }
+            }
+        }
+        let sun_base = (4 + GRID_K * LAMP_BLOCK) * 4;
+        for (k, slice) in [(0usize, GRID_K), (1usize, GRID_K + 1)] {
+            let base = sun_base + k * SUN_PTS;
+            for lz_pad in 0..ATLAS_LZ {
+                let lz_src = lz_pad.saturating_sub(1).min(GZ - 1);
+                for ly in 0..GY {
+                    for lx in 0..GX {
+                        let n = (lz_src * GY + ly) * GX + lx;
+                        let z = slice * ATLAS_LZ + lz_pad;
+                        self.atlas[(z * GY + ly) * GX + lx] = quant(self.buf[base + n]);
+                    }
+                }
+            }
+        }
     }
 
     pub fn upload_data(&self) -> &[f32] {
@@ -780,5 +838,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn atlas_dims_padding_and_quant() {
+        let mut g = one_window();
+        g.db = vec![
+            LampStatic { pos: [3.0, 0.0, 0.0], color: [1.0, 1.0, 1.0], factor: 100.0, inv_r2: 1.0 / 625.0,
+                cone_dir: [0.0, 0.0, 0.0], cos_inner: 0.0, cos_outer: 0.0, has_cone: false, always_on: true },
+        ];
+        let n = g.update(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, [-2.0, -2.0, -2.0], [4.0, 4.0, 4.0],
+            [([1.0, 0.0, 0.0], [1.0, 1.0, 1.0]), ([0.0, 1.0, 0.0], [0.5, 0.5, 0.5])],
+            ident());
+        assert_eq!(n, 1);
+        let a = g.atlas_u8();
+        assert_eq!(a.len(), 8 * 6 * 216, "atlas 10368 bayt olmalı");
+        assert_eq!(a.len(), ATLAS_BYTES);
+        let at = |s: usize, lz_pad: usize, ly: usize, lx: usize| {
+            a[((s * ATLAS_LZ + lz_pad) * GY + ly) * GX + lx]
+        };
+        // Kuantizasyon: dilim 0, (lz=0..9) buf ile birebir eşleşmeli.
+        let base = (4 + 0 * LAMP_BLOCK) * 4 + 16;
+        for lz in 0..GZ {
+            for ly in 0..GY {
+                for lx in 0..GX {
+                    let n = (lz * GY + ly) * GX + lx;
+                    let expect = (g.buf[base + n].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    assert_eq!(at(0, lz + 1, ly, lx), expect,
+                        "lamba dilim kuantizasyonu birebir olmalı (lz={lz})");
+                }
+            }
+        }
+        // Dolgu: lz_pad=0 → lz=0, lz_pad=11 → lz=9.
+        for ly in 0..GY {
+            for lx in 0..GX {
+                assert_eq!(at(0, 0, ly, lx), at(0, 1, ly, lx), "lz_pad=0, lz=0'ı kopyalamalı");
+                assert_eq!(at(0, 11, ly, lx), at(0, 10, ly, lx), "lz_pad=11, lz=9'u kopyalamalı");
+            }
+        }
+        // Seçili olmayan lamba dilimleri sıfır.
+        for s in 1..GRID_K {
+            for lz_pad in 0..ATLAS_LZ {
+                for ly in 0..GY {
+                    for lx in 0..GX {
+                        assert_eq!(at(s, lz_pad, ly, lx), 0, "seçili olmayan dilim sıfır olmalı (s={s})");
+                    }
+                }
+            }
+        }
+        // Ay (16) ve güneş (17) buf ile eşleşmeli.
+        let sun_base = (4 + GRID_K * LAMP_BLOCK) * 4;
+        let mut moon_nonzero = false;
+        for lz_pad in 0..ATLAS_LZ {
+            let lz_src = lz_pad.saturating_sub(1).min(GZ - 1);
+            for ly in 0..GY {
+                for lx in 0..GX {
+                    let n = (lz_src * GY + ly) * GX + lx;
+                    let e_moon = (g.buf[sun_base + n].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    let e_sun = (g.buf[sun_base + SUN_PTS + n].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    assert_eq!(at(16, lz_pad, ly, lx), e_moon, "ay dilimi buf ile eşleşmeli");
+                    assert_eq!(at(17, lz_pad, ly, lx), e_sun, "güneş dilimi buf ile eşleşmeli");
+                    moon_nonzero |= at(16, lz_pad, ly, lx) != 0;
+                }
+            }
+        }
+        assert!(moon_nonzero, "ay yönünde açık pencere varken ay dilimi sıfır kalmamalı");
     }
 }

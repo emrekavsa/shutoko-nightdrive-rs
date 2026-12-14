@@ -2,7 +2,8 @@
 // draw_mask ile parça kapatıp GPU ms (main-pass/_gpu-span) farkını turlar arası medyanla verir.
 const CFG = [["map opak", 1], ["gökyüzü", 2], ["bulut", 4], ["şeffaf harita", 8], ["trafik", 16],
   ["araç gövde", 32], ["araç geri kalan", 64], ["aynalar", 4096], ["bloom", 128], ["sslr/ssao", 2048],
-  ["araç:lamba döngüsü", 65536], ["araç:env+clearcoat", 131072], ["araç:farlar", 262144], ["araç:opsiyonel doku", 524288], ["araç:ortam difüz", 1048576]];
+  ["araç:lamba döngüsü", 65536], ["araç:env+clearcoat", 131072], ["araç:farlar", 262144], ["araç:opsiyonel doku", 524288], ["araç:ortam difüz", 1048576],
+  ["ESKİ lamba yolu (kıyas)", 2097152]];
 const ROUNDS = 6, SAMPLES = 20;
 const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -61,7 +62,10 @@ export async function runBench(engine) {
   const base = R.map((r) => r.b[0]);
   const spanBase = R.map((r) => r.b[1]);
   const drift = med(R.map((r) => r.drift));
+  const optParam = new URLSearchParams(location.search).get("opt");
+  const optLabel = optParam === null || optParam.trim() === "" ? "extra (varsayılan, mask=63)" : optParam.trim();
   const lines = [
+    `opt: ${optLabel}`,
     `BENCH BİTTİ — baseline main-pass ${med(base).toFixed(2)} ms (tur: ${base.map((x) => x.toFixed(1)).join(", ")})`,
     `baseline toplam GPU ${med(spanBase).toFixed(2)} ms · tur içi sapma ${drift.toFixed(2)} ms ${drift > 0.8 ? "(YÜKSEK: termal/gürültü, güvenme)" : "(iyi)"}`,
     "",

@@ -83,7 +83,7 @@ impl CarBuild {
 
 impl CarSink for Engine {
     fn add_car_material(&mut self, json: &str) { let _ = Engine::add_car_material(self, json); }
-    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, v: &[u8], i: &[u8], cockpit_hidden: bool) { Engine::add_car_mesh(self, material_id, part_group, v, i, cockpit_hidden) }
+    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, v: &[u8], i: &[u8], cockpit_hidden: bool, cockpit_ext_hidden: bool) { Engine::add_car_mesh_full(self, material_id, part_group, v, i, cockpit_hidden, cockpit_ext_hidden) }
     fn set_paddle_clip(&mut self, slot: usize, json: &str) { let _ = Engine::set_paddle_clip(self, slot, json); }
     fn set_wiper_clip(&mut self, side: usize, json: &str) { let _ = Engine::set_wiper_clip(self, side, json); }
     fn set_wheel_node(&mut self, idx: usize, parent: &[f32], world: &[f32]) { Engine::set_wheel_node(self, idx, parent, world) }

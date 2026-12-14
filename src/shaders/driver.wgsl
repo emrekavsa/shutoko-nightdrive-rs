@@ -16,6 +16,17 @@ struct FrameUniform {
     moon_rgb: vec4<f32>,
     sun_rgb: vec4<f32>,
     fog: vec4<f32>,
+    sky_top: vec4<f32>,
+    sky_bottom: vec4<f32>,
+    sky_pollution: vec4<f32>,
+    weather: vec4<f32>,
+    shadow_view_proj: mat4x4<f32>,
+    road: vec4<f32>,
+    road_origin: vec4<f32>,
+    flame_anim: vec4<f32>,
+    remote_hl_pos: vec4<f32>,
+    remote_hl_dir: vec4<f32>,
+    dbg: vec4<f32>,
 };
 
 // Three.js EnvironmentNode: rough surfaces gather light toward their normal.
@@ -57,7 +68,6 @@ struct CarTransformUniform {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
 @group(0) @binding(3) var t_probe: texture_cube<f32>;
-@group(0) @binding(4) var s_probe: sampler;
 
 // webgpu/cabin-lighting.js: cam izdüşümlü güneş/ay/lamba görünürlüğü ve 12×10×16 ortam ızgarası
 struct CabinUniform {

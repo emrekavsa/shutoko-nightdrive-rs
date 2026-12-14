@@ -1107,6 +1107,11 @@ impl Engine {
     pub fn set_draw_mask(&mut self, mask: u32) {
         self.renderer.set_draw_mask(mask);
     }
+    /// Deneysel `?opt=` maskesi -> `Renderer::set_opt_mask` -> `FrameUniform.dbg.y`.
+    /// `0` iken varsayılan render davranışı değişmez.
+    pub fn set_opt_mask(&mut self, mask: u32) {
+        self.renderer.set_opt_mask(mask);
+    }
     pub fn gpu_profile(&mut self, on: bool) {
         self.renderer.gpu_profile(on);
     }
@@ -2193,7 +2198,14 @@ impl Engine {
     }
 
     pub fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8], cockpit_hidden: bool) {
-        self.renderer.add_car_mesh(material_id, part_group, vertex_bytes, index_bytes, cockpit_hidden);
+        self.renderer.add_car_mesh(material_id, part_group, vertex_bytes, index_bytes, cockpit_hidden, false);
+    }
+
+    /// Internal Rust path for `CarMeshSink` (sibling `car_loader` agent):
+    /// exterior-cull flag (`opt_mask & 32`) ile kokpitte gizlenen dış parça.
+    /// JS/`wasm_bindgen` girişi 5 argümanlı `add_car_mesh` olarak korunur.
+    pub(crate) fn add_car_mesh_full(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8], cockpit_hidden: bool, cockpit_ext_hidden: bool) {
+        self.renderer.add_car_mesh(material_id, part_group, vertex_bytes, index_bytes, cockpit_hidden, cockpit_ext_hidden);
     }
 
     pub fn load_driver_rig(&mut self, json: &str) -> Result<u32, JsValue> {
@@ -2972,6 +2984,7 @@ impl Engine {
             let model = Mat4::from_translation(Vec3::new(p.x, p.y + 0.02, p.z)) * Mat4::from_rotation_y(self.carlight_state.1);
             self.renderer.set_car_lightmap(self.carlight_state.0, &(proj * view * model).to_cols_array());
         }
+        self.renderer.update_cabin_grid(&[], self.cabin_grid.atlas_u8());
         self.renderer
             .render(
                 view_proj,

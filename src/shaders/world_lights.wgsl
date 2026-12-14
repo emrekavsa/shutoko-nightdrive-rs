@@ -5,6 +5,14 @@
 // Kabin ızgarası (CPU pişmiş): başlık + lamba başına 4 kayıt + oklüzyon.
 // [0]=(sayı,GX,GY,GZ) [1]=min [2]=boyut; blok=124 vec4.
 @group(0) @binding(12) var<storage, read> cabin_grid: array<vec4<f32>>;
+// ?opt= deneyi (opt = u32(frame.dbg.y); 0 iken varsayılan yol birebir korunur):
+// pişmiş kabin oklüzyon atlası (8 x 6 x 216 R8Unorm; dilim 0..15 lamba,
+// 16 ay, 17 güneş; katman başına 12 dolgulu dilim). s_probe burada bildirilir
+// (car.wgsl'deki aynı bildirim kaldırıldı — tek bildirim kuralı; map/traffic
+// s_probe bildirmiyordu, bu dosya sağlar). NOT: frame_bgl'de binding 13 henüz
+// yok — Rust tarafı atlas dokusu + bağlama eklemeden pipeline kurulamaz.
+@group(0) @binding(4) var s_probe: sampler;
+@group(0) @binding(13) var t_cabin_atlas: texture_3d<f32>;
 
 fn grid_f(base: u32, idx: u32) -> f32 {
     let w = cabin_grid[base + idx / 4u];
@@ -22,6 +30,10 @@ fn grid_directional(which: u32, cabin_pos: vec3<f32>) -> f32 {
     let gmin = cabin_grid[1].xyz;
     let gsize = cabin_grid[2].xyz;
     let guvw = (cabin_pos - gmin) / max(gsize, vec3<f32>(1e-6));
+    // ?opt=2 (tex): pişmiş atlastan tek tap (dilim 16 ay, 17 güneş).
+    if ((u32(frame.dbg.y) & 2u) != 0u) {
+        return cabin_atlas_vis(guvw, 16u + which);
+    }
     let base = u32(cabin_grid[3].x) + which * 120u;
     return grid_vis(base, guvw, gdims);
 }
@@ -95,6 +107,16 @@ fn grid_vis_interp(base: u32, g: GridInterp) -> f32 {
     return mix(mix(c00, c10, g.fy), mix(c01, c11, g.fy), g.fz);
 }
 
+// Pişmiş atlas tek-tap oklüzyon (?opt=2, tex): 8 köşeli yazılım interpolasyonu
+// yerine donanım üçlü-doğrusal örnekleme. Atlas 8 x 6 x 216, katman başına
+// 12 dolgulu dilim (slice 0..15 lamba, 16 ay, 17 güneş).
+fn cabin_atlas_vis(guvw: vec3<f32>, slice: u32) -> f32 {
+    let ux = (clamp(guvw.x, 0.0, 1.0) * 7.0 + 0.5) / 8.0;
+    let uy = (clamp(guvw.y, 0.0, 1.0) * 5.0 + 0.5) / 6.0;
+    let uz = (f32(slice) * 12.0 + 1.0 + clamp(guvw.z, 0.0, 1.0) * 9.0 + 0.5) / 216.0;
+    return textureSampleLevel(t_cabin_atlas, s_probe, vec3<f32>(ux, uy, uz), 0.0).r;
+}
+
 fn grid_word(i: i32) -> i32 {
     return i32(grid_data[i / 4][i % 4]);
 }
@@ -161,6 +183,7 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
     var direction = vec3<f32>(0.0);
     // Kabin ızgarası: CPU top-K + pişmiş oklüzyon (pencere testi yok).
     let grid_cnt = u32(cabin_grid[0].x);
+    let opt = u32(frame.dbg.y); // ?opt= deney bayrakları (0 = varsayılan yol)
     if (receiver && grid_cnt > 0u) {
         let gdims = vec3<f32>(cabin_grid[0].y, cabin_grid[0].z, cabin_grid[0].w);
         let gmin = cabin_grid[1].xyz;
@@ -168,7 +191,12 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
         let guvw = (cabin_pos - gmin) / max(gsize, vec3<f32>(1e-6));
         // Döngü-değişmezi: indis/ağırlık kurulumu fragment başına 1 kez.
         let gi = grid_interp(guvw, gdims);
-        for (var k = 0u; k < grid_cnt; k = k + 1u) {
+        // ?opt=1 (k8): lamba döngüsü ilk 8'e kesilir.
+        var lamp_n = grid_cnt;
+        if ((opt & 1u) != 0u) {
+            lamp_n = min(grid_cnt, 8u);
+        }
+        for (var k = 0u; k < lamp_n; k = k + 1u) {
             let b = 4u + k * 124u;
             let pr = cabin_grid[b];
             let cp = cabin_grid[b + 1u];
@@ -192,7 +220,11 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
             let world_dir = dir * axes;
             // Tam-sıfır oklüzyon: renk ölçeği kurulmadan önce ele; katkılar
             // (irradiance/flux/direction) zaten +0/-0 olurdu, atlama bit-eşdeğerdir.
-            let cvis = grid_vis_interp(b + 4u, gi);
+            // ?opt=2 (tex): 8 köşe yazılım interpolasyonu yerine atlas tek-tap (dilim k = lamba k).
+            var cvis = grid_vis_interp(b + 4u, gi);
+            if ((opt & 2u) != 0u) {
+                cvis = cabin_atlas_vis(guvw, k);
+            }
             if (cvis == 0.0) { continue; }
             var color = cp.rgb * cutoff * cp.w / max(d2, 0.01);
             color /= 1.0 + dot(color, weights) / 8.0;
@@ -264,7 +296,12 @@ fn world_lamps_topk(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f3
     var flux = vec3<f32>(0.0);
     var direction = vec3<f32>(0.0);
     let grid_cnt = u32(cabin_grid[0].x);
-    for (var k = 0u; k < grid_cnt; k = k + 1u) {
+    // ?opt=1 (k8): dış gövde top-K döngüsü ilk 8'e kesilir.
+    var lamp_n = grid_cnt;
+    if ((u32(frame.dbg.y) & 1u) != 0u) {
+        lamp_n = min(grid_cnt, 8u);
+    }
+    for (var k = 0u; k < lamp_n; k = k + 1u) {
         let b = 4u + k * 124u;
         let pr = cabin_grid[b];
         let cp = cabin_grid[b + 1u];

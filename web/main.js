@@ -170,6 +170,38 @@ async function main() {
     : [Math.round((Number(renderParam) || 1080) * 16 / 9), Number(renderParam) || 1080];
   const engine = await createRenderer(canvas, internal, manifest.lights);
   if (lab) engine.set_post_debug(true, false); // FXAA açık, FSR kapalı: canvas = iç render, 1:1
+  // Deneysel `?opt=` bayrakları (virgüllü, örn. `?opt=none`, `?opt=prepass`, `?opt=prepass,cull`).
+  // Bit eşlemi (mask -> FrameUniform.dbg.y, u32 -> f32):
+  //   k8      =  1 (bit0): lamba kısayolu K=8 varyantı
+  //   tex     =  2 (bit1): opsiyonel doku yolu
+  //   no_cc   =  4 (bit2): clearcoat kapalı
+  //   fast    =  8 (bit3): birleşik hızlı yol (tek bit; istenirse k8,tex,no_cc ile birlikte verilebilir)
+  //   prepass = 16 (bit4): derinlik ön-geçişi (depth prepass)
+  //   cull    = 32 (bit5): ek eleme (cull)
+  // Varsayılan (`?opt` yokken): 63 (`extra` = k8 | tex | no_cc | fast | prepass | cull). Eski varsayılan için `?opt=none` (0).
+  // `-` öneki biti temizler (örn. `?opt=-no_cc` -> 59; 16 lamba/clearcoat geri açmak için).
+  {
+    const optStr = new URLSearchParams(location.search).get("opt");
+    if (optStr !== null && typeof engine.set_opt_mask === "function") {
+      const OPT_BITS = { k8: 1, tex: 2, no_cc: 4, noclearcoat: 4, fast: 8, all: 15, prepass: 16, cull: 32, extra: 48, full: 63 };
+      let mask = 63;
+      for (const flag of optStr.split(",")) {
+        const key = flag.trim().toLowerCase();
+        if (!key) continue;
+        if (key === "none" || key === "off" || key === "legacy" || key === "0") {
+          mask = 0;
+        } else if (key.startsWith("-") && key.slice(1) in OPT_BITS) {
+          mask &= ~OPT_BITS[key.slice(1)];
+        } else if (key in OPT_BITS) {
+          mask |= OPT_BITS[key];
+        } else {
+          console.warn(`bilinmeyen ?opt bayrağı: ${flag.trim()}`);
+        }
+      }
+      engine.set_opt_mask(mask);
+      console.info("[opt]", optStr, "mask=" + mask);
+    }
+  }
   const scriptNeck = new URLSearchParams(location.search).get("neck") === "script";
   let roadView, roadSegment;
   if (scriptNeck) {

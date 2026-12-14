@@ -292,6 +292,11 @@ export class Engine {
     set_neck_road(distance: number, forward: number, side: number, x: number, y: number, z: number): void;
     set_needle_axis(kind: number, x: number, y: number, z: number): void;
     set_needle_pivot(kind: number, x: number, y: number, z: number): void;
+    /**
+     * Deneysel `?opt=` maskesi -> `Renderer::set_opt_mask` -> `FrameUniform.dbg.y`.
+     * `0` iken varsayılan render davranışı değişmez.
+     */
+    set_opt_mask(mask: number): void;
     set_paddle_clip(direction: number, json: string): void;
     set_pioneer_music_active(active: boolean): void;
     /**
@@ -756,6 +761,7 @@ export interface InitOutput {
     readonly engine_set_neck_road: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly engine_set_needle_axis: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_set_needle_pivot: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly engine_set_opt_mask: (a: number, b: number) => void;
     readonly engine_set_paddle_clip: (a: number, b: number, c: number, d: number) => [number, number];
     readonly engine_set_pioneer_music_active: (a: number, b: number) => void;
     readonly engine_set_post_debug: (a: number, b: number, c: number) => void;

@@ -66,7 +66,7 @@ struct CarTransformUniform {
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
 @group(0) @binding(3) var t_probe: texture_cube<f32>;
-@group(0) @binding(4) var s_probe: sampler;
+// s_probe world_lights.wgsl'de bildirilir (@group(0) @binding(4); tek bildirim kuralı).
 @group(0) @binding(5) var t_water: texture_2d<f32>;
 @group(0) @binding(8) var t_car_wet: texture_2d<f32>;
 
@@ -248,6 +248,7 @@ override CABIN_RECEIVER: bool = false;
 fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     // ÖLÇÜM: draw_mask bitleri (u32(f32) ile; mask=0 iken tüm kapılar açık = eski davranış).
     let dbg = u32(frame.dbg.x);
+    let opt = u32(frame.dbg.y); // ?opt= deney bayrakları (0 iken varsayılan yol birebir aynı)
     let tex = textureSample(t_diffuse, s_diffuse, in.uv);
 
     // Remote car: mirrors stay dark (no live mirror passes for FPS).
@@ -462,7 +463,12 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     // (orijinal select): DFG + env_spec küp örneklemesi yalnızca sonuç
     // kullanıldığında koşar (bit-eşdeğer atlama).
     var ibl_spec_brdf = vec3<f32>(0.0);
-    let need_indirect_spec = glass || mat.glass_optics.w <= 1.5;
+    var need_indirect_spec = glass || mat.glass_optics.w <= 1.5;
+    // ?opt=8 (fast): mat iç yüzeyde (plastik/alkantara, rough > 0.65) DFG +
+    // env_spec atlanır (difüz sokak lambası katkısı korunur).
+    if ((opt & 8u) != 0u && is_interior && rough > 0.65) {
+        need_indirect_spec = false;
+    }
     if (need_indirect_spec) {
         let dfg_r = rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
         let dfg_a004 = min(dfg_r.x * dfg_r.x, exp2(-9.28 * ndotv)) * dfg_r.x + dfg_r.y;
@@ -512,8 +518,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     }
     var lit = albedo * (1.0 - metal) * amb + indirect_specular;
     // KHR_materials_clearcoat: ikinci, pürüzsüz yansıma katmanı (F0 0.04, kabinde kısık)
-    // ÖLÇÜM 131072: clearcoat bloğunu atla (katkı yok).
-    if (has_surface && mat.glass_optics.y > 0.001 && (dbg & 131072u) == 0u) {
+    // ÖLÇÜM 131072: clearcoat bloğunu atla (katkı yok). ?opt=4 (no_cc): aynı blok atlanır.
+    if (has_surface && mat.glass_optics.y > 0.001 && (dbg & 131072u) == 0u && (opt & 4u) == 0u) {
         let cc_rough = max(mat.glass_optics.z, 0.03);
         let cc_f = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
         let cc_dfg = cc_rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
@@ -575,3 +581,6 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     }
     return vec4<f32>(lit, opacity);
 }
+
+@fragment
+fn fs_depth() {}

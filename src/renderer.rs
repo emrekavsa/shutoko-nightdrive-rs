@@ -208,7 +208,7 @@ struct FrameUniform {
     flame_anim: [f32; 4], // x = kare karışımı, y = kare0 indisi, z = boy ölçeği, w = zarf (egzoz alevi)
     remote_hl_pos: [f32; 4], // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: [f32; 4], // xyz = forward unit vec, w = half-width e.g. 0.6
-    dbg: [f32; 4], // ÖLÇÜM: x = draw_mask sayısı (f32, <2^24 tam; car.wgsl u32() ile okur), yzw = 0
+    dbg: [f32; 4], // ÖLÇÜM: x = draw_mask sayısı (f32, <2^24 tam; car.wgsl u32() ile okur), y = opt_mask (?opt= deney bayrakları), zw = 0
 }
 
 /// Pure SkyCloudV2 (referans src/webgpu/pure-clouds-v2.js): örnekli quad bulutları.
@@ -491,6 +491,7 @@ pub struct GpuCarMesh {
     pub material_id: u32,
     pub part_group: u8, // 0 = rigid body, 1 = steering wheel
     pub cockpit_hidden: bool, // true = static R35 part (or descendant), skipped in cockpit main-pass
+    pub cockpit_ext_hidden: bool, // true = exterior part hidden in cockpit when `opt_mask & 32` (cull)
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
@@ -543,6 +544,10 @@ pub struct Renderer {
     prof: crate::gpu_profiler::GpuProfiler,
     /// Hata ayıklama: ana geçişte atlanacak çizim kategorileri (1 harita, 2 gökyüzü, 4 bulut, 8 şeffaf harita, 16 trafik, 32 araç opak, 64 araç cam/gösterge).
     draw_mask: u32,
+    /// Deneysel seçenek maskesi (`?opt=`): `FrameUniform.dbg.y` olarak shader'a
+    /// taşınır (`opt_mask as f32`, <2^24 tam). `0` iken varsayılan davranış
+    /// birebir korunur; bilinen bitler `web/main.js` yorumunda belgelenir.
+    opt_mask: u32,
     pub traffic_stats: (u64, u32),
     /// INDIRECT_FIRST_INSTANCE destekliyse trafik draw'ları önceden kaydedilmiş paketlerle çalışır.
     traffic_indirect: bool,
@@ -597,6 +602,7 @@ pub struct Renderer {
     cabin_grid_buf: wgpu::Buffer,
     cabin_mask_tex: wgpu::Texture,
     cabin_amb_tex: wgpu::Texture,
+    cabin_atlas_tex: wgpu::Texture,
     road_bg: wgpu::BindGroup,
     rain_map_tex: wgpu::Texture,
     rain_map_view: wgpu::TextureView,
@@ -865,6 +871,10 @@ pub struct Renderer {
     car_static_bundles: [Option<wgpu::RenderBundle>; 2],
     car_static_draws: [u32; 2],
     car_static_gen: [u64; 2],
+    car_depth_pipelines: [wgpu::RenderPipeline; 2],
+    car_depth_bundles: [Option<wgpu::RenderBundle>; 2],
+    car_depth_draws: [u32; 2],
+    car_depth_gen: [u64; 2],
     car_gen: u64,
     /// Multiplayer uzak R35 dış görünümü (en fazla 11 uzak oyuncu, aynı R35 mesh/doku tamponlarını paylaşır).
     /// Her slotta 5 xform tamponu: [body, wheel_lf, wheel_rf, wheel_lr, wheel_rr].
@@ -1299,6 +1309,16 @@ impl Renderer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -2591,6 +2611,18 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // 3D `R8Unorm` kabin atlası: 18 dilim × (8 × 6 × 12) = 8 × 6 × 216.
+        let cabin_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("cabin-atlas"),
+            size: wgpu::Extent3d { width: 8, height: 6, depth_or_array_layers: 216 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let cabin_atlas_view = cabin_atlas_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D3), ..Default::default() });
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame-bg"),
             layout: &frame_bgl,
@@ -2608,6 +2640,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&cabin_mask_view) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&cabin_amb_view) },
                 wgpu::BindGroupEntry { binding: 12, resource: cabin_grid_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&cabin_atlas_view) },
             ],
         });
 
@@ -2893,7 +2926,7 @@ impl Renderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: depth_write,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
                     stencil: Default::default(),
                     bias,
                 }),
@@ -2941,6 +2974,47 @@ impl Renderer {
         let car_pipeline_glass_front_bias = make_car_pipeline(
             Some(wgpu::Face::Back), Some(wgpu::BlendState::ALPHA_BLENDING), false, MSAA_SAMPLES, decal_bias, "car-glass-front-bias",
         );
+        // Cockpit car depth prepass (`opt_mask & 16`): color writes off,
+        // depth-only `fs_depth`; main-pass opaque draws then pass Early-Z
+        // equality (`LessEqual` above) with identical behavior when off.
+        let car_depth_pipelines: [wgpu::RenderPipeline; 2] = [Some(wgpu::Face::Back), None].map(|cull| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("car-depth"),
+                layout: Some(&car_pl),
+                vertex: wgpu::VertexState {
+                    module: &car_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[car_vertex_layout.clone()],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &car_shader,
+                    entry_point: Some("fs_depth"),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: cull,
+                    front_face: wgpu::FrontFace::Ccw,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: Default::default(),
+                    bias: no_bias,
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            })
+        });
 
         let make_xform_slot = |label: &str| {
             let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -3669,6 +3743,7 @@ impl Renderer {
                     wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&cabin_mask_view) },
                     wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&cabin_amb_view) },
                     wgpu::BindGroupEntry { binding: 12, resource: cabin_grid_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&cabin_atlas_view) },
                 ],
             });
             mirrors.push(MirrorTarget {
@@ -4413,6 +4488,7 @@ impl Renderer {
             exposure_debug_pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             prof,
             draw_mask: 0,
+            opt_mask: 63,
             traffic_stats: (0, 0),
             traffic_indirect: has_indirect_first,
             traffic_args_buf,
@@ -4453,6 +4529,7 @@ impl Renderer {
             cabin_grid_buf,
             cabin_mask_tex,
             cabin_amb_tex,
+            cabin_atlas_tex,
             road_bg,
             rain_map_tex,
             rain_map_view,
@@ -4655,6 +4732,10 @@ impl Renderer {
             car_static_bundles: [None, None],
             car_static_draws: [0, 0],
             car_static_gen: [u64::MAX, u64::MAX],
+            car_depth_pipelines,
+            car_depth_bundles: [None, None],
+            car_depth_draws: [0, 0],
+            car_depth_gen: [u64::MAX, u64::MAX],
             car_gen: 0,
             remote_car_xforms,
             remote_car_bundles: (0..MAX_REMOTE_CARS).map(|_| None).collect(),
@@ -4964,6 +5045,17 @@ impl Renderer {
 
     /// scene.js carLightMesh: görünürlük + model·view_proj.
     pub fn set_draw_mask(&mut self, mask: u32) { self.draw_mask = mask; }
+    /// Deneysel seçenek maskesi (`?opt=`): yalnız `FrameUniform.dbg.y`'yi
+    /// sürer; `0` iken render davranışı değişmez.
+    pub fn set_opt_mask(&mut self, mask: u32) {
+        if (self.opt_mask & (8 | 32)) != (mask & (8 | 32)) {
+            // `fast` baytı kokpit statik paket sırasını, `cull` (32) kokpit
+            // eleme kümesini değiştirir: statik + depth paketleri bayatlar.
+            self.car_static_bundles = [None, None];
+            self.car_depth_bundles = [None, None];
+        }
+        self.opt_mask = mask;
+    }
     pub fn gpu_profile(&self, on: bool) { self.prof.set_enabled(on); if on { self.prof.reset(); } }
     pub fn gpu_profile_json(&self) -> String { self.prof.json() }
 
@@ -6089,6 +6181,22 @@ impl Renderer {
 
     pub fn set_cabin_debug(&mut self, v: f32) { self.queue.write_buffer(&self.cabin_buf, 100, bytemuck::bytes_of(&v)); } // EXP (geçici)
 
+    /// Kabin ızgarası + 3D `R8Unorm` atlas yüklemesi.
+    /// `atlas`: `ATLAS_BYTES` (8 × 6 × 216) bayt; boşsa yalnız tampon yazılır.
+    pub fn update_cabin_grid(&self, cabin_grid: &[f32], atlas: &[u8]) {
+        if !cabin_grid.is_empty() {
+            self.queue.write_buffer(&self.cabin_grid_buf, 0, bytemuck::cast_slice(cabin_grid));
+        }
+        if atlas.len() >= crate::cabin_grid::ATLAS_BYTES {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &self.cabin_atlas_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &atlas[..crate::cabin_grid::ATLAS_BYTES],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: Some(6) },
+                wgpu::Extent3d { width: 8, height: 6, depth_or_array_layers: 216 },
+            );
+        }
+    }
+
     pub fn clear_car(&mut self) {
         self.mirror_bounds = [None; 3];
         self.mirror_visible = [false; 3];
@@ -6116,7 +6224,7 @@ impl Renderer {
         self.halo_meshes.push((led, material_id, vb, (vertex_bytes.len() / 32) as u32));
     }
 
-    pub fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8], cockpit_hidden: bool) {
+    pub fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8], cockpit_hidden: bool, cockpit_ext_hidden: bool) {
         if vertex_bytes.is_empty() || index_bytes.is_empty() {
             return;
         }
@@ -6145,6 +6253,7 @@ impl Renderer {
             material_id,
             part_group,
             cockpit_hidden,
+            cockpit_ext_hidden,
             vertex_buffer,
             index_buffer,
             index_count: (index_bytes.len() / 4) as u32,
@@ -6171,6 +6280,7 @@ impl Renderer {
             material_id,
             part_group: 0,
             cockpit_hidden: false,
+            cockpit_ext_hidden: false,
             vertex_buffer,
             index_buffer,
             index_count: (index_bytes.len() / 4) as u32,
@@ -6503,9 +6613,63 @@ impl Renderer {
         enc.set_bind_group(0, &self.frame_bind_group, &[]);
         let mut car_double = None;
         let mut draws = 0u32;
+        // `fast` (`opt_mask & 8`): kokpit mesh'lerini R35 gözünden öne-arkaya
+        // sırala (erken-Z). Opak önce, şeffaf sonra (bu paket yalnız opak
+        // çizer; şeffaf/cam atlanır).
+        let mut order: Vec<&GpuCarMesh> = Vec::new();
+        if (self.opt_mask & 8) != 0 {
+            for m in &self.car_meshes {
+                if m.part_group != 0 { continue; }
+                if cockpit_view && m.cockpit_hidden { continue; }
+                if cockpit_view && (self.opt_mask & 32) != 0 && m.cockpit_ext_hidden { continue; }
+                let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+                if mat.transparent || mat.is_glass { continue; }
+                order.push(m);
+            }
+            let eye = Vec3::new(-0.369656, 1.1144, 0.23748);
+            let dist2 = |m: &&GpuCarMesh| -> f32 {
+                m.local_bounds.map_or(f32::INFINITY, |(lo, hi)| {
+                    let c = (lo + hi) * 0.5;
+                    (c - eye).length_squared()
+                })
+            };
+            order.sort_by(|a, b| dist2(a).partial_cmp(&dist2(b)).unwrap_or(std::cmp::Ordering::Equal));
+            for m in order {
+                let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+                let surface = if mat.solid && !mat.polygon_offset { mat.lit_surface } else { None };
+                let surface_bias = if mat.solid && mat.polygon_offset { mat.lit_surface } else { None };
+                let key = (mat.double_sided, mat.polygon_offset, mat.solid, surface, surface_bias);
+                if car_double != Some(key) {
+                    enc.set_pipeline(match (mat.double_sided, mat.polygon_offset) {
+                        (double, false) if mat.solid => match surface {
+                            Some(receiver) => &self.car_lit[receiver as usize][double as usize],
+                            None => &self.car_solid[double as usize],
+                        },
+                        (double, true) if mat.solid => match surface_bias {
+                            Some(receiver) => &self.car_lit_bias[receiver as usize][double as usize],
+                            None => &self.car_solid_bias[double as usize],
+                        },
+                        (false, false) => &self.car_pipeline_opaque,
+                        (true, false) => &self.car_pipeline_double,
+                        (false, true) => &self.car_pipeline_opaque_bias,
+                        (true, true) => &self.car_pipeline_double_bias,
+                    });
+                    car_double = Some(key);
+                }
+                enc.set_bind_group(1, &mat.bind_group, &[]);
+                enc.set_bind_group(2, &self.car_xform_bg_body, &[]);
+                enc.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+                enc.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                enc.draw_indexed(0..m.index_count, 0, 0..1);
+                draws += 1;
+            }
+            let label = if cockpit_view { "car-static-cockpit" } else { "car-static-chase" };
+            return (enc.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }), draws);
+        }
         for m in &self.car_meshes {
             if m.part_group != 0 { continue; }
             if cockpit_view && m.cockpit_hidden { continue; }
+            if cockpit_view && (self.opt_mask & 32) != 0 && m.cockpit_ext_hidden { continue; }
             let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
             if mat.transparent || mat.is_glass { continue; }
             let surface = if mat.solid && !mat.polygon_offset { mat.lit_surface } else { None };
@@ -6536,6 +6700,79 @@ impl Renderer {
             draws += 1;
         }
         let label = if cockpit_view { "car-static-cockpit" } else { "car-static-chase" };
+        (enc.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }), draws)
+    }
+
+    /// Cockpit car depth prepass (`opt_mask & 16`): yalnız solid/dekalsiz
+    /// opak statik mesh'ler (`part_group == 0`, `mat.solid`,
+    /// `!transparent`, `!is_glass`, `!polygon_offset`). `car_pl` düzeni
+    /// gereği grup 1'de malzeme bağ grubu gerekir (`fs_depth` okumasa da).
+    fn record_car_depth_static(&self, cockpit_view: bool) -> (wgpu::RenderBundle, u32) {
+        let mut enc = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+            label: Some(if cockpit_view { "car-depth-cockpit" } else { "car-depth-chase" }),
+            color_formats: &[Some(HDR_FORMAT)],
+            depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+                format: wgpu::TextureFormat::Depth32Float, depth_read_only: false, stencil_read_only: true,
+            }),
+            sample_count: MSAA_SAMPLES,
+            multiview: None,
+        });
+        enc.set_bind_group(0, &self.frame_bind_group, &[]);
+        let mut car_double: Option<bool> = None;
+        let mut draws = 0u32;
+        // `fast` (`opt_mask & 8`): statik paketle aynı önden-arkaya göz sırası.
+        let mut order: Vec<&GpuCarMesh> = Vec::new();
+        if (self.opt_mask & 8) != 0 {
+            for m in &self.car_meshes {
+                if m.part_group != 0 { continue; }
+                if cockpit_view && m.cockpit_hidden { continue; }
+                if cockpit_view && (self.opt_mask & 32) != 0 && m.cockpit_ext_hidden { continue; }
+                let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+                if !mat.solid || mat.transparent || mat.is_glass || mat.polygon_offset { continue; }
+                order.push(m);
+            }
+            let eye = Vec3::new(-0.369656, 1.1144, 0.23748);
+            let dist2 = |m: &&GpuCarMesh| -> f32 {
+                m.local_bounds.map_or(f32::INFINITY, |(lo, hi)| {
+                    let c = (lo + hi) * 0.5;
+                    (c - eye).length_squared()
+                })
+            };
+            order.sort_by(|a, b| dist2(a).partial_cmp(&dist2(b)).unwrap_or(std::cmp::Ordering::Equal));
+            for m in order {
+                let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+                if car_double != Some(mat.double_sided) {
+                    enc.set_pipeline(&self.car_depth_pipelines[mat.double_sided as usize]);
+                    car_double = Some(mat.double_sided);
+                }
+                enc.set_bind_group(1, &mat.bind_group, &[]);
+                enc.set_bind_group(2, &self.car_xform_bg_body, &[]);
+                enc.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+                enc.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                enc.draw_indexed(0..m.index_count, 0, 0..1);
+                draws += 1;
+            }
+            let label = if cockpit_view { "car-depth-cockpit" } else { "car-depth-chase" };
+            return (enc.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }), draws);
+        }
+        for m in &self.car_meshes {
+            if m.part_group != 0 { continue; }
+            if cockpit_view && m.cockpit_hidden { continue; }
+            if cockpit_view && (self.opt_mask & 32) != 0 && m.cockpit_ext_hidden { continue; }
+            let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+            if !mat.solid || mat.transparent || mat.is_glass || mat.polygon_offset { continue; }
+            if car_double != Some(mat.double_sided) {
+                enc.set_pipeline(&self.car_depth_pipelines[mat.double_sided as usize]);
+                car_double = Some(mat.double_sided);
+            }
+            enc.set_bind_group(1, &mat.bind_group, &[]);
+            enc.set_bind_group(2, &self.car_xform_bg_body, &[]);
+            enc.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+            enc.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            enc.draw_indexed(0..m.index_count, 0, 0..1);
+            draws += 1;
+        }
+        let label = if cockpit_view { "car-depth-cockpit" } else { "car-depth-chase" };
         (enc.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }), draws)
     }
 
@@ -6854,7 +7091,7 @@ impl Renderer {
             );
         }
         if !cabin_grid.is_empty() {
-            self.queue.write_buffer(&self.cabin_grid_buf, 0, bytemuck::cast_slice(cabin_grid));
+            self.update_cabin_grid(cabin_grid, &[]);
         }
 
         let lights_on = headlight_mode > 0;
@@ -6928,7 +7165,7 @@ impl Renderer {
                 flame_anim,
                 remote_hl_pos: self.remote_hl_pos,
                 remote_hl_dir: self.remote_hl_dir,
-                dbg: [self.draw_mask as f32, 0.0, 0.0, 0.0],
+                dbg: [self.draw_mask as f32, self.opt_mask as f32, 0.0, 0.0],
             }),
         );
         self.queue.write_buffer(
@@ -7472,10 +7709,16 @@ impl Renderer {
                     self.mirror_visible[idx] = visible;
                     let timer = &mut self.mirror_timers[idx];
                     *timer += dt;
-                    let due = slots < max_mirror_jobs && *timer + 1e-7 >= MIRROR_INTERVAL;
+                    // `fast` (`opt_mask & 8`): yan aynalar (1, 2) 30 Hz'e düşer.
+                    let interval = if (self.opt_mask & 8) != 0 && (idx == 1 || idx == 2) {
+                        MIRROR_INTERVAL * 2.0
+                    } else {
+                        MIRROR_INTERVAL
+                    };
+                    let due = slots < max_mirror_jobs && *timer + 1e-7 >= interval;
                     if due {
                         slots += 1;
-                        *timer = (*timer - MIRROR_INTERVAL).clamp(0.0, MIRROR_INTERVAL);
+                        *timer = (*timer - interval).clamp(0.0, interval);
                     }
                     if returning || (visible && due) {
                         if returning { *timer = 0.0; }
@@ -7631,7 +7874,7 @@ impl Renderer {
                         flame_anim,
                         remote_hl_pos: self.remote_hl_pos,
                         remote_hl_dir: self.remote_hl_dir,
-                        dbg: [self.draw_mask as f32, 0.0, 0.0, 0.0],
+                        dbg: [self.draw_mask as f32, self.opt_mask as f32, 0.0, 0.0],
                     }),
                 );
 
@@ -7750,7 +7993,8 @@ impl Renderer {
                 mpass.draw(0..3, 0..1);
                 // Pure SkyCloudV2 (1x): LessEqual + yazmasız; tünel/köprü
                 // aynalarında opak geometri arkasında kalan bulutlar elenir.
-                if self.clouds_v2.count > 0 {
+                // `fast` (`opt_mask & 8`): mirror-pass bulutları atlar.
+                if self.clouds_v2.count > 0 && (self.opt_mask & 8) == 0 {
                     if let Some(bg) = &self.clouds_v2.bind_group {
                         mpass.set_pipeline(&self.clouds_v2.pipeline_1x);
                         mpass.set_bind_group(0, &m.frame_bind_group, &[]);
@@ -7759,8 +8003,10 @@ impl Renderer {
                         mpass.draw(0..6, 0..self.clouds_v2.count);
                     }
                 }
-                // Şeffaf harita malzemeleri opaklardan sonra, karışımlı pipeline ile
+                // Şeffaf harita malzemeleri opaklardan sonra, karışımlı pipeline ile.
+                // `fast` (`opt_mask & 8`): mirror-pass karışımlıları atlar.
                 mpass.set_bind_group(0, &m.frame_bind_group, &[]);
+                if (self.opt_mask & 8) == 0 {
                 for (tile, g, mat) in &blended {
                     mpass.set_pipeline(&self.map_pipelines[&(false, mat.double_sided, 0, 2)]);
 mpass.set_bind_group(2, &self.road_bg, &[]);
@@ -7769,6 +8015,7 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                     mpass.set_bind_group(1, &mat.bind_group, &[]);
                     mpass.draw_indexed(g.index_start..g.index_start + g.index_count, g.base_vertex, 0..1);
                     draw_calls += 1;
+                }
                 }
             }
         }
@@ -7892,6 +8139,24 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                 let mut bundled = false;
                 if bundle_ok {
                     let slot = usize::from(cockpit_view);
+                    // Depth prepass (`opt_mask & 16`): yalnız kokpit görünümünde,
+                    // statik paketten hemen önce; solid/dekalsiz opak gövdeyi
+                    // `Less` ile yazar, ana opak çizimler `LessEqual` ile geçer.
+                    if cockpit_view && (self.opt_mask & 16) != 0 {
+                        let depth_stale = self.car_depth_bundles[slot].is_none()
+                            || self.car_depth_gen[slot] != self.car_gen;
+                        if depth_stale {
+                            let (bundle, draws) = self.record_car_depth_static(cockpit_view);
+                            self.car_depth_bundles[slot] = Some(bundle);
+                            self.car_depth_draws[slot] = draws;
+                            self.car_depth_gen[slot] = self.car_gen;
+                        }
+                        if let Some(bundle) = &self.car_depth_bundles[slot] {
+                            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                            pass.execute_bundles(std::iter::once(bundle));
+                            draw_calls += self.car_depth_draws[slot];
+                        }
+                    }
                     let stale = self.car_static_bundles[slot].is_none()
                         || self.car_static_gen[slot] != self.car_gen;
                     if stale {
@@ -7913,6 +8178,7 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                     if bundled && m.part_group == 0 { continue; }
                     if outside(m, &main_views) { continue; }
                     if cockpit_view && m.cockpit_hidden { continue; }
+                    if cockpit_view && (self.opt_mask & 32) != 0 && m.cockpit_ext_hidden { continue; }
                     let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
                     if mat.transparent || mat.is_glass { continue; }
                     if m.part_group >= 10 && m.part_group <= 29 {

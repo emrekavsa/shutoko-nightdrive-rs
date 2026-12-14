@@ -10,7 +10,7 @@ pub const CAR_MIRROR_MAT_BASE_OFFSET: usize = 10;
 
 pub trait CarSink {
     fn add_car_material(&mut self, json: &str);
-    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertices: &[u8], indices: &[u8], cockpit_hidden: bool);
+    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertices: &[u8], indices: &[u8], cockpit_hidden: bool, cockpit_ext_hidden: bool);
     fn set_paddle_clip(&mut self, slot: usize, json: &str);
     fn set_wiper_clip(&mut self, side: usize, json: &str);
     fn set_wheel_node(&mut self, idx: usize, parent: &[f32], world: &[f32]);
@@ -299,6 +299,53 @@ fn static_part_name(n: &str) -> bool {
 
 const SKIN_TINTS: &[(&str, &str)] = &[]; // eşleştirme `skin_tint_key` içinde
 
+/// Kokpit (`cockpit_view`) ana-pass eleme: sürücü gözünden
+/// (`(-0.37, 1.114, 0.237)`, ileriye/yana bakış) ASLA görünmeyen
+/// `part_group == 0` dış/arka parça adları.
+///
+/// Gerçek R35 GLB (`bkxhm-nissan-gtr-21-rb-kit/car.glb`, 807 düğüm)
+/// denetimine dayanır — uydurma tahmin değil. Eşleşen gerçek düğümler:
+/// `bump_rear_ok_SUB0/1/2/3/4/5/6/7/8/9/10/011/012`,
+/// `bump_rear_ok_red_glass_left/right`, `bump_rear_ok_diffuser_glass_red`,
+/// `bump_rear_ok_diffuser_light_base`, `boot_ok_SUB0..4`, `boot_ok.011`,
+/// `lights_rear_brakes/tail_left/tail_right/ind_left/ind_right/misc_1/misc_2/reverse`,
+/// `lights_red_rear_side_left/right`, `lights_bumper_rear_diffuser_red`,
+/// `ledrearbrake`, `rear_plate`, `exhaust001` (0-tri kukla).
+/// `wing*`/`spoiler*`/`trunk*`/`taillight*` bu GLB'de yoktur ama aynı
+/// kural ailesi için ileriye dönük korunur.
+///
+/// ASLA `true` dönmez: `bonnet*`, `bump_front*`, `lights_front*`,
+/// `door*`, `mirror*`, `wiper*`, `glass*`, `windscreen*`, `interior*`,
+/// `int_*`, `dash*`, `seat*`, `steer*`, `wheel*`, göstergeler/iğneler/LED'ler
+/// (`LED_*`, `ARROW_*`, `gear*`), ön çamurluklar/A-direkleri.
+pub fn cockpit_exterior_part_name(n: &str) -> bool {
+    let l = n.to_ascii_lowercase();
+    let l = l.as_str();
+    // Ön/yan camdan görünenler + kokpit parçaları: asla eleme.
+    if ["bonnet", "door", "mirror", "wiper", "glass", "windscreen", "interior", "int_", "dash",
+        "seat", "steer", "wheel", "led_", "arrow_", "gear", "cockpit", "f_steer", "steering",
+        "bump_front", "lights_front", "fender", "pillar"]
+        .iter().any(|p| l.starts_with(p))
+    {
+        return false;
+    }
+    l.starts_with("bump_rear")
+        || l.starts_with("boot")
+        || l.starts_with("trunk")
+        || l.starts_with("wing")
+        || l.starts_with("spoiler")
+        || l.starts_with("exhaust")
+        || l.starts_with("diffuser")
+        || l.contains("_diffuser_")
+        || l.starts_with("lights_rear_")
+        || l.starts_with("lights_red_rear_")
+        || l.starts_with("lights_bumper_rear_")
+        || l.starts_with("lights_boot_tail")
+        || l.starts_with("ledrearbrake")
+        || l.starts_with("taillight")
+        || l.starts_with("rear_plate")
+}
+
 fn skin_tint_key(n: &str) -> Option<&'static str> {
     let _ = SKIN_TINTS;
     let l = n.to_ascii_lowercase();
@@ -452,7 +499,7 @@ pub struct GlassRainPane {
     pub proxy_indices: Vec<u32>,
 }
 
-struct Bucket { mat_id: u32, part_group: u8, cockpit_hidden: bool, verts: Vec<f32>, idxs: Vec<u32>, v_total: u32 }
+struct Bucket { mat_id: u32, part_group: u8, cockpit_hidden: bool, cockpit_ext_hidden: bool, verts: Vec<f32>, idxs: Vec<u32>, v_total: u32 }
 
 /// Yağmur panesi üretimi için ham cam kaynağı: mesh düğümünün lokal
 /// POSITION/NORMAL/TANGENT verisi + düğümün araç-kök uzayındaki dünyası.
@@ -497,7 +544,7 @@ struct Loader<'a, S: CarSink> {
     windscreen_materials: Vec<(i64, u32)>,
     lamp_nodes: HashMap<String, Lamp>,
     buckets: Vec<Bucket>,
-    bucket_index: HashMap<(u32, u8, bool), usize>,
+    bucket_index: HashMap<(u32, u8, bool, bool), usize>,
     glass_sources: HashMap<String, GlassSource>,
     wiper_sources: HashMap<String, WiperSource>,
     anchors: HashMap<&'static str, Mat>,
@@ -552,12 +599,13 @@ impl<'a, S: CarSink> Loader<'a, S> {
         json!({ "parent": f(parent), "base": f(world), "frames": frames }).to_string()
     }
 
-    fn visit(&mut self, node_idx: usize, parent: &Mat, group_tag: u8, inherited_lamp: Option<Lamp>, inherited_cabin: &'static str, inherited_hidden: bool) {
+    fn visit(&mut self, node_idx: usize, parent: &Mat, group_tag: u8, inherited_lamp: Option<Lamp>, inherited_cabin: &'static str, inherited_hidden: bool, inherited_ext_hidden: bool) {
         let n = self.gltf["nodes"][node_idx].clone();
         let name = n["name"].as_str().unwrap_or("").to_string();
         let name = name.as_str();
         let cabin_state: &'static str = if cabin_part(name) { "yes" } else if door_dummy(name) { "door" } else { inherited_cabin };
         let cockpit_hidden = inherited_hidden || static_part_name(name);
+        let cockpit_ext_hidden = inherited_ext_hidden || cockpit_exterior_part_name(name);
         let world = mat4_mul(parent, &node_local_matrix(&n));
         let mut next_tag = group_tag;
         let disc = self.brake_discs.iter().position(|d| *d == name);
@@ -608,15 +656,15 @@ impl<'a, S: CarSink> Loader<'a, S> {
         if let Some(mesh_idx) = n["mesh"].as_u64() {
             if !ci_starts(name, "DRIVER") {
                 let prims = self.gltf["meshes"][mesh_idx as usize]["primitives"].as_array().cloned().unwrap_or_default();
-                for prim in &prims { self.visit_primitive(prim, name, &world, next_tag, &lamp, cabin_state, mirror_idx, cockpit_hidden); }
+                for prim in &prims { self.visit_primitive(prim, name, &world, next_tag, &lamp, cabin_state, mirror_idx, cockpit_hidden, cockpit_ext_hidden); }
             }
         }
-        for c in n["children"].as_array().cloned().unwrap_or_default() { self.visit(c.as_u64().unwrap() as usize, &world, next_tag, lamp.clone(), cabin_state, cockpit_hidden); }
+        for c in n["children"].as_array().cloned().unwrap_or_default() { self.visit(c.as_u64().unwrap() as usize, &world, next_tag, lamp.clone(), cabin_state, cockpit_hidden, cockpit_ext_hidden); }
         if entering_bulb { self.bulb_depth -= 1; }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn visit_primitive(&mut self, prim: &Value, name: &str, world: &Mat, next_tag: u8, lamp: &Option<Lamp>, cabin_state: &str, mirror_idx: i32, cockpit_hidden: bool) {
+    fn visit_primitive(&mut self, prim: &Value, name: &str, world: &Mat, next_tag: u8, lamp: &Option<Lamp>, cabin_state: &str, mirror_idx: i32, cockpit_hidden: bool, cockpit_ext_hidden: bool) {
         let attrs = &prim["attributes"];
         let Some(pos_acc) = attrs["POSITION"].as_u64() else { return };
         let pos = self.read_f32(pos_acc as usize);
@@ -715,9 +763,9 @@ impl<'a, S: CarSink> Loader<'a, S> {
             self.cabin_windows.push((wp, idx.clone().unwrap_or_default()));
         }
         let part_group = next_tag;
-        let b_index = match self.bucket_index.get(&(mat_id, part_group, cockpit_hidden)) {
+        let b_index = match self.bucket_index.get(&(mat_id, part_group, cockpit_hidden, cockpit_ext_hidden)) {
             Some(i) => *i,
-            None => { self.buckets.push(Bucket { mat_id, part_group, cockpit_hidden, verts: vec![], idxs: vec![], v_total: 0 }); self.bucket_index.insert((mat_id, part_group, cockpit_hidden), self.buckets.len() - 1); self.buckets.len() - 1 }
+            None => { self.buckets.push(Bucket { mat_id, part_group, cockpit_hidden, cockpit_ext_hidden, verts: vec![], idxs: vec![], v_total: 0 }); self.bucket_index.insert((mat_id, part_group, cockpit_hidden, cockpit_ext_hidden), self.buckets.len() - 1); self.buckets.len() - 1 }
         };
         let base_v = self.buckets[b_index].v_total;
         let mut v_arr = vec![0f32; v_count * 8];
@@ -1335,7 +1383,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
     // ---- sahne
     let scene = &gltf["scenes"][gltf["scene"].as_u64().unwrap_or(0) as usize];
     let identity: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-    for r in scene["nodes"].as_array().cloned().unwrap_or_default() { ld.visit(r.as_u64().unwrap() as usize, &identity, 0, None, "", false); }
+    for r in scene["nodes"].as_array().cloned().unwrap_or_default() { ld.visit(r.as_u64().unwrap() as usize, &identity, 0, None, "", false, false); }
 
     let windows = std::mem::take(&mut ld.cabin_windows);
     for (p, i) in &windows { ld.sink.cabin_add_window(p, i); }
@@ -1401,11 +1449,11 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
                 f_base += 4;
             }
         }
-        ld.sink.add_car_mesh(id, 0, &pack_f32(&fv), &pack_u32(&fi), false);
+        ld.sink.add_car_mesh(id, 0, &pack_f32(&fv), &pack_u32(&fi), false, true);
     }
 
     let buckets = std::mem::take(&mut ld.buckets);
-    for b in &buckets { ld.sink.add_car_mesh(b.mat_id, b.part_group, &pack_f32(&b.verts), &pack_u32(&b.idxs), b.cockpit_hidden); }
+    for b in &buckets { ld.sink.add_car_mesh(b.mat_id, b.part_group, &pack_f32(&b.verts), &pack_u32(&b.idxs), b.cockpit_hidden, b.cockpit_ext_hidden); }
 
     // ---- kadran ekranları (tuval çizimi tarayıcı tarafında)
     ld.sink.invalidate_instruments();
@@ -1442,7 +1490,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
             verts.extend(normal.iter().map(|c| (c * facing) as f32));
             verts.push(u as f32); verts.push(v as f32);
         }
-        ld.sink.add_car_mesh(id, if spec.anchor == "STEER_13" { 1 } else { 0 }, &pack_f32(&verts), &pack_u32(&[0, 3, 2, 0, 2, 1]), false);
+        ld.sink.add_car_mesh(id, if spec.anchor == "STEER_13" { 1 } else { 0 }, &pack_f32(&verts), &pack_u32(&[0, 3, 2, 0, 2, 1]), false, false);
         result.displays.push(DisplayRef { index, texture_id, name: spec.name, anchor: spec.anchor, align: spec.align, initial: spec.initial, width_px: canvas_w, height_px: 256 });
     }
 
@@ -1452,4 +1500,83 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
     result.needs_halo = ld.halo_ready;
     result.images = images;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockSink {
+        pub meshes: Vec<(u32, u8, bool, bool)>,
+    }
+
+    impl CarSink for MockSink {
+        fn add_car_material(&mut self, _json: &str) {}
+        fn add_car_mesh(&mut self, material_id: u32, part_group: u8, _vertices: &[u8], _indices: &[u8], cockpit_hidden: bool, cockpit_ext_hidden: bool) {
+            self.meshes.push((material_id, part_group, cockpit_hidden, cockpit_ext_hidden));
+        }
+        fn set_paddle_clip(&mut self, _slot: usize, _json: &str) {}
+        fn set_wiper_clip(&mut self, _side: usize, _json: &str) {}
+        fn set_wheel_node(&mut self, _idx: usize, _parent: &[f32], _world: &[f32]) {}
+        fn set_steer_pivot(&mut self, _x: f32, _y: f32, _z: f32) {}
+        fn set_steer_axis(&mut self, _x: f32, _y: f32, _z: f32) {}
+        fn set_needle_pivot(&mut self, _kind: u8, _x: f32, _y: f32, _z: f32) {}
+        fn set_needle_axis(&mut self, _kind: u8, _x: f32, _y: f32, _z: f32) {}
+        fn cabin_add_window(&mut self, _positions: &[f64], _indices: &[u32]) {}
+        fn cabin_build(&mut self) -> bool { true }
+        fn set_headlight_anchors(&mut self, _l: [f32; 3], _r: [f32; 3]) {}
+        fn set_mirror_bounds(&mut self, _idx: usize, _min: [f32; 3], _max: [f32; 3]) {}
+        fn set_mirror_geometry(&mut self, _idx: u32, _c: [f32; 3], _n: [f32; 3]) {}
+        fn add_wheel_halo(&mut self, _led: u32, _material_id: u32, _vertices: &[u8]) {}
+        fn invalidate_instruments(&mut self) {}
+        fn mark_car_display_texture(&mut self, _id: u32) {}
+        fn upload_blank_nav(&mut self, _id: u32, _width: u32, _height: u32) {}
+    }
+
+    #[test]
+    fn cockpit_exterior_matches_real_rear_nodes() {
+        // Gerçek `car.glb` (bkxhm R35) arka/dış düğümleri: kokpitten görünmez.
+        for n in [
+            "bump_rear_ok_SUB0", "bump_rear_ok_SUB5", "bump_rear_ok_SUB011", "bump_rear_ok_SUB1",
+            "bump_rear_ok_red_glass_left", "bump_rear_ok_red_glass_right",
+            "bump_rear_ok_diffuser_glass_red", "bump_rear_ok_diffuser_light_base",
+            "boot_ok_SUB0", "boot_ok_SUB1", "boot_ok_SUB2", "boot_ok.011",
+            "lights_rear_brakes", "lights_rear_tail_left", "lights_rear_tail_right",
+            "lights_rear_ind_left", "lights_rear_ind_right", "lights_rear_misc_1",
+            "lights_rear_misc_2", "lights_rear_reverse",
+            "lights_red_rear_side_left", "lights_red_rear_side_right",
+            "lights_bumper_rear_diffuser_red", "lights_boot_tail_brake_light",
+            "ledrearbrake", "rear_plate", "exhaust001",
+        ] {
+            assert!(cockpit_exterior_part_name(n), "{n} gizlenmeli");
+        }
+    }
+
+    #[test]
+    fn cockpit_exterior_rejects_visible_nodes() {
+        // Sürücü gözünden görünenler: kaput, kapılar, aynalar, silecekler,
+        // camlar, kokpit, koltuklar, direksiyon, tekerler, göstergeler, ön tampon/farlar.
+        for n in [
+            "bonnet_ok", "bonnet_ok_SUB1",
+            "door_lf_ok", "door_lf_ok_SUB0", "door_rf_ok_SUB3",
+            "door_lf_ok_Mirror", "interior_Mirror",
+            "interior_dash", "interior_ao_SUB0",
+            "wipers_left", "wipers_left_SUB1", "wipers_right_SUB0",
+            "glass_lf_ok_ext", "windscreen_ok_ext", "windscreen_ok_ext_rear_sides",
+            "seat_r_SUB5", "f_steer270_SUB5", "steering_base_SUB1",
+            "WHEEL_LF", "TYRE_235_35_19_LF",
+            "LED_0", "LED_RPM_10", "ARROW_RPM", "gear_gauge",
+            "bump_front_ok_SUB5", "lights_front_lowbeams_left",
+        ] {
+            assert!(!cockpit_exterior_part_name(n), "{n} gizlenmemeli");
+        }
+    }
+
+    #[test]
+    fn mock_sink_accepts_ext_hidden_flag() {
+        let mut s = MockSink { meshes: vec![] };
+        s.add_car_mesh(1, 0, &[], &[], false, true);
+        s.add_car_mesh(2, 0, &[], &[], false, false);
+        assert_eq!(s.meshes, vec![(1, 0, false, true), (2, 0, false, false)]);
+    }
 }

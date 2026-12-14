@@ -153,6 +153,7 @@ export const engine_set_mirror_geometry: (a: number, b: number, c: number, d: nu
 export const engine_set_neck_road: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
 export const engine_set_needle_axis: (a: number, b: number, c: number, d: number, e: number) => void;
 export const engine_set_needle_pivot: (a: number, b: number, c: number, d: number, e: number) => void;
+export const engine_set_opt_mask: (a: number, b: number) => void;
 export const engine_set_paddle_clip: (a: number, b: number, c: number, d: number) => [number, number];
 export const engine_set_pioneer_music_active: (a: number, b: number) => void;
 export const engine_set_post_debug: (a: number, b: number, c: number) => void;
