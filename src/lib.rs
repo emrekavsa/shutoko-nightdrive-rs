@@ -2524,12 +2524,25 @@ impl Engine {
             &mut self.traffic_instances,
             &mut self.traffic_ranges,
         );
-        self.traffic.append_remote_instances(
-            native_pos,
-            &self.remote_players,
-            &mut self.traffic_instances,
-            &mut self.traffic_ranges,
-        );
+        // Uzak multiplayer oyuncuları trafik sedanı yerine gerçek R35 dış görünümüyle çizilir.
+        // `body_matrix.inverse() * graphics_matrix` fizik ağırlık merkezinden R35 görsel
+        // tabanına olan sabit ofseti taşır; böylece lastikler yola tam oturur (uçma biter).
+        let local_gfx_offset = if self.physics.initialized {
+            tel.body_matrix.inverse() * tel.graphics_matrix
+        } else {
+            Mat4::IDENTITY
+        };
+        let mut remote_mats = Vec::with_capacity(self.remote_players.len() / 8);
+        for chunk in self.remote_players.chunks_exact(8) {
+            let remote_native = Vec3::new(chunk[0], chunk[1], chunk[2]);
+            let dx = remote_native.x - native_pos.x;
+            let dz = remote_native.z - native_pos.z;
+            if dx * dx + dz * dz > 500.0 * 500.0 {
+                continue;
+            }
+            remote_mats.push(remote_car_matrix(native_pos, remote_native, chunk[3], local_gfx_offset));
+        }
+        self.renderer.set_remote_cars(&remote_mats);
         // Kabin ızgarası: arabaya en çok ışık veren lambaların oklüzyonu CPU'da.
         if self.cabin_grid.db_len() == 0 {
             if let Some(idx) = &self.lights {
@@ -3329,4 +3342,36 @@ mod glass_history_tests {
             assert!(!inputs[slot].enabled);
         }
     }
+
+    #[test]
+    fn remote_car_matrix_grounds_r35_with_local_graphics_offset() {
+        let player = Vec3::new(100.0, 12.55, -250.0);
+        let yaw = 0.75_f32;
+        let local_gfx = Mat4::from_translation(Vec3::new(0.0, -0.55, 0.04));
+        // Same position/heading as local car -> visual origin Y must sit at 12.00 (not CoG 12.55).
+        let same = remote_car_matrix(player, player, yaw, local_gfx);
+        let expected_local = Mat4::from_translation(Vec3::new(0.0, player.y, 0.0))
+            * Mat4::from_rotation_y(yaw)
+            * local_gfx;
+        assert!((same.w_axis.y - 12.0).abs() < 1e-4, "expected ground-flush y=12.0, got {}", same.w_axis.y);
+        for c in 0..4 {
+            assert!((same.col(c) - expected_local.col(c)).length() < 1e-4);
+        }
+        // Remote car 6 m ahead on native X -> floating-origin X = player.x - remote.x = -6.0.
+        let remote = Vec3::new(106.0, 12.55, -250.0);
+        let m = remote_car_matrix(player, remote, 0.0, local_gfx);
+        assert!((m.w_axis.x - (-6.0)).abs() < 1e-4);
+        assert!((m.w_axis.y - 12.0).abs() < 1e-4);
+    }
+}
+
+/// Uzak oyuncunun R35 dünya matrisi: yüzen merkezli `(player.x - remote.x, remote.y, player.z - remote.z)`
+/// üzerine yön açısı ve fizik ağırlık merkezinden R35 görsel tabanına olan ofset uygulanır.
+fn remote_car_matrix(player_native: Vec3, remote_native: Vec3, remote_yaw: f32, local_gfx_offset: Mat4) -> Mat4 {
+    let world = Vec3::new(
+        player_native.x - remote_native.x,
+        remote_native.y,
+        player_native.z - remote_native.z,
+    );
+    Mat4::from_translation(world) * Mat4::from_rotation_y(remote_yaw) * local_gfx_offset
 }

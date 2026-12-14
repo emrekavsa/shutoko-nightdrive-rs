@@ -817,6 +817,12 @@ pub struct Renderer {
     car_static_draws: [u32; 2],
     car_static_gen: [u64; 2],
     car_gen: u64,
+    /// Multiplayer uzak R35 dış görünümü (en fazla 11 uzak oyuncu, aynı R35 mesh/doku tamponlarını paylaşır).
+    remote_car_xforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    remote_car_bundles: Vec<Option<wgpu::RenderBundle>>,
+    remote_car_draws: Vec<u32>,
+    remote_car_gen: Vec<u64>,
+    remote_car_mats: Vec<Mat4>,
 
     driver_pipeline: wgpu::RenderPipeline,
     driver_joints_buf: wgpu::Buffer,
@@ -2905,6 +2911,10 @@ impl Renderer {
             make_xform_slot("car-wheel-lr"),
             make_xform_slot("car-wheel-rr"),
         ];
+        const MAX_REMOTE_CARS: usize = 11;
+        let remote_car_xforms: Vec<(wgpu::Buffer, wgpu::BindGroup)> = (0..MAX_REMOTE_CARS)
+            .map(|i| make_xform_slot(&format!("remote-car-xform-{i}")))
+            .collect();
 
         let halo_depth_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("halo-depth-bgl"),
@@ -4560,6 +4570,11 @@ impl Renderer {
             car_static_draws: [0, 0],
             car_static_gen: [u64::MAX, u64::MAX],
             car_gen: 0,
+            remote_car_xforms,
+            remote_car_bundles: (0..MAX_REMOTE_CARS).map(|_| None).collect(),
+            remote_car_draws: vec![0; MAX_REMOTE_CARS],
+            remote_car_gen: vec![u64::MAX; MAX_REMOTE_CARS],
+            remote_car_mats: Vec::new(),
             driver_pipeline,
             driver_joints_buf,
             driver_xform_bg,
@@ -6278,6 +6293,67 @@ impl Renderer {
         (enc.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }), draws)
     }
 
+    pub fn set_remote_cars(&mut self, mats: &[Mat4]) {
+        let count = mats.len().min(self.remote_car_xforms.len());
+        self.remote_car_mats.clear();
+        self.remote_car_mats.extend_from_slice(&mats[..count]);
+        for (i, mat) in mats[..count].iter().enumerate() {
+            self.queue.write_buffer(
+                &self.remote_car_xforms[i].0,
+                0,
+                bytemuck::bytes_of(&CarTransformUniform { model: mat.to_cols_array_2d() }),
+            );
+        }
+    }
+
+    fn record_remote_car_opaque(&self, slot: usize) -> (wgpu::RenderBundle, u32) {
+        let mut enc = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+            label: Some("remote-car-opaque"),
+            color_formats: &[Some(HDR_FORMAT)],
+            depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+                format: wgpu::TextureFormat::Depth32Float, depth_read_only: false, stencil_read_only: true,
+            }),
+            sample_count: MSAA_SAMPLES,
+            multiview: None,
+        });
+        enc.set_bind_group(0, &self.frame_bind_group, &[]);
+        let mut car_double = None;
+        let mut draws = 0u32;
+        for m in &self.car_meshes {
+            // Yalnız R35 dış görünümü, tekerlekler ve dış lambalar; ayrıntılı kokpit çizilmez.
+            if !matches!(m.part_group, 0 | 34..=40) { continue; }
+            let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+            if mat.transparent || mat.is_glass || mat.is_mirror { continue; }
+            let surface = if mat.solid && !mat.polygon_offset { mat.lit_surface } else { None };
+            let surface_bias = if mat.solid && mat.polygon_offset { mat.lit_surface } else { None };
+            let key = (mat.double_sided, mat.polygon_offset, mat.solid, surface, surface_bias);
+            if car_double != Some(key) {
+                enc.set_pipeline(match (mat.double_sided, mat.polygon_offset) {
+                    (double, false) if mat.solid => match surface {
+                        Some(receiver) => &self.car_lit[receiver as usize][double as usize],
+                        None => &self.car_solid[double as usize],
+                    },
+                    (double, true) if mat.solid => match surface_bias {
+                        Some(receiver) => &self.car_lit_bias[receiver as usize][double as usize],
+                        None => &self.car_solid_bias[double as usize],
+                    },
+                    (false, false) => &self.car_pipeline_opaque,
+                    (true, false) => &self.car_pipeline_double,
+                    (false, true) => &self.car_pipeline_opaque_bias,
+                    (true, true) => &self.car_pipeline_double_bias,
+                });
+                car_double = Some(key);
+            }
+            enc.set_bind_group(1, &mat.bind_group, &[]);
+            enc.set_bind_group(2, &self.remote_car_xforms[slot].1, &[]);
+            enc.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+            enc.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            enc.draw_indexed(0..m.index_count, 0, 0..1);
+            draws += 1;
+        }
+        (enc.finish(&wgpu::RenderBundleDescriptor { label: Some("remote-car-opaque") }), draws)
+    }
+
     fn record_tile(&self, tile: &GpuRenderTile, groups: &[TileDrawGroup], frame: &wgpu::BindGroup, main: bool) -> wgpu::RenderBundle {
         let mut enc = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
             label: Some("opaque map tile"),
@@ -7332,6 +7408,26 @@ impl Renderer {
                         mpass.draw_indexed(0..cm.index_count, 0, 0..1);
                         draw_calls += 1;
                     }
+                    // Uzak multiplayer R35 araçları aynalarda da görünsün (1x, yalnız dış görünüm).
+                    for (slot, rmat) in self.remote_car_mats.iter().enumerate() {
+                        let center = rmat.transform_point3(Vec3::new(0.0, 0.7, 0.0));
+                        if !m_frustum.intersects_sphere(center, 3.5) { continue; }
+                        for cm in &self.car_meshes {
+                            if !matches!(cm.part_group, 0 | 36..=40) { continue; }
+                            let Some(mat) = self.car_materials.get(&cm.material_id) else { continue };
+                            if mat.is_mirror || mat.transparent || mat.is_glass { continue; }
+                            if car_double != Some(mat.double_sided) {
+                                mpass.set_pipeline(if mat.double_sided { &self.car_pipeline_double_1x } else { &self.car_pipeline_opaque_1x });
+                                car_double = Some(mat.double_sided);
+                            }
+                            mpass.set_bind_group(1, &mat.bind_group, &[]);
+                            mpass.set_bind_group(2, &self.remote_car_xforms[slot].1, &[]);
+                            mpass.set_vertex_buffer(0, cm.vertex_buffer.slice(..));
+                            mpass.set_index_buffer(cm.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            mpass.draw_indexed(0..cm.index_count, 0, 0..1);
+                            draw_calls += 1;
+                        }
+                    }
                 }
                 mpass.set_pipeline(&self.sky_pipeline_1x);
                 mpass.set_bind_group(0, &m.sky_bind_group, &[]);
@@ -7432,6 +7528,17 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
             || mb_active_for_depth
             || halo_needs_depth;
 
+        if !self.remote_car_mats.is_empty() && !self.car_meshes.is_empty() {
+            for slot in 0..self.remote_car_mats.len() {
+                if self.remote_car_bundles[slot].is_none() || self.remote_car_gen[slot] != self.car_gen {
+                    let (bundle, draws) = self.record_remote_car_opaque(slot);
+                    self.remote_car_bundles[slot] = Some(bundle);
+                    self.remote_car_draws[slot] = draws;
+                    self.remote_car_gen[slot] = self.car_gen;
+                }
+            }
+        }
+
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main-pass"),
@@ -7526,6 +7633,18 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                     pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.index_count, 0, 0..1);
                     draw_calls += 1;
+                }
+                // Uzak multiplayer R35 araçları (opak dış görünüm, önceden kaydedilmiş RenderBundle).
+                if !self.remote_car_mats.is_empty() {
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    for (slot, rmat) in self.remote_car_mats.iter().enumerate() {
+                        let center = rmat.transform_point3(Vec3::new(0.0, 0.7, 0.0));
+                        if !frustum.intersects_sphere(center, 3.5) { continue; }
+                        if let Some(bundle) = &self.remote_car_bundles[slot] {
+                            pass.execute_bundles(std::iter::once(bundle));
+                            draw_calls += self.remote_car_draws[slot];
+                        }
+                    }
                 }
                 // Skinned driver (gloves + suit)
                 if !self.driver_meshes.is_empty() {
@@ -7654,6 +7773,31 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                     pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.index_count, 0, 0..1);
                     draw_calls += 1;
+                }
+                // Uzak multiplayer R35 camları ve dış şeffaf far/stop lensleri.
+                for (slot, rmat) in self.remote_car_mats.iter().enumerate() {
+                    let center = rmat.transform_point3(Vec3::new(0.0, 0.7, 0.0));
+                    if !frustum.intersects_sphere(center, 3.5) { continue; }
+                    for m in &self.car_meshes {
+                        if !matches!(m.part_group, 0 | 40) { continue; }
+                        let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+                        if (!mat.transparent && !mat.is_glass) || mat.is_mirror { continue; }
+                        if glass_double != Some((mat.double_sided, mat.polygon_offset)) {
+                            pass.set_pipeline(match (mat.double_sided, mat.polygon_offset) {
+                                (false, false) => &self.car_pipeline_glass_front,
+                                (true, false) => &self.car_pipeline_glass,
+                                (false, true) => &self.car_pipeline_glass_front_bias,
+                                (true, true) => &self.car_pipeline_glass_bias,
+                            });
+                            glass_double = Some((mat.double_sided, mat.polygon_offset));
+                        }
+                        pass.set_bind_group(1, &mat.bind_group, &[]);
+                        pass.set_bind_group(2, &self.remote_car_xforms[slot].1, &[]);
+                        pass.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+                        pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.index_count, 0, 0..1);
+                        draw_calls += 1;
+                    }
                 }
             }
             // weather-particles.js (renderOrder 3): kar/kül noktaları
