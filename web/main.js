@@ -446,7 +446,8 @@ async function main() {
   let startingSpawn = false;
   const skinSelect = $("car-skin");
   let loadedSkin = prefs.skin;
-  const startGame = async (requested) => {
+  let recoveryRetryAt = 0;
+  const startGame = async (requested, recovering = false) => {
     if (startingSpawn || roomPending) return;
     if (multiSelected && !roomSettings) {
       $("mp-status").textContent = "Önce oda kur veya bir odaya katıl.";
@@ -478,7 +479,7 @@ async function main() {
       if (mode !== "menu" && mode !== "paused") return;
     }
     if (epoch !== sessionEpoch || room !== roomSettings) return;
-    const targetName = room && typeof requested === "string" ? requested : room?.spawn ?? selectedSpawnName;
+    const targetName = recovering ? activeSpawn.name : (room && typeof requested === "string" ? requested : room?.spawn ?? selectedSpawnName);
     const reserved = room?.spots.get(targetName);
     const target = manifest.spawns.find(s => s.name === targetName);
     if (!target) return;
@@ -492,7 +493,9 @@ async function main() {
     startBtn.textContent = "Hazırlanıyor…";
     startBtn.dataset.state = "preparing";
     try {
-      if (map.pendingCollision) await map.pendingCollision;
+      // Existing collision jobs finish through map.update even while spawning.
+      await map.pendingCollision;
+      if (epoch !== sessionEpoch || room !== roomSettings) return;
       if (target !== activeSpawn || !map.collisionReady({ x, y, z })) await map.prepare({ x, y, z });
       if (epoch !== sessionEpoch || room !== roomSettings) return;
       const profile = trafficProfileForSpawn(target.name);
@@ -514,13 +517,14 @@ async function main() {
       if (target !== activeSpawn) engine.spawn_traffic(!room && trafficState.enabled ? trafficState.count : 0);
       engine.init_drive();
       activeSpawn = target;
+      recoveryRetryAt = 0;
       if (room) {
         room.spawned = true;
         if (respawn.open) respawn.close();
         setFullMap(false);
       }
-      setMode("playing");
-      showToast("");
+      if (!recovering || mode === "playing") setMode("playing");
+      showToast(recovering ? "Araç başlangıç noktasına döndü." : "");
     } catch (err) {
       if (epoch !== sessionEpoch || room !== roomSettings) return;
       const message = err?.message ?? String(err);
@@ -905,7 +909,7 @@ async function main() {
     $("mp-panel").hidden = !multi;
     $("mp-mode-single").setAttribute("aria-pressed", String(!multi));
     $("mp-mode-multi").setAttribute("aria-pressed", String(multi));
-    if (!multi && (mp.roomCode || mp.ws)) mp.leave();
+    if (!multi && (roomPending || mp.roomCode || mp.ws)) mp.leave();
     if (!multi && roomSettings) applyRoom(null);
     if (!multi && !roomSettings) spawnSelect.value = selectedSpawnName;
     if (multi && !roomSettings && !roomPending) setMpStatus(DEFAULT_MP_HINT, false);
@@ -984,6 +988,10 @@ async function main() {
     roomPending = true;
     syncRoomControls();
     setMpStatus(create ? "Oda açılıyor…" : "Odaya katılınıyor…", false);
+    const slowConnection = setTimeout(() => {
+      if (multiSelected && roomPending && !mp.connected)
+        setMpStatus("Sunucuya bağlanılıyor… İlk bağlantı biraz sürebilir.", false);
+    }, 4000);
     try {
       const st = create
         ? await mp.createRoom(name, { spawn: spawnSelect.value, timeOfDay: envMinutes, weather: envSettings.weather, traffic: false }, mpWsUrl())
@@ -1005,6 +1013,7 @@ async function main() {
       if (!multiSelected) return;
       setMpStatus(err?.message ?? String(err), true);
     } finally {
+      clearTimeout(slowConnection);
       roomPending = false;
       syncRoomControls();
     }
@@ -1385,6 +1394,9 @@ async function main() {
       const decide = now - lastStream >= 100;
       if (decide) lastStream = now;
       map.update(position, heading, speed, decide);
+    } else {
+      // Drain the pending collision queue without scheduling another region.
+      map.update(position, heading, speed, false);
     }
     // Referans WorldEnvironment: hava, roof, pozlama, sis, ışıklar (her kare)
     {
@@ -1450,7 +1462,13 @@ async function main() {
     const driving = mode === "playing" && !respawn.open;
     const simRunning = mode !== "menu" && (driving || !!roomSettings?.spawned);
     const collisionReady = simRunning && map.collisionReady(position);
-    engine.step_frame(dtSec, simRunning, collisionReady, driving && !!padDrive, driving && !!pad?.handbrake,
+    const fallen = simRunning && !startingSpawn && engine.needs_recovery(dtSec, collisionReady);
+    if (fallen && now >= recoveryRetryAt && !respawn.open && !roomPending) {
+      recoveryRetryAt = now + 3000;
+      engine.clear_controls();
+      void startGame(undefined, true);
+    }
+    engine.step_frame(dtSec, simRunning && !fallen && !startingSpawn, collisionReady, driving && !!padDrive, driving && !!pad?.handbrake,
       driving ? pad?.shift || 0 : 0, padDrive?.throttle ?? 0, padDrive?.brake ?? 0, gpSteerFiltered,
       gamepadTuning.values.steeringSpeed, gamepadTuning.values.steeringFilter, gamepadTuning.values.speedSensitivity);
 

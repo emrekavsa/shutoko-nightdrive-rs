@@ -98,7 +98,81 @@ pub struct DriveTelemetry {
     pub wheel_rotation: [f32; 4],
 }
 
+// Compare to the last supported road height, not sea level (underground roads).
+#[derive(Default)]
+struct FallGuard {
+    road_y: Option<f32>,
+    airborne: f32,
+    missing: f32,
+}
+
+impl FallGuard {
+    fn update(&mut self, dt: f32, y: f32, loaded: bool, supported: bool,
+              ground_below: impl FnOnce() -> bool) -> bool {
+        let dt = dt.clamp(0.0, 0.1);
+        if !loaded {
+            // Physics pauses at the streaming boundary. Do not count this as flight.
+            self.missing += dt;
+            return self.missing >= 3.0 && !ground_below();
+        }
+        self.missing = 0.0;
+        if supported {
+            self.road_y = Some(y);
+            self.airborne = 0.0;
+            return false;
+        }
+        self.airborne += dt;
+        let drop = *self.road_y.get_or_insert(y) - y;
+        self.airborne >= 0.65 && drop > 4.0 && !ground_below()
+    }
+}
+
+#[test]
+fn fall_guard_distinguishes_jump_lower_deck_and_void() {
+    let mut g = FallGuard::default();
+    assert!(!g.update(0.1, -30.0, true, true, || false));
+    for _ in 0..10 { assert!(!g.update(0.1, -20.0, true, false, || false)); }
+    assert!(!g.update(0.1, -36.0, true, false, || true));
+    assert!(!g.update(0.1, -38.0, true, true, || false));
+    for _ in 0..6 { assert!(!g.update(0.1, -43.0, true, false, || false)); }
+    assert!(g.update(0.1, -44.0, true, false, || false));
+}
+
+#[test]
+fn driving_off_a_finite_road_triggers_recovery_and_resets() {
+    let mut world = PhysicsWorld::new();
+    world.add_collision_group(701,
+        &[-10., 0., -15., -10., 0., 15., 10., 0., 15., 10., 0., -15.],
+        &[0, 1, 2, 0, 2, 3], 1).unwrap();
+    world.publish_collision_tiles(&[701]).unwrap();
+    world.set_spawn(Vec3::ZERO);
+    world.init_drive(0.0).unwrap();
+    let start = world.telemetry.native_pos;
+    for _ in 0..600 {
+        world.step(0.015, 1, 0);
+        if world.needs_recovery(0.015, true) {
+            let p = world.telemetry.native_pos;
+            assert!(p.z.abs() > 15.0 && p.y < start.y - 4.0, "{p:?}");
+            world.init_drive(0.0).unwrap();
+            assert!(world.telemetry.native_pos.distance(start) < 0.1);
+            assert!(!world.needs_recovery(0.015, true));
+            return;
+        }
+    }
+    panic!("no recovery at {:?}, loads {:?}, road {:?}, air {}", world.telemetry.native_pos, world.telemetry.wheels.map(|w| w[0]), world.fall.road_y, world.fall.airborne);
+}
+
+#[test]
+fn fall_guard_waits_for_streaming() {
+    let mut g = FallGuard::default();
+    for _ in 0..29 { assert!(!g.update(0.1, 0.0, false, false, || false)); }
+    assert!(!g.update(0.1, 0.0, true, true, || false));
+    for _ in 0..32 { assert!(!g.update(0.1, 0.0, false, false, || true)); }
+    assert!(g.update(0.1, 0.0, false, false, || false));
+}
+
 pub struct PhysicsWorld {
+    fall: FallGuard,
     pub initialized: bool,
     compound: i32,
     config: DriveConfig,
@@ -116,6 +190,7 @@ pub struct PhysicsWorld {
 impl PhysicsWorld {
     pub fn new() -> Self {
         Self {
+            fall: FallGuard::default(),
             initialized: false,
             compound: 0,
             config: DriveConfig::default(),
@@ -189,6 +264,17 @@ impl PhysicsWorld {
         }).collect();
         drive_traffic_impacts_clear();
         traffic.apply_impacts(&impacts, mass);
+    }
+
+    pub fn needs_recovery(&mut self, dt: f32, loaded: bool) -> bool {
+        let p = self.telemetry.native_pos;
+        // RustyAC can retain nonzero tyre loads after all wheels leave the
+        // collision mesh. Only advance the height reference on real geometry.
+        if !self.initialized { return false; }
+        let supported = loaded && track_ray_height(p.x, p.y + 0.25, p.z, 1.75).is_finite();
+        self.fall.update(dt, p.y, loaded, supported, || {
+            track_ray_height(p.x, p.y + 0.5, p.z, 32.0).is_finite()
+        })
     }
 
     pub fn ground_height(position: Vec3) -> f32 {
@@ -339,6 +425,7 @@ impl PhysicsWorld {
         self.config_dirty = false;
         self.initialized = true;
         self.read_state();
+        self.fall = FallGuard { road_y: Some(self.telemetry.native_pos.y), ..Default::default() };
         Ok(())
     }
 

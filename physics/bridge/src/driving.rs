@@ -114,6 +114,7 @@ struct Driving {
     session_pressures: [f32; 4],
     shift_recovery: f32,
     grip_settle: f32,
+    impact_steps: u8,
     ai_line_bytes: Vec<u8>,
     ai_spline: Option<Arc<InterpolatingSpline>>,
     ai_anchor: [f32; 3],
@@ -150,6 +151,7 @@ impl Default for Driving {
             session_pressures: [30.0; 4],
             shift_recovery: 0.0,
             grip_settle: 0.0,
+            impact_steps: 0,
             ai_line_bytes: vec![],
             ai_spline: None,
             ai_anchor: [0.0; 3],
@@ -328,6 +330,7 @@ pub fn drive_init(heading: f32) -> i32 {
         s.compound = 0;
         s.shift_recovery = 0.0;
         s.grip_settle = 0.0;
+        s.impact_steps = 0;
         s.spawn_ground = ground_y;
         update_frame(&mut s);
         Ok(())
@@ -606,9 +609,30 @@ fn step(mask: u32, gear_pulse: i32, gamepad: Option<([f32; 3], [f32; 3])>) {
         accumulate_audio_contacts(&mut s);
         accumulate_traffic_impacts(&mut s);
         traffic_backstop(&mut s);
+        limit_crash_launch(&mut s);
         update_frame(&mut s);
     });
 }
+// Only intervene during a hard collision and its immediate solver rebound.
+// Translate every connected body by the same velocity delta so suspension
+// relative velocities, horizontal motion and steering are preserved.
+fn limit_crash_launch(s: &mut Driving) {
+    let car = &mut s.car.as_mut().unwrap().car;
+    if car.physics_events.iter().any(|e| e.kind == 0 && e.param4 >= 40.0) {
+        s.impact_steps = 100; // 300 ms at the fixed 3 ms step
+    }
+    if s.impact_steps == 0 { return; }
+    s.impact_steps -= 1;
+    let excess = car.core.get_velocity(car.body).y - 4.5;
+    if excess <= 0.0 || !excess.is_finite() { return; }
+    let ids = car.own_bodies();
+    let bodies: Vec<_> = car.core.bodies().filter(|b| ids.contains(&b.id)).collect();
+    for body in bodies {
+        let v = car.core.get_velocity(body);
+        car.core.set_velocity(body, &Vec3f::new(v.x, v.y - excess, v.z));
+    }
+}
+
 // Latch the player's contacts with traffic bodies so the lane simulation can turn a
 // struck car into a free body. Strongest contacts win when the buffer is full.
 fn accumulate_traffic_impacts(s: &mut Driving) {
@@ -1310,6 +1334,30 @@ mod crash_tests {
         }
     }
     #[test]
+    fn crash_guard_only_limits_upward_rebound() {
+        flat();
+        DRIVE.with(|state| {
+            let mut s = state.borrow_mut();
+            let c = &mut s.car.as_mut().unwrap().car;
+            c.physics_events.clear();
+            c.core.set_velocity(c.body, &Vec3f::new(10., 30., -8.));
+            limit_crash_launch(&mut s);
+            let c = &s.car.as_ref().unwrap().car;
+            assert_eq!(c.core.get_velocity(c.body).y, 30.);
+            s.impact_steps = 2;
+            limit_crash_launch(&mut s);
+            let c = &mut s.car.as_mut().unwrap().car;
+            let v = c.core.get_velocity(c.body);
+            assert_eq!((v.x, v.y, v.z), (10., 4.5, -8.));
+            c.core.set_velocity(c.body, &Vec3f::new(0., -15., 0.));
+            limit_crash_launch(&mut s);
+            let c = &s.car.as_ref().unwrap().car;
+            assert_eq!(c.core.get_velocity(c.body).y, -15.);
+            assert_eq!(s.impact_steps, 0);
+        });
+    }
+
+    #[test]
     fn free_drive_wall_impacts_do_not_bend_suspensions() {
         flat();
         let mut contacts = 0;
@@ -1324,6 +1372,10 @@ mod crash_tests {
                     if e.kind == 0 {
                         contacts += 1;
                         closing = closing.max(e.param4);
+                        if e.param4 >= 40.0 {
+                            assert!(s.impact_steps > 0);
+                            assert!(c.core.get_velocity(c.body).y <= 4.501);
+                        }
                     }
                 }
                 assert!(c.damage_zone_level.iter().all(|d| *d == 0.0));

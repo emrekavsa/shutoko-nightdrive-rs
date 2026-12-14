@@ -8333,22 +8333,43 @@ fn sky_entries<'a>(
     ]
 }
 
+fn encode_mip_srgb(c: f32) -> u8 {
+    let e = if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (e * 255.0 + 0.5) as u8
+}
+
+// Only reuse intervals entirely within one rounded byte. At a transition
+// evaluate the original expression with the unquantized average.
+fn srgb_mip_table() -> &'static [u8] {
+    static TABLE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| (0..=65536).map(|i| encode_mip_srgb(i as f32 / 65536.0)).collect())
+}
+
+#[inline]
+fn encode_mip_cached(table: &[u8], avg: f32) -> u8 {
+    let i = ((avg * 65536.0) as usize).min(65535);
+    if table[i] == table[i + 1] { table[i] } else { encode_mip_srgb(avg) }
+}
+
+#[test]
+fn mip_srgb_matches_original() {
+    let table = srgb_mip_table();
+    for i in 0..=1_048_576 {
+        let avg = i as f32 / 1_048_576.0;
+        assert_eq!(encode_mip_cached(table, avg), encode_mip_srgb(avg));
+    }
+}
+
 // RGBA8 görüntü + 2x2 kutu filtreli mip zinciri (three: generateMipmaps; sRGB doku doğrusal uzayda ortalanır).
 fn write_mipped_into(queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32, rgba: &[u8], srgb: bool) {
     let levels = 32 - w.max(h).leading_zeros();
-    let to_lin: Vec<f32> = (0..256)
-        .map(|i| {
-            let c = i as f32 / 255.0;
-            if !srgb { c } else if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-        })
-        .collect();
-    let to_enc = |v: f32| -> u8 {
-        let c = v.clamp(0.0, 1.0);
-        let e = if !srgb { c } else if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
-        (e * 255.0 + 0.5) as u8
-    };
+    let to_lin = std::array::from_fn::<_, 256, _>(|i| {
+        let c = i as f32 / 255.0;
+        if !srgb { c } else if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    });
+    let table = srgb.then(srgb_mip_table);
     let (mut cw, mut ch) = (w, h);
-    let mut data = rgba[..(w * h * 4) as usize].to_vec();
+    let mut data = std::borrow::Cow::Borrowed(&rgba[..(w * h * 4) as usize]);
     for level in 0..levels {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: tex, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -8365,11 +8386,11 @@ fn write_mipped_into(queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32, r
                     let at = |xx: u32, yy: u32| data[(((yy.min(ch - 1)) * cw + xx.min(cw - 1)) * 4) as usize + c];
                     let v = |xx: u32, yy: u32| if c == 3 { at(xx, yy) as f32 / 255.0 } else { to_lin[at(xx, yy) as usize] };
                     let avg = (v(2 * x, 2 * y) + v(2 * x + 1, 2 * y) + v(2 * x, 2 * y + 1) + v(2 * x + 1, 2 * y + 1)) * 0.25;
-                    next[((y * nw + x) * 4) as usize + c] = if c == 3 { (avg * 255.0 + 0.5) as u8 } else { to_enc(avg) };
+                    next[((y * nw + x) * 4) as usize + c] = if c == 3 || !srgb { (avg * 255.0 + 0.5) as u8 } else { encode_mip_cached(table.unwrap(), avg) };
                 }
             }
         }
-        data = next;
+        data = std::borrow::Cow::Owned(next);
         cw = nw;
         ch = nh;
     }

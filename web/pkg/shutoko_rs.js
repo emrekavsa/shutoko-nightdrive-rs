@@ -1125,6 +1125,15 @@ export class Engine {
         wasm.engine_mark_car_display_texture(this.__wbg_ptr, id);
     }
     /**
+     * @param {number} dt
+     * @param {boolean} collision_ready
+     * @returns {boolean}
+     */
+    needs_recovery(dt, collision_ready) {
+        const ret = wasm.engine_needs_recovery(this.__wbg_ptr, dt, collision_ready);
+        return ret !== 0;
+    }
+    /**
      * @param {Uint32Array | number[]} tiles
      */
     publish_collision_tiles(tiles) {

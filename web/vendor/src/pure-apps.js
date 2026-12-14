@@ -128,6 +128,7 @@ export function mountPureApps({host,getScene,getRoomWeather,getTime,getTimestamp
     onRender?.();
   };
   const setActive=(name,fromRail=false)=>{
+    if (!import.meta.env.DEV && (name==="PureConfig" || name==="PurePlanner")) return;
     activeApp=name;panel.dataset.app=name;panel.hidden=false;weatherPicker.hidden=true;
     if(fromRail){onOpen?.();panel.style.left="";panel.style.top="";panel.style.transform="";}
     if(name==="PurePlanner"&&manualWeatherOverride){const s=timelineSample();if(s?.from?.index!=null)selected=s.from.index;}

@@ -578,7 +578,9 @@ impl Inner {
     fn pump(&mut self, engine: &mut Engine, x: f64, z: f64, heading: f64, speed: f64, now: f64, update_streaming: bool, spawns: &mut Spawns) {
         // 1) biten doku indirmelerini motora yükle
         let mut uploads = 0;
-        while uploads < 3 {
+        // Drain more completed textures during loading only. Keep the driving budget.
+        let limit = if self.prepare.active { 12 } else { 3 };
+        while uploads < limit {
             let Some((key, result)) = self.tex_done.pop_front() else { break };
             uploads += 1;
             let Some(res) = self.textures.get_mut(&key) else { continue };

@@ -18,8 +18,8 @@ export const drive_condition: (a: number) => number;
 export const drive_car_pack_buffer: (a: number) => number;
 export const drive_car_pack_apply: (a: number) => number;
 export const track_spawn: (a: number, b: number, c: number) => void;
-export const drive_gamepad_script_dt: (a: number) => void;
 export const track_ray_height: (a: number, b: number, c: number, d: number) => number;
+export const drive_gamepad_script_dt: (a: number) => void;
 export const drive_gamepad_race_tuning: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
 export const drive_step: (a: number, b: number) => void;
 export const drive_engine_throttle: () => number;
@@ -116,6 +116,7 @@ export const engine_load_manifest: (a: number, b: number, c: number, d: number, 
 export const engine_load_traffic_roads: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const engine_map_ground_height: (a: number, b: number, c: number, d: number) => number;
 export const engine_mark_car_display_texture: (a: number, b: number) => void;
+export const engine_needs_recovery: (a: number, b: number, c: number) => number;
 export const engine_publish_collision_tiles: (a: number, b: number, c: number) => [number, number];
 export const engine_rain3d_count: (a: number) => number;
 export const engine_read_frame: (a: number, b: any) => void;

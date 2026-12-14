@@ -73,19 +73,23 @@ export async function loadTrafficSystem(engine, spawnName) {
   const textures = { images: 0, ktx2: 0 };
   const loaded = [];
   try {
-    for (const index of fleet.vehicle_indices()) {
-      const vehicle = await fleet.load_vehicle(index);
-      const images = JSON.parse(vehicle.images_json());
-      const decoded = await Promise.all(images.map((image, k) => decodeTexture(image, vehicle.image_bytes(k), pool, bc)));
-      textures.ktx2 += decoded.filter((texture) => texture.bc7).length;
-      textures.images += decoded.length;
-      engine.traffic_begin(vehicle);
-      decoded.forEach((texture, k) => {
-        if (images[k].detail) engine.traffic_add_detail_texture(vehicle, images[k].index, texture.w, texture.h, texture.mips, texture.bc7, texture.data);
-        else engine.traffic_add_texture(vehicle, images[k].index, texture.w, texture.h, texture.mips, texture.bc7, texture.data);
-      });
-      engine.traffic_finish(vehicle);
-      loaded.push(vehicle.id());
+    // Bound simultaneous GLBs and preserve the fleet's GPU registration order.
+    const indices = Array.from(fleet.vehicle_indices());
+    for (let i = 0; i < indices.length; i += 3) {
+      const batch = await Promise.all(indices.slice(i, i + 3).map(index => fleet.load_vehicle(index)));
+      for (const vehicle of batch) {
+        const images = JSON.parse(vehicle.images_json());
+        const decoded = await Promise.all(images.map((image, k) => decodeTexture(image, vehicle.image_bytes(k), pool, bc)));
+        textures.ktx2 += decoded.filter((texture) => texture.bc7).length;
+        textures.images += decoded.length;
+        engine.traffic_begin(vehicle);
+        decoded.forEach((texture, k) => {
+          if (images[k].detail) engine.traffic_add_detail_texture(vehicle, images[k].index, texture.w, texture.h, texture.mips, texture.bc7, texture.data);
+          else engine.traffic_add_texture(vehicle, images[k].index, texture.w, texture.h, texture.mips, texture.bc7, texture.data);
+        });
+        engine.traffic_finish(vehicle);
+        loaded.push(vehicle.id());
+      }
     }
   } finally {
     pool.dispose();

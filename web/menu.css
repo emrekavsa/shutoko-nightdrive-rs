@@ -30,14 +30,24 @@
 :is(#pause-panel, #settings-panel) :focus-visible { outline: 1px solid var(--accent); }
 #menu.minimal-menu {
   overflow: auto;
-  display: block;
+  display: grid;
+  grid-template-rows: 1fr auto;
   padding: 0 max(22px, 6vw);
+}
+#menu .menu-version {
+  justify-self: end;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  color: var(--quiet);
+  font: 500 13px/1.2 Barlow, Arial, sans-serif;
+  letter-spacing: .02em;
+  user-select: none;
 }
 #menu [hidden], #menu[hidden] { display: none; }
 #menu .menu-layout {
   width: min(100%, 1060px);
-  margin: auto;
+  margin: 0 auto;
   display: grid;
+  align-self: start;
   grid-template-columns: minmax(0, 1fr) minmax(300px, 350px);
   column-gap: clamp(40px, 7vw, 112px);
   row-gap: clamp(28px, 13vh, 170px);

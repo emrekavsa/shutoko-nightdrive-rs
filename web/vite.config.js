@@ -1,3 +1,4 @@
+import { packageAssets } from "./package-assets.mjs";
 import { defineConfig } from "vite";
 import path from "node:path";
 import fs from "node:fs";
@@ -58,7 +59,25 @@ export default defineConfig({
       { find: /^pako$/, replacement: path.resolve(__dirname, "vendor/pako/pako.mjs") },
     ],
   },
-  plugins: [devPreferences(), musicProbe()],
+  plugins: [
+    devPreferences(), musicProbe(),
+    {
+      name: "assettokavsa-production-assets",
+      apply: "build",
+      config: () => ({ build: { copyPublicDir: false } }),
+      async writeBundle({ dir }) {
+        await packageAssets(path.resolve(__dirname, "public"), dir);
+      },
+    },
+    {
+      name: "dev-only-pure-controls",
+      apply: "build",
+      transformIndexHtml: {
+        order: "pre",
+        handler: html => html.replace(/<button\b[^>]*data-pure-open="Pure(?:Config|Planner)"[^>]*>[\s\S]*?<\/button>/g, ""),
+      },
+    },
+  ],
   server: {
     fs: {
       allow: [

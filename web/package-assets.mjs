@@ -1,0 +1,51 @@
+import fs from "node:fs";
+import path from "node:path";
+import { gzip, gunzipSync } from "node:zlib";
+import { promisify } from "node:util";
+
+const compress = promisify(gzip);
+
+// Mirror TrafficFleet::load_vehicle. Keep every near model, including disabled
+// vehicles, so a fleet policy change does not require a packaging change.
+export async function packageAssets(root, out) {
+  const fleetDir = "traffic/srp-093/fleet";
+  const map = "maps/srp-093";
+  const read = file => fs.readFileSync(path.join(root, file), "utf8");
+  const fleet = JSON.parse(read(fleetDir + "/fleet.json"));
+  const packed = new Set(fleet.gzipModels);
+  const models = new Set(fleet.vehicles.filter(v => v.near)
+    .map(v => v.near + (packed.has(v.near) ? ".gz" : "")));
+  if (!models.size) throw new Error("Empty traffic fleet");
+  for (const file of models) fs.accessSync(path.join(root, fleetDir, file));
+
+  const textures = map + "/textures";
+  const manifest = map + "/manifest.json";
+  const jobs = [];
+  fs.cpSync(root, out, { recursive: true, filter(src) {
+    const file = path.relative(root, src).split(path.sep).join("/");
+    if (file === "cars/r34" || file === manifest) return false;
+    if (file.startsWith(fleetDir + "/") && /\.glb(\.gz)?$/.test(file))
+      return models.has(path.basename(file));
+    if (file.startsWith(textures + "/") && file.endsWith(".dds")) {
+      jobs.push(file);
+      return false;
+    }
+    return true;
+  }});
+  if (!jobs.length) throw new Error("Missing SRP textures");
+  const count = jobs.length;
+  async function worker() {
+    while (jobs.length) {
+      const file = jobs.pop();
+      const raw = fs.readFileSync(path.join(root, file));
+      const data = await compress(raw, { level: 6 });
+      if (!gunzipSync(data).equals(raw)) throw new Error(file);
+      fs.writeFileSync(path.join(out, file + ".gz"), data);
+    }
+  }
+  await Promise.all(Array.from({ length: 4 }, worker));
+  const meta = JSON.parse(read(manifest));
+  meta.delivery = { ...meta.delivery, gzipDds: true };
+  fs.writeFileSync(path.join(out, manifest), JSON.stringify(meta));
+  console.log('Verified DDS files:', count, 'Traffic models:', models.size);
+}

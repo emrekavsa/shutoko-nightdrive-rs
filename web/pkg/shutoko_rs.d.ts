@@ -217,6 +217,7 @@ export class Engine {
      * Referanstaki CanvasTexture+LinearFilter okumaları (sayaç yazıları, Pioneer): mip ve anisotropi yok.
      */
     mark_car_display_texture(id: number): void;
+    needs_recovery(dt: number, collision_ready: boolean): boolean;
     publish_collision_tiles(tiles: Uint32Array | number[]): void;
     /**
      * Tanı: bu karedeki çizilen rain3d damla sayısı.
@@ -594,8 +595,8 @@ export interface InitOutput {
     readonly drive_car_pack_buffer: (a: number) => number;
     readonly drive_car_pack_apply: (a: number) => number;
     readonly track_spawn: (a: number, b: number, c: number) => void;
-    readonly drive_gamepad_script_dt: (a: number) => void;
     readonly track_ray_height: (a: number, b: number, c: number, d: number) => number;
+    readonly drive_gamepad_script_dt: (a: number) => void;
     readonly drive_gamepad_race_tuning: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly drive_step: (a: number, b: number) => void;
     readonly drive_engine_throttle: () => number;
@@ -692,6 +693,7 @@ export interface InitOutput {
     readonly engine_load_traffic_roads: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly engine_map_ground_height: (a: number, b: number, c: number, d: number) => number;
     readonly engine_mark_car_display_texture: (a: number, b: number) => void;
+    readonly engine_needs_recovery: (a: number, b: number, c: number) => number;
     readonly engine_publish_collision_tiles: (a: number, b: number, c: number) => [number, number];
     readonly engine_rain3d_count: (a: number) => number;
     readonly engine_read_frame: (a: number, b: any) => void;

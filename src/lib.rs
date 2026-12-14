@@ -1363,6 +1363,10 @@ impl Engine {
         self.renderer.drop_map_texture(path, srgb);
     }
 
+    pub fn needs_recovery(&mut self, dt: f32, collision_ready: bool) -> bool {
+        self.physics.needs_recovery(dt, collision_ready)
+    }
+
     pub fn map_ground_height(&self, x: f32, y: f32, z: f32) -> f32 {
         PhysicsWorld::ground_height(Vec3::new(x, y, z))
     }

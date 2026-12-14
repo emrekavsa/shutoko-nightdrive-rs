@@ -56,64 +56,84 @@ export class MultiplayerClient {
   }
 
   connect(url = "ws://127.0.0.1:8782") {
-    if (this.ws && this._url === url) {
-      if (this.ws.readyState === WebSocket.OPEN) return Promise.resolve();
-      if (this.ws.readyState === WebSocket.CONNECTING && this._connectPromise) return this._connectPromise;
+    if (!url) return Promise.reject(new Error("Çok oyunculu sunucu adresi ayarlanmamış."));
+    if (this._url === url) {
+      if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
+      if (this._connectPromise) return this._connectPromise;
     }
-    if (this.ws) this.leave();
+    if (this.ws || this._connectPromise) this.leave();
     this._url = url;
-    this._connectPromise = new Promise((resolve, reject) => {
-      const ws = new WebSocket(url);
-      ws.binaryType = "arraybuffer";
-      this.ws = ws;
-      const timer = setTimeout(() => {
-        if (ws !== this.ws || ws.readyState === WebSocket.OPEN) return;
-        this.ws = null;
-        this._connectPromise = null;
-        try { ws.close(); } catch {}
-        reject(new Error("Sunucuya bağlanılamadı (zaman aşımı)."));
-      }, CONNECT_TIMEOUT_MS);
-      ws.onopen = () => {
+    // Only retry transport setup. Never replay a room creation or join message.
+    const remote = url.startsWith("wss://");
+    const pending = new Promise((resolve, reject) => {
+      let attempts = 0;
+      let timer;
+      this._cancelConnect = () => {
         clearTimeout(timer);
-        if (ws !== this.ws) { try { ws.close(); } catch {} return; }
-        this._connectPromise = null;
-        this.connected = true;
-        if (this.pingTimer) clearInterval(this.pingTimer);
-        this.pingTimer = setInterval(() => {
-          if (this.ws?.readyState === WebSocket.OPEN) {
-            this.ws.send(JSON.stringify({ type: "ping", t: performance.now() }));
+        reject(new Error("Bağlantı iptal edildi."));
+      };
+      const attempt = () => {
+        attempts++;
+        let ws;
+        try { ws = new WebSocket(url); }
+        catch { reject(new Error("Geçersiz sunucu adresi.")); return; }
+        this.ws = ws;
+        ws.binaryType = "arraybuffer";
+        const fail = () => {
+          if (ws !== this.ws) return;
+          clearTimeout(timer);
+          this.ws = null;
+          try { ws.close(); } catch {}
+          if (remote && attempts < 4) {
+            timer = setTimeout(attempt, 1500 * attempts);
+          } else {
+            reject(new Error("Oda sunucusuna bağlanılamadı. Tekrar dene."));
           }
-        }, 2000);
-        resolve();
+        };
+        timer = setTimeout(fail, remote ? 20000 : CONNECT_TIMEOUT_MS);
+        ws.onopen = () => {
+          if (ws !== this.ws) { ws.close(); return; }
+          clearTimeout(timer);
+          this.connected = true;
+          if (this.pingTimer) clearInterval(this.pingTimer);
+          this.pingTimer = setInterval(() => {
+            if (this.ws?.readyState === WebSocket.OPEN) {
+              this.ws.send(JSON.stringify({ type: "ping", t: performance.now() }));
+            }
+          }, 2000);
+          resolve();
+        };
+        ws.onerror = () => { if (!this.connected) fail(); };
+        ws.onclose = () => {
+          if (ws !== this.ws) return;
+          if (!this.connected) { fail(); return; }
+          const wasInRoom = this.roomCode != null;
+          this._connectPromise = null;
+          this.ws = null;
+          this._joinReject?.("Oda bağlantısı kesildi.");
+          this.connected = false;
+          this._cancelSpawn?.();
+          this.roomCode = null;
+          this.selfId = 0;
+          this.hostId = 0;
+          if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+          this.buffers.clear();
+          this.peersMeta.clear();
+          this.onRoomChange?.({ ...this.status(), disconnected: wasInRoom });
+        };
+        ws.onmessage = (ev) => { if (ws === this.ws) this._handleMessage(ev.data); };
       };
-      ws.onerror = () => {
-        clearTimeout(timer);
-        if (ws !== this.ws) return;
-        this._connectPromise = null;
-        this.connected = false;
-        reject(new Error("Relay sunucusuna bağlanılamadı."));
-      };
-      ws.onclose = () => {
-        clearTimeout(timer);
-        if (ws !== this.ws) return;
-        const wasInRoom = this.roomCode != null;
-        this._connectPromise = null;
-        this.ws = null;
-        reject(new Error("Bağlantı kapandı."));
-        this._joinReject?.("Oda bağlantısı kesildi.");
-        this.connected = false;
-        this._cancelSpawn?.();
-        this.roomCode = null;
-        this.selfId = 0;
-        this.hostId = 0;
-        if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
-        this.buffers.clear();
-        this.peersMeta.clear();
-        this.onRoomChange?.({ ...this.status(), disconnected: wasInRoom });
-      };
-      ws.onmessage = (ev) => { if (ws === this.ws) this._handleMessage(ev.data); };
+      attempt();
     });
-    return this._connectPromise;
+    this._connectPromise = pending;
+    const clear = () => {
+      if (this._connectPromise === pending) {
+        this._connectPromise = null;
+        this._cancelConnect = null;
+      }
+    };
+    pending.then(clear, clear);
+    return pending;
   }
 
   async createRoom(rawName, settings, url) {
@@ -187,6 +207,8 @@ export class MultiplayerClient {
   }
 
   leave() {
+    this._cancelConnect?.();
+    this._cancelConnect = null;
     this._cancelSpawn?.();
     const joinReject = this._joinReject;
     this._joinResolve = this._joinReject = null;
