@@ -2669,8 +2669,8 @@ impl Engine {
                 let Some((parent, world)) = self.wheel_nodes[i] else { return body };
                 let (rest_scale, rest_rot, rest_pos) =
                     (parent.inverse() * world).to_scale_rotation_translation();
-                // Yerel araçla aynı: hub dönüşü (direksiyon * dinlenme dönüşü) sonra yuvarlanma
-                // düğümün kendi X ekseninde (+spin ileri hareket).
+                // Yerel araçla aynı: direksiyon ve yuvarlanma araç ekseninde (steer * Rx(-spin) * rest_rot);
+                // böylece sağ/sol tekerleklerdeki 180° Y dinlenme farkı tekerlekleri ters yöne döndürmez.
                 let steer_rot = if i < 2 {
                     Quat::from_axis_angle(Vec3::Y, self.remote_steer_sign * steer)
                 } else {
@@ -2679,7 +2679,7 @@ impl Engine {
                 body * parent
                     * Mat4::from_scale_rotation_translation(
                         rest_scale,
-                        steer_rot * rest_rot * Quat::from_axis_angle(Vec3::X, spin),
+                        steer_rot * Quat::from_axis_angle(Vec3::X, -spin) * rest_rot,
                         rest_pos,
                     )
                     * world.inverse()

@@ -1,0 +1,8 @@
+target
+outputs
+physics
+tests
+web/dist
+web/node_modules
+.git
+*.patch

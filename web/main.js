@@ -132,7 +132,17 @@ function pushClouds(engine, sky) {
 async function main() {
   // scene.js resize(): iç render sabit 1920×1080 (Rust tarafı); canvas pencerenin native boyutunda,
   // pixelRatioFor('high') = min(dpr, 2, sqrt(6,4M / (w·h))). Son geçiş sabit görüntüyü canvas'a büyütür.
+  // Yerel test kısayolu: ?lab=1080|1200|WxH -> canvas tam o boyutta (DPR/pencere yok sayılır), FSR kapalı, FPS sınırı yok.
+  // Yalnız 127.0.0.1/localhost'ta çalışır; canlı sitede etkisizdir.
+  const isLocalHost = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  const labParam = isLocalHost ? new URLSearchParams(location.search).get("lab") : null;
+  // 1080 -> 1920x1080 (16:9), 1200 -> 1920x1200 (16:10), ya da WxH (örn. lab=2560x1600).
+  const lab = labParam === "1080" ? { w: 1920, h: 1080 }
+    : labParam === "1200" ? { w: 1920, h: 1200 }
+    : /^\d{3,4}x\d{3,4}$/.test(labParam || "") ? { w: Number(labParam.split("x")[0]), h: Number(labParam.split("x")[1]) }
+    : null;
   const sizeCanvas = () => {
+    if (lab) { canvas.width = lab.w; canvas.height = lab.h; return; }
     const w = innerWidth, h = innerHeight;
     const ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(6_400_000 / Math.max(1, w * h)));
     canvas.width = Math.max(1, Math.round(w * ratio));
@@ -154,11 +164,12 @@ async function main() {
   // (16:9'da 1920x1080 = referans, 16:10'da 1920x1200). ?render=1080 referans gibi sabit 16:9, 1440 | native | WxH.
   const renderParam = new URLSearchParams(location.search).get("render") || "auto";
   const even = (v) => Math.max(2, Math.round(v / 2) * 2);
-  const internal = renderParam === "auto" ? [1920, even(1920 * canvas.height / canvas.width)]
+  const internal = lab ? [lab.w, lab.h] : renderParam === "auto" ? [1920, even(1920 * canvas.height / canvas.width)]
     : renderParam === "native" ? [canvas.width, canvas.height]
     : /^\d+x\d+$/.test(renderParam) ? renderParam.split("x").map(Number)
     : [Math.round((Number(renderParam) || 1080) * 16 / 9), Number(renderParam) || 1080];
   const engine = await createRenderer(canvas, internal, manifest.lights);
+  if (lab) engine.set_post_debug(true, false); // FXAA açık, FSR kapalı: canvas = iç render, 1:1
   const scriptNeck = new URLSearchParams(location.search).get("neck") === "script";
   let roadView, roadSegment;
   if (scriptNeck) {
@@ -173,6 +184,7 @@ async function main() {
   }
   window.__internalRender = internal;
   window.__engine = engine;
+  if (isLocalHost && new URLSearchParams(location.search).has("bench")) import("./bench.js").then((m) => m.runBench(engine));
   addEventListener("resize", () => { sizeCanvas(); engine.resize(canvas.width, canvas.height); });
   let acousticNames = [];
   fetch(MAP_BASE + "acoustics.json").then((r) => r.text()).then((t) => {

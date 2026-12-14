@@ -122,6 +122,33 @@ fn lamp_offset(cell: vec3<i32>) -> i32 {
     return -1;
 }
 
+// Lamba toplamlarından (irradiance/flux/direction) son difüz+GGX sonucu. world_lamps ve
+// world_lamps_topk aynı kuyruğu paylaşır (matematik birebir aynı).
+fn lamps_resolve(irradiance: vec3<f32>, flux: vec3<f32>, direction: vec3<f32>, n: vec3<f32>, v: vec3<f32>,
+                 diffuse: vec3<f32>, f0: vec3<f32>, f90: f32, rough: f32, spec_scale: f32) -> vec3<f32> {
+    let len = length(direction);
+    if (len <= 0.00001) { return vec3<f32>(0.0); }
+    let l = direction / len;
+    let h = (l + v) / max(length(l + v),0.00001);
+    let vh = clamp(dot(v,h),0.0,1.0);
+    let f = mix(f0,vec3<f32>(f90),exp2((-5.55473 * vh - 6.98316) * vh));
+    let nl = clamp(dot(n,l),0.0,1.0);
+    // spec_scale==0 (foliage/ksTree): speküler terim zaten +0 olurdu; 2 sqrt + div
+    // zinciri (nv/nh/a2/gv/gl) atlanır. +0 toplama bit-eşdeğerdir (sonlu girdide).
+    var spec_term = vec3<f32>(0.0);
+    if (spec_scale > 0.0) {
+        let nv = clamp(dot(n,v),0.0,1.0);
+        let nh = clamp(dot(n,h),0.0,1.0);
+        let a2 = rough * rough * rough * rough;
+        let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+        let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+        let svis = 0.5 / max(gv + gl,0.000001);
+        let d = nh * nh * (a2 - 1.0) + 1.0;
+        spec_term = flux * nl * spec_scale * f * svis * a2 / (d*d);
+    }
+    return (irradiance * diffuse * (1.0 - f) + spec_term) / 3.14159265;
+}
+
 // webgpu/world-lighting.js: accumulate diffuse per source, evaluate GGX once.
 fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
                f0: vec3<f32>, f90: f32, rough: f32, spec_scale: f32,
@@ -222,25 +249,47 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
         direction += world_dir * dot(color,weights);
     }
     }
-    let len = length(direction);
-    if (len <= 0.00001) { return vec3<f32>(0.0); }
-    let l = direction / len;
-    let h = (l + v) / max(length(l + v),0.00001);
-    let vh = clamp(dot(v,h),0.0,1.0);
-    let f = mix(f0,vec3<f32>(f90),exp2((-5.55473 * vh - 6.98316) * vh));
-    let nl = clamp(dot(n,l),0.0,1.0);
-    // spec_scale==0 (foliage/ksTree): speküler terim zaten +0 olurdu; 2 sqrt + div
-    // zinciri (nv/nh/a2/gv/gl) atlanır. +0 toplama bit-eşdeğerdir (sonlu girdide).
-    var spec_term = vec3<f32>(0.0);
-    if (spec_scale > 0.0) {
-        let nv = clamp(dot(n,v),0.0,1.0);
-        let nh = clamp(dot(n,h),0.0,1.0);
-        let a2 = rough * rough * rough * rough;
-        let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
-        let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
-        let svis = 0.5 / max(gv + gl,0.000001);
-        let d = nh * nh * (a2 - 1.0) + 1.0;
-        spec_term = flux * nl * spec_scale * f * svis * a2 / (d*d);
+    return lamps_resolve(irradiance, flux, direction, n, v, diffuse, f0, f90, rough, spec_scale);
+}
+
+// Yerel arabanın DIŞ gövdesi: CPU'da her karede seçilen en güçlü K lamba (kabin ızgarası
+// kayıtları, cabin_grid.rs). Hücre yürüyüşü ve depolama okuması yok; oklüzyon yok (dış yüzey).
+// Formüller hücre yolunun aynısı; fark yalnız K'nın dışındaki zayıf lambaların (~%10) atılması.
+fn world_lamps_topk(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
+                    f0: vec3<f32>, f90: f32, rough: f32, spec_scale: f32) -> vec3<f32> {
+    let axes = vec3<f32>(-1.0,1.0,-1.0);
+    let native = vec3<f32>(frame.native_pos.x,0.0,frame.native_pos.z) + pos * axes;
+    let weights = vec3<f32>(0.2126,0.7152,0.0722);
+    var irradiance = vec3<f32>(0.0);
+    var flux = vec3<f32>(0.0);
+    var direction = vec3<f32>(0.0);
+    let grid_cnt = u32(cabin_grid[0].x);
+    for (var k = 0u; k < grid_cnt; k = k + 1u) {
+        let b = 4u + k * 124u;
+        let pr = cabin_grid[b];
+        let cp = cabin_grid[b + 1u];
+        if (cp.w <= 0.0) { continue; }
+        if (dot(cp.rgb, weights) <= 0.0) { continue; }
+        let delta = pr.xyz - native;
+        let d2 = dot(delta, delta);
+        let ratio = d2 * pr.w;
+        if (ratio >= 1.0) { continue; }
+        let dir = delta * inverseSqrt(max(d2, 0.000001));
+        let rr = 1.0 - ratio * ratio;
+        var cutoff = rr * rr;
+        let ca = cabin_grid[b + 3u];
+        if (ca.x > -1.0) {
+            let cd = cabin_grid[b + 2u];
+            let angle = dot(cd.xyz, -dir);
+            if (angle <= ca.y) { continue; }
+            cutoff *= smoothstep(ca.y, ca.x, angle);
+        }
+        let world_dir = dir * axes;
+        var color = cp.rgb * cutoff * cp.w / max(d2, 0.01);
+        color /= 1.0 + dot(color, weights) / 8.0;
+        irradiance += color * max(dot(n, world_dir), 0.0);
+        flux += color;
+        direction += world_dir * dot(color, weights);
     }
-    return (irradiance * diffuse * (1.0 - f) + spec_term) / 3.14159265;
+    return lamps_resolve(irradiance, flux, direction, n, v, diffuse, f0, f90, rough, spec_scale);
 }

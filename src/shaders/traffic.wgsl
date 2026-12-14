@@ -26,6 +26,7 @@ struct FrameUniform {
     flame_anim: vec4<f32>,
     remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
+    dbg: vec4<f32>, // ÖLÇÜM (car.wgsl): düzen eşleşmesi için eklendi, bu shader okumaz
 };
 
 // 1x mirror traffic pipeline sets this to true: skips the 7-tap env_diffuse +

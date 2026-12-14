@@ -79,6 +79,8 @@ export default defineConfig({
     },
   ],
   server: {
+    // public/ ~1.9 GB (haritalar, binlerce doku): izleyici sürekli CPU yiyip sunucuyu yavaşlatıyordu.
+    watch: { ignored: ["**/public/**", "**/dist/**", "**/node_modules/**"] },
     fs: {
       allow: [
         path.resolve(__dirname, ".."),

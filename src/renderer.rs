@@ -208,6 +208,7 @@ struct FrameUniform {
     flame_anim: [f32; 4], // x = kare karışımı, y = kare0 indisi, z = boy ölçeği, w = zarf (egzoz alevi)
     remote_hl_pos: [f32; 4], // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: [f32; 4], // xyz = forward unit vec, w = half-width e.g. 0.6
+    dbg: [f32; 4], // ÖLÇÜM: x = draw_mask sayısı (f32, <2^24 tam; car.wgsl u32() ile okur), yzw = 0
 }
 
 /// Pure SkyCloudV2 (referans src/webgpu/pure-clouds-v2.js): örnekli quad bulutları.
@@ -1405,6 +1406,7 @@ impl Renderer {
                 flame_anim: [0.0; 4],
                 remote_hl_pos: [0.0; 4],
                 remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
+                dbg: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -3646,6 +3648,7 @@ impl Renderer {
                 flame_anim: [0.0; 4],
                 remote_hl_pos: [0.0; 4],
                 remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
+                dbg: [0.0; 4],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
@@ -6925,6 +6928,7 @@ impl Renderer {
                 flame_anim,
                 remote_hl_pos: self.remote_hl_pos,
                 remote_hl_dir: self.remote_hl_dir,
+                dbg: [self.draw_mask as f32, 0.0, 0.0, 0.0],
             }),
         );
         self.queue.write_buffer(
@@ -7627,6 +7631,7 @@ impl Renderer {
                         flame_anim,
                         remote_hl_pos: self.remote_hl_pos,
                         remote_hl_dir: self.remote_hl_dir,
+                        dbg: [self.draw_mask as f32, 0.0, 0.0, 0.0],
                     }),
                 );
 

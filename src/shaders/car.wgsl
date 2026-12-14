@@ -33,6 +33,7 @@ struct FrameUniform {
     flame_anim: vec4<f32>,
     remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
+    dbg: vec4<f32>, // ÖLÇÜM: x = draw_mask (f32, tam sayı), yzw = 0 (mask=0 iken davranış birebir aynı)
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
@@ -245,6 +246,8 @@ override CABIN_RECEIVER: bool = false;
 
 @fragment
 fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    // ÖLÇÜM: draw_mask bitleri (u32(f32) ile; mask=0 iken tüm kapılar açık = eski davranış).
+    let dbg = u32(frame.dbg.x);
     let tex = textureSample(t_diffuse, s_diffuse, in.uv);
 
     // Remote car: mirrors stay dark (no live mirror passes for FPS).
@@ -348,7 +351,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     var n = normalize(in.world_nrm);
     // Three.js normal_fragment_begin (çift yüzlü): arka yüz normali çevrilir (map.wgsl ile aynı).
     if (!is_front) { n = -n; }
-    if (mat.flags.x > 0.5) {
+    if (mat.flags.x > 0.5 && (dbg & 524288u) == 0u) {
         let nm_tex = textureSample(t_normal, s_diffuse, in.uv);
         let mn = normalize(nm_tex.xyz * 2.0 - 1.0);
         n = perturb_normal(n, in.world_pos, in.uv, mn);
@@ -400,7 +403,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     }
 
     // AC txDetail / acMaterialDetail in sRGB space (smooth suede grain matching map093-1.png)
-    if (mat.detail.y > 0.001) {
+    if (mat.detail.y > 0.001 && (dbg & 524288u) == 0u) {
         let d_tex = textureSample(t_detail, s_diffuse, in.uv * mat.detail.x);
         let base_srgb = pow(max(albedo, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
         let det_srgb = pow(max(d_tex.rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
@@ -417,7 +420,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let is_interior = mat.detail.z > 0.5;
     var rough = mat.emissive.w;
     var metal = mat.pbr.x;
-    if (mat.flags.y > 0.5) {
+    if (mat.flags.y > 0.5 && (dbg & 524288u) == 0u) {
         let mr_tex = textureSample(t_mr, s_diffuse, in.uv);
         rough = rough * mr_tex.g;
         metal = metal * mr_tex.b;
@@ -426,7 +429,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     metal = clamp(metal, 0.0, 1.0);
     // RainFX araç dış gövde ıslaklığı: 256x256 üstten CarWetness haritasından (car-wetness.js)
     let wet_body = frame.weather.y;
-    if (!is_interior && !glass && wet_body > 0.001) {
+    if (!is_interior && !glass && wet_body > 0.001 && (dbg & 524288u) == 0u) {
         let cuv = clamp(vec2<f32>(in.local_pos.x / 2.0 + 0.5, in.local_pos.z / 4.6 + 0.5), vec2<f32>(0.0), vec2<f32>(1.0));
         let map_wet = textureSampleLevel(t_car_wet, s_diffuse, cuv, 0.0).r;
         let w = max(map_wet, wet_body * 0.5);
@@ -495,16 +498,22 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     // without their own envMap. Roof trim suppresses indirect specular in materials.js.
     // env_spec küp örneklemesi de yukarıdaki kapıyla aynı koşulda atlanır.
     var indirect_specular = vec3<f32>(0.0);
-    if (need_indirect_spec) {
+    if (need_indirect_spec && (dbg & 131072u) == 0u) {
         let env = env_spec(n, v, rough) * 0.55 * env_cabin;
         indirect_specular = env * ibl_spec_brdf;
     }
-    let ibl = env_diffuse(n) * 0.55;
-    var amb = ibl + world_irradiance(n);
-    if (rx) { amb = cabin_irradiance(n, cabin_pos, ibl, cabin_ao); }
+    // ÖLÇÜM 1048576: ortam difüzünü atla (env_diffuse + world_irradiance); dallanma uniform, mask=0 iken birebir aynı.
+    var ibl = vec3<f32>(0.0);
+    var amb = vec3<f32>(0.0);
+    if ((dbg & 1048576u) == 0u) {
+        ibl = env_diffuse(n) * 0.55;
+        amb = ibl + world_irradiance(n);
+        if (rx) { amb = cabin_irradiance(n, cabin_pos, ibl, cabin_ao); }
+    }
     var lit = albedo * (1.0 - metal) * amb + indirect_specular;
     // KHR_materials_clearcoat: ikinci, pürüzsüz yansıma katmanı (F0 0.04, kabinde kısık)
-    if (has_surface && mat.glass_optics.y > 0.001) {
+    // ÖLÇÜM 131072: clearcoat bloğunu atla (katkı yok).
+    if (has_surface && mat.glass_optics.y > 0.001 && (dbg & 131072u) == 0u) {
         let cc_rough = max(mat.glass_optics.z, 0.03);
         let cc_f = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
         let cc_dfg = cc_rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
@@ -519,18 +528,25 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     // pikselde görünmez; tam PBR camda ~2,3 ms yakıyordu (A/B temiz).
     // Pass 5: mat iç yüzeyler (Alcantara/plastik, rough > 0.65) 175 lambalı
     // GGX speküler kuyruğu atlar; difüz sokak lambası katkısı korunur.
-    if (!glass) {
-        lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, select(1.0, 0.0, is_interior && rough > 0.65), rx, cabin_pos);
+    if (!glass && (dbg & 65536u) == 0u) {
+        let lamp_spec = select(1.0, 0.0, is_interior && rough > 0.65);
+        // Yerel araç dış gövdesi: CPU'dan gelen en güçlü K lamba (hücre yürüyüşü yok). 2097152 = eski yol (kıyas).
+        if (!rx && xform.paint.w <= 0.5 && cabin_grid[0].x > 0.5 && (dbg & 2097152u) == 0u) {
+            lit += world_lamps_topk(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, lamp_spec);
+        } else {
+            lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, lamp_spec, rx, cabin_pos);
+        }
     }
     // Yerel aracın kendi farları: arkadaşının R35'ini ve dış gövdesini aydınlatır.
-    if (frame.headlight_pos.w > 0.01) {
+    // ÖLÇÜM 262144: iki far irradiance bloğunu atla.
+    if (frame.headlight_pos.w > 0.01 && (dbg & 262144u) == 0u) {
         let lfwd = normalize(frame.headlight_dir.xyz);
         let lright = normalize(cross(lfwd, vec3<f32>(0.0, 1.0, 0.0)));
         let le = headlight_irradiance_at(in.world_pos, n, frame.headlight_pos.xyz, lfwd, lright, frame.hemi_ground.w, frame.headlight_pos.w);
         lit += albedo * (1.0 - metal) * (le / 3.14159265);
     }
     // Uzak multiplayer farı: arkadaşının farları bu R35'i de aydınlatır.
-    if (frame.remote_hl_pos.w > 0.01) {
+    if (frame.remote_hl_pos.w > 0.01 && (dbg & 262144u) == 0u) {
         let rfwd = normalize(frame.remote_hl_dir.xyz);
         let rright = normalize(cross(rfwd, vec3<f32>(0.0, 1.0, 0.0)));
         let re = headlight_irradiance_at(in.world_pos, n, frame.remote_hl_pos.xyz, rfwd, rright, frame.remote_hl_dir.w, frame.remote_hl_pos.w);
