@@ -314,6 +314,11 @@ pub struct TrafficCar {
     slot: usize,
     unseen_for: f32,
     stopped_for: f32,
+    /// Watchdog: hız <0.5 m/s ve koridorda gerçek engel (araç/vrak/oyuncu) yokken
+    /// biriken süre. `stopped_for`'dan farklı: eşik 0.5 ve gerçek-tıkanıklıkta sıfırlanır.
+    watchdog_stuck: f32,
+    /// Yakın-görünür durumda plan iptali (nudge) bir kez denendi.
+    watchdog_nudged: bool,
     planned: Option<LaneChange>,
     changing: Option<LaneChange>,
     change_cooldown: f32,
@@ -480,6 +485,17 @@ const CHAIN_MIN_AHEAD: f32 = 150.0;
 const CHAIN_MAX_AHEAD: f32 = 450.0;
 const LANE_CHANGE_SPAN: f32 = 24.0;
 const CAR_LENGTH: f32 = 4.6;
+// Watchdog (gore/ayrım hayalet-tıkanıklığı): hız <0.5 m/s ve koridorda gerçek
+// engel yokken sayaç işler. Uzak/görüş-dışı 7 sn'de sessizce düşer, yakın-görünür
+// 4 sn'de plan iptali (nudge) dener, 12 sn'de her yerde düşer. Gerçek kuyruk
+// (önde araç/vrak/oyuncu) sayacı sıfırlar — dokunulmaz.
+const WATCHDOG_NUDGE_AFTER: f32 = 4.0;
+const WATCHDOG_FAR_AFTER: f32 = 7.0;
+const WATCHDOG_HARD_AFTER: f32 = 12.0;
+const WATCHDOG_NEAR_DIST: f32 = 25.0;
+const WATCHDOG_CORRIDOR_HALF: f32 = 2.5;
+const WATCHDOG_AHEAD_RANGE: f32 = 14.0;
+const WATCHDOG_PLAYER_AHEAD_RANGE: f32 = 25.0;
 
 fn cell(value: f32) -> i32 {
     (value / CELL_SIZE).floor() as i32
@@ -1187,6 +1203,8 @@ impl TrafficWorld {
             slot,
             unseen_for: 0.0,
             stopped_for: 0.0,
+            watchdog_stuck: 0.0,
+            watchdog_nudged: false,
             planned: None,
             changing: None,
             change_cooldown: 0.0,
@@ -1449,6 +1467,8 @@ impl TrafficWorld {
         }
         let headway = 1.95 - 1.1 * self.aggression;
         let standstill = 5.0 - 2.0 * self.aggression;
+        // Watchdog görünürlük kararı için oyuncu ileri yönü (koni/ayna testi).
+        let player_forward = Vec3::new(heading.sin(), 0.0, heading.cos());
         self.cars.sort_by(|a, b| {
             self.lanes[b.lane_idx]
                 .priority
@@ -1738,6 +1758,38 @@ impl TrafficWorld {
             } else {
                 0.0
             };
+            // Watchdog sayacı: yavaş + koridorda gerçek engel yoksa işler.
+            // last_gap'e bakılmaz (rezervasyon/stop mantığı gap'i küçültebilir);
+            // yalnız geometrik koridordaki gerçek araç/vrak/oyuncu sıfırlar.
+            let (_, dir) = car.lane(&self.lanes).sample(car.s);
+            let real_blocker = has_real_blocker(
+                &self.snapshots,
+                car.slot,
+                pos,
+                dir,
+                player_pos,
+                profile.length,
+            );
+            if car.speed < 0.5 && !real_blocker {
+                car.watchdog_stuck += dt;
+            } else {
+                car.watchdog_stuck = 0.0;
+                car.watchdog_nudged = false;
+            }
+            // Yakın-görünür hayalet-tıkanıklık: önce şerit hedefini iptal edip
+            // yola devam etmeyi dene (uzak/görüş-dışı retain'de sessizce düşer).
+            if car.watchdog_stuck >= WATCHDOG_NUDGE_AFTER
+                && !car.watchdog_nudged
+                && (car.planned.is_some()
+                    || car.changing.as_ref().is_some_and(|change| change.lateral))
+                && away < WATCHDOG_NEAR_DIST.powi(2)
+                && seen
+                && (is_forward_cone(pos, player_pos, player_forward)
+                    || is_rear_mirror(pos, player_pos, player_forward))
+                && watchdog_nudge(&self.lanes, car, player_pos, speed, &self.snapshots)
+            {
+                car.watchdog_nudged = true;
+            }
             self.snapshots[index] = car.snapshot(&self.lanes, profile.length);
         }
 
@@ -1783,6 +1835,19 @@ impl TrafficWorld {
             let lateral = car.changing.as_ref().is_some_and(|change| change.lateral);
             // traffic.js: kilitlenme = 8 sn'den uzun duruyor, önü boş (gap > 20) ve yan şerit geçişinde değil
             let deadlock = car.stopped_for > 8.0 && car.last_gap > 20.0 && !lateral;
+            // Watchdog: hayalet-tıkanıklık (gerçek engel yok, hız <0.5). Uzak ya da
+            // kamera/ön-koni dışıysa 7 sn'de sessizce düşer (yeniden doğum kamera
+            // dışı olur); 12 sn'de her yerde düşer. Gerçek kuyruk sayacı sıfırlar,
+            // bu kollar kuyruğa dokunmaz.
+            let player_fwd = Vec3::new(heading_sin, 0.0, heading_cos);
+            let in_view = !hidden
+                && (is_forward_cone(position, player_pos, player_fwd)
+                    || is_rear_mirror(position, player_pos, player_fwd));
+            let watchdog_far = car.wreck.is_none()
+                && car.watchdog_stuck > WATCHDOG_FAR_AFTER
+                && (away > WATCHDOG_NEAR_DIST.powi(2) || !in_view);
+            let watchdog_hard =
+                car.wreck.is_none() && car.watchdog_stuck > WATCHDOG_HARD_AFTER;
             let flow = direction.with_y(0.0).normalize_or_zero();
             let reversed = speed > 8.0
                 && away > 60.0_f32.powi(2)
@@ -1817,6 +1882,8 @@ impl TrafficWorld {
                     && remaining < 4.0
                     && (away > 25.0_f32.powi(2) || hidden))
                 || (car.stopped_for > 20.0 && away > 60.0_f32.powi(2))
+                || watchdog_far
+                || watchdog_hard
                 || reversed)
         });
 
@@ -2045,6 +2112,95 @@ fn distance_ahead(position: Vec3, direction: Vec3, target: Vec3, length: f32) ->
     }
     // traffic.js playerDistance: along - (car.length + 4.6) * .5
     along - (length + CAR_LENGTH) * 0.5
+}
+
+/// Watchdog engel testi: koridorda gerçek araç/vrak/oyuncu var mı?
+/// `last_gap` kullanılmaz — stop_gap / junction rezervasyonu gibi hayalet
+/// mantık gap'i küçültebilir; yalnız geometrik koridor sayılır.
+fn has_real_blocker(
+    traffic: &[CarSnapshot],
+    slot: usize,
+    pos: Vec3,
+    forward: Vec3,
+    player: Vec3,
+    length: f32,
+) -> bool {
+    let flat = forward.with_y(0.0).normalize_or_zero();
+    let offset = player - pos;
+    if offset.y.abs() <= 2.2 {
+        let along = offset.x * flat.x + offset.z * flat.z;
+        let lateral = (offset.x * flat.z - offset.z * flat.x).abs();
+        if along > 0.0
+            && along < WATCHDOG_PLAYER_AHEAD_RANGE + length
+            && lateral <= WATCHDOG_CORRIDOR_HALF
+        {
+            return true;
+        }
+    }
+    for other in traffic {
+        if other.slot == slot {
+            continue;
+        }
+        // Vrak da gerçek engeldir: atlanmaz.
+        let offset = other.position - pos;
+        if offset.y.abs() > 3.0 {
+            continue;
+        }
+        let along = offset.x * flat.x + offset.z * flat.z;
+        if along <= 0.0 || along > WATCHDOG_AHEAD_RANGE + (length + other.length) * 0.5 {
+            continue;
+        }
+        let lateral = (offset.x * flat.z - offset.z * flat.x).abs();
+        if lateral <= WATCHDOG_CORRIDOR_HALF {
+            return true;
+        }
+    }
+    false
+}
+
+/// Watchdog nudge: yakın-görünür hayalet-tıkanıklıkta şerit hedefini iptal edip
+/// yola devam etmeyi dene. `true` = hedef iptal edildi (bir kez denendi).
+/// - Planlı (onaysız) turn/lateral: plan düşer, aynı turn tekrar kurulmasın diye
+///   giriş işaretlenir, lateral soğuma verilir.
+/// - Onaylı lateral (gore'da çapraz kalmış): hedef pencere boşsa tamamlama
+///   (popsuz, yol sonu == hedef örnek noktası), doluysa kendi şeridine dönüş.
+fn watchdog_nudge(
+    lanes: &[TrafficLane],
+    car: &mut TrafficCar,
+    player: Vec3,
+    player_speed: f32,
+    traffic: &[CarSnapshot],
+) -> bool {
+    if let Some(planned) = car.planned.take() {
+        car.last_turn_entry = car.last_turn_entry.max(planned.route.at);
+        car.change_cooldown = car.change_cooldown.max(8.0);
+        return true;
+    }
+    if car.changing.as_ref().is_some_and(|change| change.lateral) {
+        let Some(change) = car.changing.take() else {
+            return false;
+        };
+        if exit_has_space(lanes, car, &change, player, player_speed, traffic, true) {
+            let target_len = lanes
+                .get(change.route.end)
+                .map_or(change.route.end_at + 2.0, |lane| lane.total_len);
+            car.lane_idx = change.route.end;
+            car.s = change
+                .route
+                .end_at
+                .min((target_len - 2.0).max(0.0));
+            car.last_turn_entry = car.s - 0.01;
+            car.change_cooldown = 15.0;
+        } else {
+            let total = lanes
+                .get(car.lane_idx)
+                .map_or(f32::INFINITY, |lane| lane.total_len);
+            car.s = (change.route.at + car.s).clamp(0.0, (total - 2.0).max(0.0));
+            car.change_cooldown = 8.0;
+        }
+        return true;
+    }
+    false
 }
 
 fn choose_lane_change(
@@ -2362,6 +2518,8 @@ mod tests {
             slot: 0,
             unseen_for: 0.0,
             stopped_for: 0.0,
+            watchdog_stuck: 0.0,
+            watchdog_nudged: false,
             planned: None,
             changing: None,
             change_cooldown: 0.0,
@@ -2414,6 +2572,8 @@ mod tests {
             slot: 1,
             unseen_for: 0.0,
             stopped_for: 0.0,
+            watchdog_stuck: 0.0,
+            watchdog_nudged: false,
             planned: None,
             changing: None,
             change_cooldown: 0.0,
@@ -2459,6 +2619,8 @@ mod tests {
             braking: false,
             unseen_for: 0.0,
             stopped_for: 0.0,
+            watchdog_stuck: 0.0,
+            watchdog_nudged: false,
             planned: None,
             changing: None,
             change_cooldown: 0.0,
@@ -2533,6 +2695,8 @@ mod tests {
             braking: false,
             unseen_for: 0.0,
             stopped_for: 0.0,
+            watchdog_stuck: 0.0,
+            watchdog_nudged: false,
             planned: None,
             changing: None,
             change_cooldown: 0.0,
@@ -3299,6 +3463,147 @@ mod tests {
                 false
             ),
             "onaylı birleşme hedefi kapatmalı"
+        );
+    }
+
+    /// Watchdog: yolu engelsiz ama hareketsiz kalan araç kalkar (uzakta düşer,
+    /// yakında planını iptal edip yürür); önünde gerçek araç/oyuncu olan kalkmaz.
+    ///
+    /// Kök senaryo (gore/ayrım): turn planı hedef şeritteki vrak yüzünden
+    /// bloke olur, aracın kendi koridoru boştur. Lateral planlar blokede
+    /// düşürüldüğü için kalıcı hayalet yalnız turn planıyla kurulur.
+    #[test]
+    fn watchdog_clears_phantom_stall_but_spares_real_queue() {
+        let build_turn = || {
+            let mut world = TrafficWorld::new();
+            // 2. şerit yanda (x=4): vrak koridor dışı kalır ama hedefi kapatır.
+            let roads = r#"{"lanes":[{"id":1,"points":[[0,0,0],[0,0,100]]},{"id":2,"points":[[4,0,102],[4,0,202]]}],"intersections":[[[-8,0,95],[8,0,95],[8,0,109],[-8,0,109]]]}"#;
+            let turns = r#"{"turns":[{"junction":0,"from":[1,0,98],"to":[2,0,2],"points":[[0,0,98],[0,0,101],[4,0,104]]}]}"#;
+            world.load_roads(roads, turns).unwrap();
+            world
+                .profiles
+                .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+            world.count = 2;
+            world
+        };
+        // Hedef şeritte (koridor dışında) duran vrak: turn planını kapatır.
+        let wreck_blocker = |slot: usize| {
+            let mut blocker = test_car(slot, 1, 2.0);
+            blocker.speed = 0.0;
+            blocker.speed_factor = 0.0;
+            blocker.wreck = Some(Wreck::new(
+                Vec3::new(4.0, 0.0, 104.0),
+                0.0,
+                0.0,
+                0.0,
+                1500.0,
+                4.6,
+            ));
+            blocker
+        };
+        // Girişte (s=97) bekleyen planlı turn: stop_gap tutar, koridor boştur.
+        let phantom_turn = |world: &TrafficWorld, slot: usize| {
+            let turn = &world.lanes[0].turns[0];
+            let mut car = test_car(slot, 0, 97.0);
+            car.speed = 0.0;
+            // Mevcut kuralların (8/12/14 sn) hiçbiri tutmamalı ki düşüş
+            // yalnız watchdog'a atfedilebilsin.
+            car.stopped_for = 5.0;
+            car.watchdog_stuck = 6.9;
+            car.planned = Some(LaneChange {
+                route: turn.route,
+                span: 0.0,
+                path: Rc::clone(&turn.path),
+                junction: turn.junction,
+                lateral: false,
+            });
+            car
+        };
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+
+        // Durum A (hayalet, oyuncu uzakta): koridor boş, watchdog ile düşer.
+        let mut world = build_turn();
+        world.cars.push(phantom_turn(&world, 0));
+        world.cars.push(wreck_blocker(1));
+        for _ in 0..10 {
+            world.step_traffic(Vec3::new(0.0, 0.0, -200.0), 0.0, 0.0, &camera);
+        }
+        assert!(
+            world.cars.iter().all(|car| car.slot != 0),
+            "koridoru boş hayalet-tıkanıklık uzakta temizlenmeli"
+        );
+        assert!(
+            world.cars.iter().any(|car| car.slot == 1),
+            "vrak watchdog ile düşmemeli"
+        );
+
+        // Durum B (gerçek kuyruk): aynı şeritte önünde duran araç varken kalkmaz.
+        // (Turnsuz düz yol: plan yok, saf takip.)
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"points":[[0,0,0],[0,0,600]]},{"id":2,"points":[[4,0,0],[4,0,600]]}]}"#;
+        world
+            .load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#)
+            .unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 2;
+        let mut leader = test_car(0, 0, 90.0);
+        leader.speed = 0.0;
+        leader.stopped_for = 8.0;
+        leader.watchdog_stuck = 8.0;
+        world.cars.push(leader);
+        let mut ahead = test_car(1, 0, 96.0);
+        ahead.speed = 0.0;
+        ahead.speed_factor = 0.0;
+        world.cars.push(ahead);
+        for _ in 0..10 {
+            world.step_traffic(Vec3::new(0.0, 0.0, -200.0), 0.0, 0.0, &camera);
+        }
+        assert!(
+            world.cars.iter().any(|car| car.slot == 0),
+            "önünde araç olan gerçek kuyruk watchdog ile düşmemeli"
+        );
+
+        // Durum C (oyuncu önde): oyuncu koridorda dururken araç kalkmaz.
+        let mut world = TrafficWorld::new();
+        world
+            .load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#)
+            .unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 1;
+        let mut car = test_car(0, 0, 90.0);
+        car.speed = 0.0;
+        car.stopped_for = 8.0;
+        car.watchdog_stuck = 8.0;
+        world.cars.push(car);
+        for _ in 0..10 {
+            world.step_traffic(Vec3::new(0.0, 0.0, 100.0), 0.0, 0.0, &camera);
+        }
+        assert!(
+            world.cars.iter().any(|car| car.slot == 0),
+            "oyuncu önündeyken araç watchdog ile düşmemeli"
+        );
+
+        // Durum D (yakın-görünür hayalet): önce plan iptal edilir, araç
+        // yerinde durur ama hedefi bırakıp yürümeye başlar. Oyuncu 14 m
+        // geride (ekran görüntüsündeki gibi: kamyon önde, çapraz duruyor).
+        let mut world = build_turn();
+        world.cars.push(phantom_turn(&world, 0));
+        world.cars.push(wreck_blocker(1));
+        for _ in 0..5 {
+            world.step_traffic(Vec3::new(0.0, 0.0, 83.0), 0.0, 0.0, &camera);
+        }
+        let car = world
+            .cars
+            .iter()
+            .find(|car| car.slot == 0)
+            .expect("yakın-görünür araç hemen düşmemeli");
+        assert!(
+            car.planned.is_none(),
+            "yakın-görünür hayalette önce şerit hedefi iptal edilmeli"
         );
     }
 }
