@@ -94,7 +94,7 @@ function broadcastRoomBinary(room, buf, exceptId) {
 }
 
 function roomRoster(room) {
-  return [...room.peers.values()].map((p) => ({ id: p.id, name: p.name, color: p.color }));
+  return [...room.peers.values()].map((p) => ({ id: p.id, name: p.name, color: p.color, skin: p.skin }));
 }
 
 function leaveRoom(peer) {
@@ -185,6 +185,7 @@ function handleMessage(peer, opcode, payload) {
     const code = randomCode();
     peer.name = name;
     peer.color = cleanColor(msg.color, [0.9, 0.9, 0.95]);
+    peer.skin = typeof msg.skin === "string" ? msg.skin.slice(0, 48) : "";
     const room = {
       code,
       hostId: peer.id,
@@ -231,10 +232,18 @@ function handleMessage(peer, opcode, payload) {
     leaveRoom(peer);
     peer.name = name;
     peer.color = cleanColor(msg.color, [0.85, 0.88, 0.95]);
+    peer.skin = typeof msg.skin === "string" ? msg.skin.slice(0, 48) : "";
     room.peers.set(peer.id, peer);
     peer.roomCode = code;
     sendJson(peer, { type: "joined", code, id: peer.id, hostId: room.hostId, settings: room.settings, peers: roomRoster(room) });
-    broadcastRoomJson(room, { type: "peer_joined", peer: { id: peer.id, name: peer.name, color: peer.color }, peers: roomRoster(room) }, peer.id);
+    broadcastRoomJson(room, { type: "peer_joined", peer: { id: peer.id, name: peer.name, color: peer.color, skin: peer.skin }, peers: roomRoster(room) }, peer.id);
+    return;
+  }
+  if (msg.type === "skin") {
+    peer.skin = String(msg.skin || "").slice(0, 48);
+    const room = rooms.get(peer.roomCode);
+    if (!room) return;
+    broadcastRoomJson(room, { type: "peer_skin", id: peer.id, skin: peer.skin, peers: roomRoster(room) }, peer.id);
     return;
   }
   if (msg.type === "leave") {

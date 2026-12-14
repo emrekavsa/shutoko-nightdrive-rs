@@ -24,7 +24,15 @@ struct FrameUniform {
     // x = kare karışımı, y = kare0 indisi, z = boy ölçeği (.4–1), w = zarf.
     // (DDS kare dokuları + SpotLight bağlanana kadar prosedürel çekirdek;
     // gereken tarayıcı/lib çağrıları rapor bölümündedir.)
+    // Not: shadow_view_proj/road/road_origin Rust tamponunda bu alanın
+    // önündedir; buradaki WGSL bildirimi öneki korur, uzak far alanları
+    // Rust ile aynı kuyruk ofsetindedir.
+    shadow_view_proj: mat4x4<f32>,
+    road: vec4<f32>,
+    road_origin: vec4<f32>,
     flame_anim: vec4<f32>,
+    remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
+    remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
@@ -162,6 +170,36 @@ fn env_spec(n: vec3<f32>, v: vec3<f32>, rough: f32) -> vec3<f32> {
 
 fn env_diffuse(n: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(t_probe, s_probe, vec3<f32>(n.x, -n.y, n.z), f32(textureNumLevels(t_probe) - 1u)).rgb;
+}
+
+// Uzak multiplayer farı (map.wgsl ile aynı SpotLight modeli, hafif difüz):
+// R35 gövdesi arkadaşının farlarıyla da aydınlanır.
+fn headlight_irradiance_at(world_pos: vec3<f32>, n: vec3<f32>, origin: vec3<f32>, fwd: vec3<f32>, right: vec3<f32>, half_w: f32, power: f32) -> f32 {
+    let high = power > 1200.0;
+    let angle = select(0.27, 0.40, high);
+    let cone_cos = cos(angle);
+    let pen_cos = cos(angle * 0.35);
+    var total = 0.0;
+    for (var s = 0; s < 2; s = s + 1) {
+        let side = select(-half_w, half_w, s == 1);
+        let lpos = origin + right * side;
+        let to_frag = world_pos - lpos;
+        let dist = length(to_frag);
+        if (dist > 0.05 && dist < 150.0) {
+            let ldir = -to_frag / dist;
+            let spot = smoothstep(cone_cos, pen_cos, dot(-ldir, fwd));
+            if (spot > 0.0) {
+                let falloff = 1.0 / max(dist * sqrt(dist), 0.01);
+                let q = dist * (1.0 / 150.0);
+                let q2 = q * q;
+                let r4 = q2 * q2;
+                let w = clamp(1.0 - r4, 0.0, 1.0);
+                let window = w * w;
+                total += power * spot * falloff * window * max(dot(n, ldir), 0.0);
+            }
+        }
+    }
+    return max(total, 0.0);
 }
 
 
@@ -476,6 +514,13 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     // GGX speküler kuyruğu atlar; difüz sokak lambası katkısı korunur.
     if (!glass) {
         lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, select(1.0, 0.0, is_interior && rough > 0.65), rx, cabin_pos);
+    }
+    // Uzak multiplayer farı: arkadaşının farları bu R35'i de aydınlatır.
+    if (frame.remote_hl_pos.w > 0.01) {
+        let rfwd = normalize(frame.remote_hl_dir.xyz);
+        let rright = normalize(cross(rfwd, vec3<f32>(0.0, 1.0, 0.0)));
+        let re = headlight_irradiance_at(in.world_pos, n, frame.remote_hl_pos.xyz, rfwd, rright, frame.remote_hl_dir.w, frame.remote_hl_pos.w);
+        lit += albedo * (1.0 - metal) * (re / 3.14159265);
     }
 
     let lamp = u32(mat.flags.z);

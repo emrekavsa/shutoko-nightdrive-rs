@@ -206,6 +206,8 @@ struct FrameUniform {
     road: [f32; 4],        // x = uWet (ham), y = uRainWet (depo), z = uRainWater (depo), w = uRoadTime
     road_origin: [f32; 4], // xy = uRainOrigin (256 m ızgarasına oturmuş native konum)
     flame_anim: [f32; 4], // x = kare karışımı, y = kare0 indisi, z = boy ölçeği, w = zarf (egzoz alevi)
+    remote_hl_pos: [f32; 4], // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
+    remote_hl_dir: [f32; 4], // xyz = forward unit vec, w = half-width e.g. 0.6
 }
 
 /// Pure SkyCloudV2 (referans src/webgpu/pure-clouds-v2.js): örnekli quad bulutları.
@@ -278,13 +280,14 @@ fn local_car_xform(model: Mat4) -> CarTransformUniform {
 }
 
 /// Multiplayer remote R35 exterior state (full body + wheels + lamps + paint).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct RemoteCarRender {
     pub body: Mat4,
     pub wheels: [Mat4; 4],
     pub lamps: [f32; 4],
     pub lamps2: [f32; 4],
     pub paint: [f32; 3],
+    pub skin_id: Option<String>,
 }
 
 /// cabin-lighting.js: dünya→kabin matrisi, ortam ızgarası kutusu ve 6 cam düzlemi (3 vec4/cam)
@@ -427,6 +430,19 @@ struct GpuCarMaterial {
     is_mirror: bool,
     is_interior: bool,
     polygon_offset: bool,
+    tex_id: i32,
+    detail_tex_id: i32,
+    normal_tex_id: i32,
+    mr_tex_id: i32,
+    base_uniform: CarMaterialUniform,
+}
+
+/// Exact remote R35 exterior skin textures (`AOBODY3`, `spoilAO`,
+/// `Plate_D`, `caliper_detail`, `metal_detail_rim`, etc.): per-skin
+/// texture overrides + per-material bind groups built from them.
+pub struct RemoteSkin {
+    pub textures: HashMap<u32, (wgpu::Texture, wgpu::TextureView)>,
+    pub mat_bind_groups: HashMap<u32, wgpu::BindGroup>,
 }
 
 /// lens-stack.js kalite + hız kapısı (CPU tarafı): `performance` kalitede veya
@@ -847,6 +863,10 @@ pub struct Renderer {
     remote_car_draws: Vec<u32>,
     remote_car_gen: Vec<u64>,
     remote_car_mats: Vec<RemoteCarRender>,
+    remote_car_bundle_skin: Vec<Option<String>>,
+    remote_skins: HashMap<String, RemoteSkin>,
+    remote_hl_pos: [f32; 4],
+    remote_hl_dir: [f32; 4],
 
     driver_pipeline: wgpu::RenderPipeline,
     driver_joints_buf: wgpu::Buffer,
@@ -1371,6 +1391,8 @@ impl Renderer {
                 road: [0.0; 4],
                 road_origin: [0.0; 4],
                 flame_anim: [0.0; 4],
+                remote_hl_pos: [0.0; 4],
+                remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -3610,6 +3632,8 @@ impl Renderer {
                 road: [0.0; 4],
                 road_origin: [0.0; 4],
                 flame_anim: [0.0; 4],
+                remote_hl_pos: [0.0; 4],
+                remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
@@ -4605,6 +4629,10 @@ impl Renderer {
             remote_car_draws: vec![0; MAX_REMOTE_CARS],
             remote_car_gen: vec![u64::MAX; MAX_REMOTE_CARS],
             remote_car_mats: Vec::new(),
+            remote_car_bundle_skin: (0..MAX_REMOTE_CARS).map(|_| None).collect(),
+            remote_skins: HashMap::new(),
+            remote_hl_pos: [0.0; 4],
+            remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
             driver_pipeline,
             driver_joints_buf,
             driver_xform_bg,
@@ -5812,9 +5840,116 @@ impl Renderer {
                 is_mirror,
                 is_interior,
                 polygon_offset,
+                tex_id,
+                detail_tex_id,
+                normal_tex_id,
+                mr_tex_id,
+                base_uniform: uni,
             },
         );
         self.car_gen = self.car_gen.wrapping_add(1);
+    }
+
+    /// Remote headlight state for multiplayer visual parity (road/walls/traffic/player car).
+    pub fn set_remote_headlight(&mut self, pos: Vec3, dir: Vec3, half_width: f32, power: f32) {
+        let d = if dir.length_squared() > 1e-8 { dir.normalize() } else { Vec3::NEG_Z };
+        self.remote_hl_pos = [pos.x, pos.y, pos.z, power.max(0.0)];
+        self.remote_hl_dir = [d.x, d.y, d.z, half_width.max(0.05)];
+    }
+
+    /// Upload one exact remote R35 skin texture (`linear` = Unorm, else sRGB).
+    /// Mipmaps match `upload_car_rgba_texture` / `upload_car_rgba_linear`.
+    pub fn upload_remote_skin_texture(&mut self, skin_id: &str, tex_id: u32, w: u32, h: u32, data: &[u8], linear: bool) {
+        if w == 0 || h == 0 || data.len() < (w * h * 4) as usize {
+            return;
+        }
+        let bytes = &data[..(w * h * 4) as usize];
+        let srgb = !linear;
+        let (tex, view) = upload_mipped(&self.device, &self.queue, &format!("remote-skin-{skin_id}-{tex_id}"), w, h, bytes, srgb);
+        let skin = self.remote_skins.entry(skin_id.to_string()).or_insert_with(|| RemoteSkin {
+            textures: HashMap::new(),
+            mat_bind_groups: HashMap::new(),
+        });
+        skin.textures.insert(tex_id, (tex, view));
+        // New texture may unlock more overrides; drop stale groups for this skin.
+        skin.mat_bind_groups.clear();
+    }
+
+    /// Build per-material bind groups for a remote skin: override any of
+    /// `tex_id` / `detail_tex_id` / `normal_tex_id` / `mr_tex_id` present in
+    /// `skin.textures`, falling back to `car_textures` / `white_view`.
+    /// Invalidates `remote_car_bundles` so the new skin takes effect.
+    pub fn build_remote_skin(&mut self, skin_id: &str) {
+        if let Some(skin) = self.remote_skins.get_mut(skin_id) {
+            skin.mat_bind_groups.clear();
+        } else {
+            return;
+        }
+        // Collect first to avoid borrow conflicts below.
+        let mats: Vec<(u32, CarMaterialUniform, i32, i32, i32, i32, bool)> = self
+            .car_materials
+            .iter()
+            .map(|(id, m)| (*id, m.base_uniform, m.tex_id, m.detail_tex_id, m.normal_tex_id, m.mr_tex_id, m.is_mirror))
+            .collect();
+        let has_mirror9 = self.mirrors.len() > 9;
+        for (mat_id, uni, tex_id, detail_tex_id, normal_tex_id, mr_tex_id, is_mirror) in mats {
+            if is_mirror {
+                continue;
+            }
+            let has_override = {
+                let Some(skin) = self.remote_skins.get(skin_id) else { continue };
+                [tex_id, detail_tex_id, normal_tex_id, mr_tex_id]
+                    .iter()
+                    .any(|id| *id >= 0 && skin.textures.contains_key(&(*id as u32)))
+            };
+            if !has_override {
+                continue;
+            }
+            let bg = {
+                let skin = self.remote_skins.get(skin_id).expect("skin exists");
+                let pick = |id: i32| -> &wgpu::TextureView {
+                    if id == -9 {
+                        if has_mirror9 {
+                            return &self.mirrors[9].color_view;
+                        }
+                        return &self.white_view;
+                    }
+                    if id >= 0 {
+                        if let Some((_, v)) = skin.textures.get(&(id as u32)) { return v; }
+                        if let Some((_, v, _, _)) = self.car_textures.get(&(id as u32)) { return v; }
+                    }
+                    &self.white_view
+                };
+                let (v_main, v_detail, v_normal, v_mr) = (pick(tex_id), pick(detail_tex_id), pick(normal_tex_id), pick(mr_tex_id));
+                let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(&format!("remote-skin-{skin_id}-mat-{mat_id}")),
+                    contents: bytemuck::bytes_of(&uni),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(&format!("remote-skin-{skin_id}-bg-{mat_id}")),
+                    layout: &self.car_mat_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(v_main) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(v_detail) },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(v_normal) },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(v_mr) },
+                    ],
+                })
+            };
+            if let Some(skin) = self.remote_skins.get_mut(skin_id) {
+                skin.mat_bind_groups.insert(mat_id, bg);
+            }
+        }
+        for b in self.remote_car_bundles.iter_mut() {
+            *b = None;
+        }
+    }
+
+    pub fn has_remote_skin(&self, skin_id: &str) -> bool {
+        self.remote_skins.get(skin_id).map_or(false, |s| !s.mat_bind_groups.is_empty() || !s.textures.is_empty())
     }
 
     pub fn set_pioneer_music_active(&mut self, active: bool) {
@@ -6352,7 +6487,7 @@ impl Renderer {
         }
     }
 
-    fn record_remote_car_opaque(&self, slot: usize) -> (wgpu::RenderBundle, u32) {
+    fn record_remote_car_opaque(&self, slot: usize, skin_id: Option<&String>) -> (wgpu::RenderBundle, u32) {
         let mut enc = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
             label: Some("remote-car-opaque"),
             color_formats: &[Some(HDR_FORMAT)],
@@ -6391,7 +6526,7 @@ impl Renderer {
                 });
                 car_double = Some(key);
             }
-            enc.set_bind_group(1, &mat.bind_group, &[]);
+            enc.set_bind_group(1, skin_id.and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&m.material_id)).unwrap_or(&mat.bind_group), &[]);
             let xform_idx = match m.part_group {
                 36 => 1,
                 37 => 2,
@@ -6678,6 +6813,8 @@ impl Renderer {
                 road: [self.road_wet, self.road_wet_res, self.road_water_res, self.road_clock],
                 road_origin: [self.road_origin[0], self.road_origin[1], self.road_rain, self.road_ready],
                 flame_anim,
+                remote_hl_pos: self.remote_hl_pos,
+                remote_hl_dir: self.remote_hl_dir,
             }),
         );
         self.queue.write_buffer(
@@ -7378,6 +7515,8 @@ impl Renderer {
                         road: [0.0; 4],
                         road_origin: [0.0; 4],
                         flame_anim,
+                        remote_hl_pos: self.remote_hl_pos,
+                        remote_hl_dir: self.remote_hl_dir,
                     }),
                 );
 
@@ -7474,7 +7613,7 @@ impl Renderer {
                                 mpass.set_pipeline(if mat.double_sided { &self.car_pipeline_double_1x } else { &self.car_pipeline_opaque_1x });
                                 car_double = Some(mat.double_sided);
                             }
-                            mpass.set_bind_group(1, &mat.bind_group, &[]);
+                            mpass.set_bind_group(1, rcar.skin_id.as_deref().and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&cm.material_id)).unwrap_or(&mat.bind_group), &[]);
                             let xform_idx = match cm.part_group {
                                 36 => 1,
                                 37 => 2,
@@ -7591,11 +7730,14 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
 
         if !self.remote_car_mats.is_empty() && !self.car_meshes.is_empty() {
             for slot in 0..self.remote_car_mats.len() {
-                if self.remote_car_bundles[slot].is_none() || self.remote_car_gen[slot] != self.car_gen {
-                    let (bundle, draws) = self.record_remote_car_opaque(slot);
+                // Rebuild whenever car_gen OR skin_id changes.
+                let want_skin = self.remote_car_mats[slot].skin_id.clone();
+                if self.remote_car_bundles[slot].is_none() || self.remote_car_gen[slot] != self.car_gen || self.remote_car_bundle_skin[slot] != want_skin {
+                    let (bundle, draws) = self.record_remote_car_opaque(slot, want_skin.as_ref());
                     self.remote_car_bundles[slot] = Some(bundle);
                     self.remote_car_draws[slot] = draws;
                     self.remote_car_gen[slot] = self.car_gen;
+                    self.remote_car_bundle_skin[slot] = want_skin;
                 }
             }
         }
@@ -7852,7 +7994,7 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                             });
                             glass_double = Some((mat.double_sided, mat.polygon_offset));
                         }
-                        pass.set_bind_group(1, &mat.bind_group, &[]);
+                        pass.set_bind_group(1, rcar.skin_id.as_deref().and_then(|s| self.remote_skins.get(s)).and_then(|rs| rs.mat_bind_groups.get(&m.material_id)).unwrap_or(&mat.bind_group), &[]);
                         pass.set_bind_group(2, &self.remote_car_xforms[slot][0].1, &[]);
                         pass.set_vertex_buffer(0, m.vertex_buffer.slice(..));
                         pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);

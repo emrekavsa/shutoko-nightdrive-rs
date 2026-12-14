@@ -7,6 +7,9 @@ let assetsPromise = null;
 export const getCarAssets = () => loadAssets();
 const loadAssets = () => (assetsPromise ??= CarAssets.fetch(CAR_ID).catch((error) => { assetsPromise = null; throw error; }));
 
+let parsedImages = null;
+const remoteSkinPromises = new Map();
+
 // Canvas premultiplies transparent pixels, erasing RGB on the R35 cage and
 // exterior AO maps. Copy native WebCodecs planes before any colour conversion.
 async function decodeOpaqueAO(blob) {
@@ -72,9 +75,81 @@ async function uploadImages(engine, assets, parsed, skinId) {
   }));
 }
 
+export async function ensureRemoteSkin(engine, skinId) {
+  if (!skinId) return;
+  try {
+    if (engine.has_remote_skin?.(skinId)) return;
+  } catch {}
+  if (remoteSkinPromises.has(skinId)) {
+    await remoteSkinPromises.get(skinId);
+    return;
+  }
+  const task = (async () => {
+    const assets = await loadAssets();
+    if (!parsedImages) {
+      const parsed = assets.parse();
+      parsedImages = JSON.parse(parsed.images_json());
+    }
+    let overrides = {};
+    try {
+      overrides = JSON.parse(assets.skin_overrides(skinId)) ?? {};
+    } catch {
+      overrides = {};
+    }
+    if (!overrides) overrides = {};
+    const skipStems = new Set(["int_trim1", "leather", "leather2", "leather_3"]);
+    const jobs = [];
+    for (const image of parsedImages) {
+      const stem = image.name?.split("/").pop().replace(/\.[^.]+$/, "").toLowerCase();
+      if (!stem || skipStems.has(stem)) continue;
+      const override = overrides[stem];
+      if (!override) continue;
+      jobs.push((async () => {
+        const replaced = await fetch(override).catch(() => null);
+        if (!replaced?.ok) return;
+        const blob = await replaced.blob();
+        let w, h, data;
+        if (stem === "ext_ao") {
+          const ao = await decodeOpaqueAO(blob).catch(() => null);
+          if (!ao) return;
+          w = ao.width;
+          h = ao.height;
+          data = ao.data;
+        } else {
+          try {
+            const bmp = await createImageBitmap(blob);
+            const maxD = 4096;
+            const scale = Math.min(1, maxD / Math.max(bmp.width, bmp.height));
+            w = Math.max(1, Math.round(bmp.width * scale));
+            h = Math.max(1, Math.round(bmp.height * scale));
+            const oc = new OffscreenCanvas(w, h);
+            const ctx = oc.getContext("2d");
+            ctx.drawImage(bmp, 0, 0, w, h);
+            data = ctx.getImageData(0, 0, w, h).data;
+            bmp.close();
+          } catch {
+            return;
+          }
+        }
+        if (image.srgb) engine.upload_remote_skin_rgba(skinId, image.index, w, h, data, false);
+        if (image.linear) engine.upload_remote_skin_rgba(skinId, image.index + 4000, w, h, data, true);
+      })());
+    }
+    await Promise.all(jobs);
+    engine.build_remote_skin(skinId);
+  })();
+  remoteSkinPromises.set(skinId, task);
+  try {
+    await task;
+  } finally {
+    remoteSkinPromises.delete(skinId);
+  }
+}
+
 export async function loadR35Car(engine, options = {}) {
   const assets = await loadAssets();
   const parsed = assets.parse();
+  parsedImages ??= JSON.parse(parsed.images_json());
   // Malzemeler dokuları oluşturulurken bağlar: önce görüntüler, yazı atlası ve kadran dokuları yüklenir.
   const [fonts] = await Promise.all([loadDisplayFonts(), uploadImages(engine, assets, parsed, options.skinId)]);
   uploadHaloAtlas(engine);

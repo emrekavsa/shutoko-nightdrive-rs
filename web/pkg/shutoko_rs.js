@@ -552,6 +552,16 @@ export class Engine {
         }
     }
     /**
+     * Build per-material bind groups for a remote skin (call after all
+     * `upload_remote_skin_rgba` calls for that skin).
+     * @param {string} skin_id
+     */
+    build_remote_skin(skin_id) {
+        const ptr0 = passStringToWasm0(skin_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_build_remote_skin(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
      * cabin-lighting.js: dört cam düğümünün (araç-kök uzayı) üçgen ağını ekle; cabin_build ile kurulur.
      * @param {Float64Array | number[]} positions
      * @param {Uint32Array | number[]} indices
@@ -950,6 +960,18 @@ export class Engine {
      */
     has_bc_compression() {
         const ret = wasm.engine_has_bc_compression(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * True once `build_remote_skin(skin_id)` has produced at least one
+     * material override (or the skin exists with textures uploaded).
+     * @param {string} skin_id
+     * @returns {boolean}
+     */
+    has_remote_skin(skin_id) {
+        const ptr0 = passStringToWasm0(skin_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_has_remote_skin(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
     }
     /**
@@ -1536,8 +1558,20 @@ export class Engine {
         wasm.engine_set_rain_haze_noise(this.__wbg_ptr, ptr0, len0);
     }
     /**
-     * Multiplayer remote players: 13 floats per player
-     * `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32]`
+     * Assign an exact skin to a remote player (`peer_id` = chunk[13] as u32).
+     * Empty `skin_id` clears back to the default shared textures.
+     * @param {number} peer_id
+     * @param {string} skin_id
+     */
+    set_remote_player_skin(peer_id, skin_id) {
+        const val2 = +peer_id;
+        const ptr0 = passStringToWasm0(skin_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_set_remote_player_skin(this.__wbg_ptr, val2, ptr0, len0);
+    }
+    /**
+     * Multiplayer remote players: 14 floats per player
+     * `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32, peer_id_f32]`
      * where `flags = flags_f32 as u32`: `headlight_mode = flags & 3` (0=off,1=low,2=high),
      * `reverse = flags & 4 != 0`, `sig_left = flags & 8 != 0`, `sig_right = flags & 16 != 0`,
      * `hazards = flags & 32 != 0`.
@@ -2203,6 +2237,35 @@ export class Engine {
             throw e;
         }
         wasm.engine_upload_map_rgba(this.__wbg_ptr, ptr0, len0, val3, val4, ptr1, len1, val5);
+    }
+    /**
+     * Exact remote R35 exterior skin textures (`AOBODY3`, `spoilAO`,
+     * `Plate_D`, `caliper_detail`, `metal_detail_rim`, etc.).
+     * `linear = true` uploads as Unorm, else sRGB (mipmapped like car textures).
+     * @param {string} skin_id
+     * @param {number} tex_id
+     * @param {number} w
+     * @param {number} h
+     * @param {Uint8Array | number[]} data
+     * @param {boolean} linear
+     */
+    upload_remote_skin_rgba(skin_id, tex_id, w, h, data, linear) {
+        const val3 = +tex_id;
+        const val4 = +w;
+        const val5 = +h;
+        const val6 = +linear;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(skin_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray8ToWasm0(data, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.engine_upload_remote_skin_rgba(this.__wbg_ptr, ptr0, len0, val3, val4, val5, ptr1, len1, val6);
     }
     /**
      * Boncuk simi durumu (tanı): canlı boncuk + sayaçlar + besleme. Kapı
@@ -4193,17 +4256,17 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 567, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 570, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h600cd36f015621bb);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 597, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 600, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h66b7bfee23e2e887);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [F64], shim_idx: 54, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [F64], shim_idx: 57, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h964a0841796975c7);
             return ret;
         },

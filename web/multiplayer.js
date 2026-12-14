@@ -157,11 +157,11 @@ export class MultiplayerClient {
       };
       this._joinResolve = onJoined;
       this._joinReject = onErr;
-      this.ws.send(JSON.stringify({ type: "create", name, settings }));
+      this.ws.send(JSON.stringify({ type: "create", name, settings, skin: settings?.skin || "" }));
     });
   }
 
-  async joinRoom(rawCode, rawName, url) {
+  async joinRoom(rawCode, rawName, url, skin = "") {
     const name = sanitizePlayerName(rawName);
     if (!name) throw new Error("Önce oyuncu adını gir.");
     if ([...name].length < 2) throw new Error("Oyuncu adı en az 2 karakter olmalı.");
@@ -183,8 +183,14 @@ export class MultiplayerClient {
       };
       this._joinResolve = onJoined;
       this._joinReject = onErr;
-      this.ws.send(JSON.stringify({ type: "join", code, name }));
+      this.ws.send(JSON.stringify({ type: "join", code, name, skin }));
     });
+  }
+
+  sendSkin(skinId) {
+    if (this.roomCode && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "skin", skin: String(skinId || "") }));
+    }
   }
 
   requestSpawn(spots, region) {
@@ -269,7 +275,7 @@ export class MultiplayerClient {
     this.ws.send(this._sendBuf);
   }
 
-  // Returns packed Float32Array [x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags] for Engine::set_remote_players
+  // Returns packed Float32Array [x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags, id] for Engine::set_remote_players
   sampleRemoteArray(now) {
     if (!this.roomCode || this.buffers.size === 0) return new Float32Array(0);
     const renderTime = now - INTERP_DELAY_MS;
@@ -312,7 +318,7 @@ export class MultiplayerClient {
         roll = latest.roll;
         r = latest.r; g = latest.g; b = latest.b; flags = latest.flags;
       }
-      out.push(x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags);
+      out.push(x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags, id);
     }
     return Float32Array.from(out);
   }
@@ -369,6 +375,10 @@ export class MultiplayerClient {
     } else if (msg.type === "peer_left") {
       this.hostId = msg.hostId;
       this.buffers.delete(msg.id);
+      this.peersMeta.clear();
+      for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
+      this.onRoomChange?.(this.status());
+    } else if (msg.type === "peer_skin") {
       this.peersMeta.clear();
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
       this.onRoomChange?.(this.status());

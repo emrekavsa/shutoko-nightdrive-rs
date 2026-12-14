@@ -2,7 +2,7 @@ import { buildWebGpuLightGrid } from "./vendor/src/light-pages.js";
 import init, { Engine, GamepadControls, start_loop, stop_loop, set_frame_limit, frame_history, cpu_frame_summary } from "./pkg/shutoko_rs.js";
 import { MapStreamer, readManifest } from "./map-stream.js";
 import { recordEngine } from "./dev-recorder.js";
-import { loadR35Car, updateDigitalDash, updatePioneerScreen } from "./car-textures.js";
+import { ensureRemoteSkin, loadR35Car, updateDigitalDash, updatePioneerScreen } from "./car-textures.js";
 import { connectDeviceMusic, PioneerMusicDisplay } from "./vendor/src/device-music.js";
 import { loadR35Driver } from "./driver-textures.js";
 import { loadTrafficSystem, loadTrafficRoads, trafficProfileForSpawn } from "./traffic-textures.js";
@@ -285,7 +285,7 @@ async function main() {
       selfMarker.style.transform = `translate(-50%, -50%) rotate(${Math.PI - heading}rad)`;
       let count = 0;
       const zoom = peers?.length ? fullMap.clientWidth / mmImg.naturalWidth : 0;
-      for (let i = 0; i < (peers?.length ?? 0); i += 13) {
+      for (let i = 0; i < (peers?.length ?? 0); i += 14) {
         const x = mapX + (peers[i] - px) * ratioX / mmCfg.SCALE_FACTOR;
         const y = mapY + (peers[i + 2] - pz) * ratioY / mmCfg.SCALE_FACTOR;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -321,7 +321,7 @@ async function main() {
       mmCtx.fillStyle = "#2894ff";
       mmCtx.strokeStyle = "#09192b";
       mmCtx.lineWidth = 2;
-      for (let i = 0; i < peers.length; i += 13) {
+      for (let i = 0; i < peers.length; i += 14) {
         const x = (peers[i] - px) * scale;
         const y = (peers[i + 2] - pz) * scale;
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
@@ -526,6 +526,7 @@ async function main() {
         window.__carInfo = await loadR35Car(engine, { skinId });
         loadedSkin = skinId;
         void refreshSkinColor(skinId);
+        mp.sendSkin(skinId);
       } catch (err) {
         console.error(err);
         showToast("Kaplama yüklenemedi. Tekrar dene.");
@@ -640,6 +641,7 @@ async function main() {
       syncPreview();
       void refreshSkinColor(sel.value);
       try { localStorage.setItem("nightdrive-car-skin:bkxhm-nissan-gtr-21-rb-kit", sel.value); } catch {}
+      mp.sendSkin(sel.value);
     });
     $("garage-skin-row").hidden = false;
     // Liste açıldığında yakın seçeneklerin küçük resimlerini hazırla.
@@ -979,6 +981,12 @@ async function main() {
     syncRoomControls();
   };
   mp.onRoomChange = (st) => {
+    for (const p of st.peers || []) {
+      if (p.id !== st.selfId && p.skin) {
+        try { engine.set_remote_player_skin?.(p.id, p.skin); } catch {}
+        void ensureRemoteSkin(engine, p.skin).catch(() => {});
+      }
+    }
     if (!st.roomCode && roomSettings) {
       const wasInDrive = mode !== "menu";
       applyRoom(null);
@@ -1057,8 +1065,8 @@ async function main() {
     }, 4000);
     try {
       const st = create
-        ? await mp.createRoom(name, { spawn: spawnSelect.value, timeOfDay: envMinutes, weather: envSettings.weather, traffic: false }, mpWsUrl())
-        : await mp.joinRoom(code, name, mpWsUrl());
+        ? await mp.createRoom(name, { spawn: spawnSelect.value, timeOfDay: envMinutes, weather: envSettings.weather, traffic: false, skin: skinSelect.value }, mpWsUrl())
+        : await mp.joinRoom(code, name, mpWsUrl(), skinSelect.value);
       if (!multiSelected) { mp.leave(); return; }
       const settings = st.settings;
       if (!settings || !Array.from(spawnSelect.options).some(o => o.value === settings.spawn)) {

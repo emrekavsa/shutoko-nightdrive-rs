@@ -23,6 +23,9 @@ struct FrameUniform {
     shadow_view_proj: mat4x4<f32>,
     road: vec4<f32>,        // x = uWet, y = uRainWet, z = uRainWater, w = uRoadTime
     road_origin: vec4<f32>, // xy = uRainOrigin
+    flame_anim: vec4<f32>,
+    remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
+    remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
@@ -222,15 +225,15 @@ fn perturb_normal(n: vec3<f32>, wp: vec3<f32>, uv: vec2<f32>, map_n: vec3<f32>) 
 // scene.js createHeadlights/alignSourceHeadlights: iki SpotLight, renk (1,1,1), decay 1.5, mesafe 150, penumbra 0.65,
 // düşük 900 cd / 0.27 rad, uzun 1700 cd / 0.40 rad (Three.js getDistanceAttenuation + getSpotAttenuation).
 // setQuality: castShadow her kalitede kapalı, bu yüzden far gölgesi yok.
-fn headlight_irradiance(world_pos: vec3<f32>, n: vec3<f32>, fwd: vec3<f32>, right: vec3<f32>, power: f32) -> f32 {
+fn headlight_irradiance_at(world_pos: vec3<f32>, n: vec3<f32>, origin: vec3<f32>, fwd: vec3<f32>, right: vec3<f32>, half_w: f32, power: f32) -> f32 {
     let high = power > 1200.0;
     let angle = select(0.27, 0.40, high);
     let cone_cos = cos(angle);
     let pen_cos = cos(angle * 0.35);
     var total = 0.0;
     for (var s = 0; s < 2; s = s + 1) {
-        let side = select(-frame.hemi_ground.w, frame.hemi_ground.w, s == 1);
-        let lpos = frame.headlight_pos.xyz + right * side;
+        let side = select(-half_w, half_w, s == 1);
+        let lpos = origin + right * side;
         let to_frag = world_pos - lpos;
         let dist = length(to_frag);
         if (dist > 0.05 && dist < 150.0) {
@@ -251,6 +254,10 @@ fn headlight_irradiance(world_pos: vec3<f32>, n: vec3<f32>, fwd: vec3<f32>, righ
     }
     if (total <= 0.0) { return 0.0; }
     return total;
+}
+
+fn headlight_irradiance(world_pos: vec3<f32>, n: vec3<f32>, fwd: vec3<f32>, right: vec3<f32>, power: f32) -> f32 {
+    return headlight_irradiance_at(world_pos, n, frame.headlight_pos.xyz, fwd, right, frame.hemi_ground.w, power);
 }
 
 @fragment
@@ -408,6 +415,17 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         if (!MAP_CHEAP && e > 0.0 && spec_on > 0.5) {
             let hl_l = normalize(frame.headlight_pos.xyz - in.world_pos);
             lit += hl_color * e * ggx_spec(n, v, hl_l, f0, rough) * spec_on;
+        }
+    }
+    // Uzak multiplayer farı: en yakın ışıklı uzak R35 (900 / 1700 cd).
+    if (frame.remote_hl_pos.w > 0.01) {
+        let rfwd = normalize(frame.remote_hl_dir.xyz);
+        let rright = normalize(cross(rfwd, vec3<f32>(0.0, 1.0, 0.0)));
+        let re = headlight_irradiance_at(in.world_pos, n, frame.remote_hl_pos.xyz, rfwd, rright, frame.remote_hl_dir.w, frame.remote_hl_pos.w);
+        lit += albedo * (re / 3.14159265);
+        if (!MAP_CHEAP && re > 0.0 && spec_on > 0.5) {
+            let rhl_l = normalize(frame.remote_hl_pos.xyz - in.world_pos);
+            lit += re * ggx_spec(n, v, rhl_l, f0, rough) * spec_on;
         }
     }
 

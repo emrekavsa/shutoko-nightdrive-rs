@@ -54,6 +54,7 @@ mod frame_clock;
 mod browser_loop;
 mod instruments;
 use glam::{EulerRot, Mat4, Quat, Vec3};
+use std::collections::HashMap;
 
 const R35_EYE: Vec3 = Vec3::new(-0.369656, 1.1144, 0.23748);
 use map::{Frustum, GpuLight, LightIndex, MapManifest};
@@ -252,6 +253,7 @@ pub struct Engine {
     tire_smoke: tire_smoke::TireSmoke,
     remote_players: Vec<f32>,
     remote_wheel_spin: [f32; 11],
+    remote_player_skins: HashMap<u32, String>,
     car_matrix: Mat4,
     carlight_state: (bool, f32),
     last_native_pos: Vec3,
@@ -403,6 +405,7 @@ impl Engine {
             tire_smoke: tire_smoke::TireSmoke::new(),
             remote_players: Vec::new(),
             remote_wheel_spin: [0.0; 11],
+            remote_player_skins: HashMap::new(),
             car_matrix: Mat4::IDENTITY,
             carlight_state: (false, 0.0),
             last_native_pos: Vec3::ZERO,
@@ -1255,14 +1258,43 @@ impl Engine {
         self.traffic.request_reseed();
     }
 
-    /// Multiplayer remote players: 13 floats per player
-    /// `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32]`
+    /// Multiplayer remote players: 14 floats per player
+    /// `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32, peer_id_f32]`
     /// where `flags = flags_f32 as u32`: `headlight_mode = flags & 3` (0=off,1=low,2=high),
     /// `reverse = flags & 4 != 0`, `sig_left = flags & 8 != 0`, `sig_right = flags & 16 != 0`,
     /// `hazards = flags & 32 != 0`.
     pub fn set_remote_players(&mut self, data: &[f32]) {
         self.remote_players.clear();
         self.remote_players.extend_from_slice(data);
+    }
+
+    /// Exact remote R35 exterior skin textures (`AOBODY3`, `spoilAO`,
+    /// `Plate_D`, `caliper_detail`, `metal_detail_rim`, etc.).
+    /// `linear = true` uploads as Unorm, else sRGB (mipmapped like car textures).
+    pub fn upload_remote_skin_rgba(&mut self, skin_id: String, tex_id: u32, w: u32, h: u32, data: &[u8], linear: bool) {
+        self.renderer.upload_remote_skin_texture(&skin_id, tex_id, w, h, data, linear);
+    }
+
+    /// Build per-material bind groups for a remote skin (call after all
+    /// `upload_remote_skin_rgba` calls for that skin).
+    pub fn build_remote_skin(&mut self, skin_id: String) {
+        self.renderer.build_remote_skin(&skin_id);
+    }
+
+    /// Assign an exact skin to a remote player (`peer_id` = chunk[13] as u32).
+    /// Empty `skin_id` clears back to the default shared textures.
+    pub fn set_remote_player_skin(&mut self, peer_id: u32, skin_id: String) {
+        if skin_id.is_empty() {
+            self.remote_player_skins.remove(&peer_id);
+        } else {
+            self.remote_player_skins.insert(peer_id, skin_id);
+        }
+    }
+
+    /// True once `build_remote_skin(skin_id)` has produced at least one
+    /// material override (or the skin exists with textures uploaded).
+    pub fn has_remote_skin(&self, skin_id: &str) -> bool {
+        self.renderer.has_remote_skin(skin_id)
     }
 
     /// Fleet palettes in linear RGB (traffic-fleet.js modelColor).
@@ -2542,11 +2574,24 @@ impl Engine {
             Mat4::IDENTITY
         };
         let remote_blink = (self.elapsed / 0.38).floor() as i64 % 2 == 0;
-        let mut remote_cars = Vec::with_capacity(self.remote_players.len() / 13);
-        for (slot, chunk) in self.remote_players.chunks_exact(13).enumerate().take(11) {
+        // Local headlight anchors in car space (reused for remote world transform below).
+        let (hl_local_center, hl_local_half, hl_local_dir) = match self.headlight_anchors {
+            Some([l, r]) => {
+                let c = (l + r) * 0.5;
+                (Vec3::new(c.x, c.y, c.z - 0.06), (r.x - l.x) * 0.5, Vec3::new(0.0, -1.0, -69.94))
+            }
+            None => (Vec3::new(0.0, 0.65, -2.0), 0.6, Vec3::new(0.0, -0.55, -68.0)),
+        };
+        // 14 floats per player: [x,y,z,yaw,speed,brake,steer,pitch,roll,r,g,b,flags,peer_id];
+        // tolerate legacy 13-float payloads (peer_id = u32::MAX).
+        let stride = if !self.remote_players.is_empty() && self.remote_players.len() % 14 == 0 { 14 } else if !self.remote_players.is_empty() && self.remote_players.len() % 13 == 0 { 13 } else { 14 };
+        let mut remote_cars = Vec::with_capacity(self.remote_players.len() / stride.max(1));
+        let mut best_remote: Option<(f32, Vec3, Vec3, f32, f32)> = None; // (dist2, pos, dir, half, power)
+        for (slot, chunk) in self.remote_players.chunks_exact(stride).enumerate().take(11) {
             let (x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f) =
                 (chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
                  chunk[7], chunk[8], chunk[9], chunk[10], chunk[11], chunk[12]);
+            let peer_id = if stride >= 14 { chunk[13] as u32 } else { u32::MAX };
             // Wheel spin integrates per slot: spin += speed * dt / 0.34.
             self.remote_wheel_spin[slot] += speed * dt.max(0.0) / 0.34;
             let remote_native = Vec3::new(x, y, z);
@@ -2600,9 +2645,28 @@ impl Engine {
                 lamps,
                 lamps2,
                 paint: [r, g, b],
+                skin_id: if peer_id == u32::MAX { None } else { self.remote_player_skins.get(&peer_id).cloned() },
             });
+            // Closest lit remote car within 250 m lights road/walls/traffic/player car.
+            if hl > 0 {
+                let dx = x - native_pos.x;
+                let dy = y - native_pos.y;
+                let dz = z - native_pos.z;
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 <= 250.0 * 250.0 && best_remote.map_or(true, |(bd, _, _, _, _)| d2 < bd) {
+                    let r_hl_pos = body.transform_point3(hl_local_center);
+                    let r_hl_dir = body.transform_vector3(hl_local_dir).normalize();
+                    let r_hl_power = if hl == 2 { 1700.0 } else { 900.0 };
+                    best_remote = Some((d2, r_hl_pos, r_hl_dir, hl_local_half, r_hl_power));
+                }
+            }
         }
         self.renderer.set_remote_cars(&remote_cars);
+        if let Some((_, r_pos, r_dir, r_half, r_power)) = best_remote {
+            self.renderer.set_remote_headlight(r_pos, r_dir, r_half, r_power);
+        } else {
+            self.renderer.set_remote_headlight(Vec3::ZERO, Vec3::NEG_Z, hl_local_half, 0.0);
+        }
         // Kabin ızgarası: arabaya en çok ışık veren lambaların oklüzyonu CPU'da.
         if self.cabin_grid.db_len() == 0 {
             if let Some(idx) = &self.lights {
@@ -2635,13 +2699,7 @@ impl Engine {
             if self.headlight_mode > 0 { 10.0 } else { 0.0 },
         ]);
         // scene.js: ışık = çapa (z −0,06), hedef = (çapa.x, çapa.y−1, çapa.z−70); gölgesiz, iki far simetrik
-        let (hl_center, hl_half, hl_dir) = match self.headlight_anchors {
-            Some([l, r]) => {
-                let c = (l + r) * 0.5;
-                (Vec3::new(c.x, c.y, c.z - 0.06), (r.x - l.x) * 0.5, Vec3::new(0.0, -1.0, -69.94))
-            }
-            None => (Vec3::new(0.0, 0.65, -2.0), 0.6, Vec3::new(0.0, -0.55, -68.0)),
-        };
+        let (hl_center, hl_half, hl_dir) = (hl_local_center, hl_local_half, hl_local_dir);
         self.day.hemi_ground[3] = hl_half;
         let headlight_pos = car_mat.transform_point3(hl_center);
         let headlight_dir = car_mat.transform_vector3(hl_dir).normalize();

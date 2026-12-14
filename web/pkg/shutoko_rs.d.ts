@@ -87,6 +87,11 @@ export class Engine {
      */
     build_driver(assets: CarAssets, parsed: DriverParsed): string;
     /**
+     * Build per-material bind groups for a remote skin (call after all
+     * `upload_remote_skin_rgba` calls for that skin).
+     */
+    build_remote_skin(skin_id: string): void;
+    /**
      * cabin-lighting.js: dört cam düğümünün (araç-kök uzayı) üçgen ağını ekle; cabin_build ile kurulur.
      */
     cabin_add_window(positions: Float64Array | number[], indices: Uint32Array | number[]): void;
@@ -194,6 +199,11 @@ export class Engine {
      */
     ground_fog_wants_volume(): boolean;
     has_bc_compression(): boolean;
+    /**
+     * True once `build_remote_skin(skin_id)` has produced at least one
+     * material override (or the skin exists with textures uploaded).
+     */
+    has_remote_skin(skin_id: string): boolean;
     horn_pressed(): boolean;
     init_drive(): void;
     /**
@@ -298,8 +308,13 @@ export class Engine {
     set_rain_haze(intensity: number, distance: number, wind_x: number, wind_y: number, wind_z: number): void;
     set_rain_haze_noise(bytes: Uint8Array | number[]): void;
     /**
-     * Multiplayer remote players: 13 floats per player
-     * `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32]`
+     * Assign an exact skin to a remote player (`peer_id` = chunk[13] as u32).
+     * Empty `skin_id` clears back to the default shared textures.
+     */
+    set_remote_player_skin(peer_id: number, skin_id: string): void;
+    /**
+     * Multiplayer remote players: 14 floats per player
+     * `[x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags_f32, peer_id_f32]`
      * where `flags = flags_f32 as u32`: `headlight_mode = flags & 3` (0=off,1=low,2=high),
      * `reverse = flags & 4 != 0`, `sig_left = flags & 8 != 0`, `sig_right = flags & 16 != 0`,
      * `hazards = flags & 32 != 0`.
@@ -422,6 +437,12 @@ export class Engine {
      */
     upload_glass_panes(): number;
     upload_map_rgba(path: string, width: number, height: number, rgba: Uint8Array | number[], srgb: boolean): void;
+    /**
+     * Exact remote R35 exterior skin textures (`AOBODY3`, `spoilAO`,
+     * `Plate_D`, `caliper_detail`, `metal_detail_rim`, etc.).
+     * `linear = true` uploads as Unorm, else sRGB (mipmapped like car textures).
+     */
+    upload_remote_skin_rgba(skin_id: string, tex_id: number, w: number, h: number, data: Uint8Array | number[], linear: boolean): void;
     /**
      * Boncuk simi durumu (tanı): canlı boncuk + sayaçlar + besleme. Kapı
      * (`GLASS_WATER_LIVE`) kapalı kalır; piksel iddiası yok.
@@ -651,6 +672,7 @@ export interface InitOutput {
     readonly engine_begin_traffic_model: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => number;
     readonly engine_build_car: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly engine_build_driver: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly engine_build_remote_skin: (a: number, b: number, c: number) => void;
     readonly engine_cabin_add_window: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_cabin_build: (a: number) => number;
     readonly engine_cabin_info: (a: number) => [number, number];
@@ -685,6 +707,7 @@ export interface InitOutput {
     readonly engine_gpu_profile_json: (a: number) => [number, number];
     readonly engine_ground_fog_wants_volume: (a: number) => number;
     readonly engine_has_bc_compression: (a: number) => number;
+    readonly engine_has_remote_skin: (a: number, b: number, c: number) => number;
     readonly engine_horn_pressed: (a: number) => number;
     readonly engine_init_drive: (a: number) => [number, number];
     readonly engine_init_ground_fog: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -739,6 +762,7 @@ export interface InitOutput {
     readonly engine_set_rain3d_input: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_rain_haze: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_set_rain_haze_noise: (a: number, b: number, c: number) => void;
+    readonly engine_set_remote_player_skin: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_remote_players: (a: number, b: number, c: number) => void;
     readonly engine_set_road_water: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_signal: (a: number, b: number) => void;
@@ -787,6 +811,7 @@ export interface InitOutput {
     readonly engine_upload_dds_texture: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly engine_upload_glass_panes: (a: number) => number;
     readonly engine_upload_map_rgba: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly engine_upload_remote_skin_rgba: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly engine_windscreen_status: (a: number) => [number, number];
     readonly engine_windscreen_wiper_dirt: (a: number) => [number, number];
     readonly engine_wiper_blades_json: (a: number) => [number, number];
