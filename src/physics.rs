@@ -195,6 +195,8 @@ pub struct PhysicsWorld {
     traffic_shapes: [bool; MAX_TRAFFIC_INSTANCES],
     traffic_bodies: [bool; MAX_TRAFFIC_INSTANCES],
     last_remote: [Option<Vec3>; 11],
+    pub player_collision: bool,
+    pub traffic_collision: bool,
 }
 
 /// Trafik profili henüz yüklenmediyken (trafik kapalı / filo inmeden) uzak araç
@@ -228,6 +230,8 @@ impl PhysicsWorld {
             traffic_shapes: [false; MAX_TRAFFIC_INSTANCES],
             traffic_bodies: [false; MAX_TRAFFIC_INSTANCES],
             last_remote: [None; 11],
+            player_collision: true,
+            traffic_collision: true,
         }
     }
 
@@ -240,90 +244,104 @@ impl PhysicsWorld {
             return;
         }
         let mut near = [false; MAX_TRAFFIC_INSTANCES];
-        traffic.visit_bodies(self.telemetry.native_pos, |body| {
-            let TrafficBody { slot, profile, position, direction, speed, wreck_velocity } = body;
-            // Trafik slotları ayrılmış uzak bölgeye taşamaz (count üst sınırı
-            // savunması; bkz. traffic::MAX_TRAFFIC_COUNT).
-            if slot >= Self::REMOTE_SLOT_BASE + 1 {
-                return;
-            }
-            if !self.traffic_shapes[slot] {
-                let vertices = &profile.shape_vertices;
-                let indices = &profile.shape_indices;
-                if vertices.is_empty() || indices.is_empty() {
+        if self.traffic_collision {
+            traffic.visit_bodies(self.telemetry.native_pos, |body| {
+                let TrafficBody { slot, profile, position, direction, speed, wreck_velocity } = body;
+                // Trafik slotları ayrılmış uzak bölgeye taşamaz (count üst sınırı
+                // savunması; bkz. traffic::MAX_TRAFFIC_COUNT).
+                if slot >= Self::REMOTE_SLOT_BASE + 1 {
                     return;
                 }
-                let pointer = drive_traffic_buffer(vertices.len() + indices.len());
-                if pointer.is_null() {
-                    return;
+                if !self.traffic_shapes[slot] {
+                    let vertices = &profile.shape_vertices;
+                    let indices = &profile.shape_indices;
+                    if vertices.is_empty() || indices.is_empty() {
+                        return;
+                    }
+                    let pointer = drive_traffic_buffer(vertices.len() + indices.len());
+                    if pointer.is_null() {
+                        return;
+                    }
+                    // RustyAC's shared upload stores the index words as f32.
+                    let upload = unsafe { std::slice::from_raw_parts_mut(pointer, vertices.len() + indices.len()) };
+                    upload[..vertices.len()].copy_from_slice(vertices);
+                    upload[vertices.len()..].copy_from_slice(indices);
+                    if drive_traffic_register(slot, vertices.len()) == 0 {
+                        return;
+                    }
+                    self.traffic_shapes[slot] = true;
                 }
-                // RustyAC's shared upload stores the index words as f32.
-                let upload = unsafe { std::slice::from_raw_parts_mut(pointer, vertices.len() + indices.len()) };
-                upload[..vertices.len()].copy_from_slice(vertices);
-                upload[vertices.len()..].copy_from_slice(indices);
-                if drive_traffic_register(slot, vertices.len()) == 0 {
-                    return;
+                let yaw = direction.x.atan2(direction.z) + std::f32::consts::PI;
+                let pitch = direction.y.atan2(direction.x.hypot(direction.z));
+                drive_traffic_pose(slot, position.x, position.y + 0.025, position.z, yaw, pitch, speed);
+                if let Some(velocity) = wreck_velocity {
+                    drive_traffic_velocity(slot, velocity.x, 0.0, velocity.y);
                 }
-                self.traffic_shapes[slot] = true;
-            }
-            let yaw = direction.x.atan2(direction.z) + std::f32::consts::PI;
-            let pitch = direction.y.atan2(direction.x.hypot(direction.z));
-            drive_traffic_pose(slot, position.x, position.y + 0.025, position.z, yaw, pitch, speed);
-            if let Some(velocity) = wreck_velocity {
-                drive_traffic_velocity(slot, velocity.x, 0.0, velocity.y);
-            }
-            near[slot] = true;
-        });
+                near[slot] = true;
+            });
+        }
         // Uzak gövdeler: profil varsa onu kullan, yoksa (trafik kapalı/filo
         // inmeden) R35 ölçüsünde yedek kutuyla kaydet — çarpışma hiç kaybolmaz.
-        for (i, remote) in remotes.iter().take(11).enumerate() {
-            let slot = Self::REMOTE_SLOT_BASE + 1 + i;
-            if !self.traffic_shapes[slot] {
-                let (vertices, indices): (&[f32], &[f32]) =
-                    match traffic.profiles.first() {
-                        Some(p)
-                            if !p.shape_vertices.is_empty()
-                                && !p.shape_indices.is_empty() =>
-                        {
-                            (&p.shape_vertices, &p.shape_indices)
-                        }
-                        _ => (&REMOTE_FALLBACK_VERTICES, &REMOTE_FALLBACK_INDICES),
+        if self.player_collision {
+            for (i, remote) in remotes.iter().take(11).enumerate() {
+                let slot = Self::REMOTE_SLOT_BASE + 1 + i;
+                if !self.traffic_shapes[slot] {
+                    let (vertices, indices): (&[f32], &[f32]) =
+                        match traffic.profiles.first() {
+                            Some(p)
+                                if !p.shape_vertices.is_empty()
+                                    && !p.shape_indices.is_empty() =>
+                            {
+                                (&p.shape_vertices, &p.shape_indices)
+                            }
+                            _ => (&REMOTE_FALLBACK_VERTICES, &REMOTE_FALLBACK_INDICES),
+                        };
+                    let pointer = drive_traffic_buffer(vertices.len() + indices.len());
+                    if pointer.is_null() {
+                        break;
+                    }
+                    let upload = unsafe {
+                        std::slice::from_raw_parts_mut(pointer, vertices.len() + indices.len())
                     };
-                let pointer = drive_traffic_buffer(vertices.len() + indices.len());
-                if pointer.is_null() {
-                    break;
+                    upload[..vertices.len()].copy_from_slice(vertices);
+                    upload[vertices.len()..].copy_from_slice(indices);
+                    if drive_traffic_register(slot, vertices.len()) == 0 {
+                        continue;
+                    }
+                    self.traffic_shapes[slot] = true;
                 }
-                let upload = unsafe {
-                    std::slice::from_raw_parts_mut(pointer, vertices.len() + indices.len())
-                };
-                upload[..vertices.len()].copy_from_slice(vertices);
-                upload[vertices.len()..].copy_from_slice(indices);
-                if drive_traffic_register(slot, vertices.len()) == 0 {
-                    continue;
+                // Ağ teleportu: büyük sıçramada eski teması kapatıp yeniden yerleştir.
+                if let Some(prev) = self.last_remote[i] {
+                    let d2 = (remote.position - prev).length_squared();
+                    if d2 > REMOTE_TELEPORT_DIST2 {
+                        drive_traffic_disable(slot);
+                    }
                 }
-                self.traffic_shapes[slot] = true;
+                let p = remote.position;
+                let yaw = if remote.yaw.is_finite() { remote.yaw } else { 0.0 };
+                let pitch = if remote.pitch.is_finite() { remote.pitch } else { 0.0 };
+                let speed = if remote.speed.is_finite() { remote.speed } else { 0.0 };
+                drive_traffic_pose(slot, p.x, p.y + 0.025, p.z, yaw, pitch, speed);
+                near[slot] = true;
+                self.last_remote[i] = Some(p);
             }
-            // Ağ teleportu: büyük sıçramada eski teması kapatıp yeniden yerleştir.
-            if let Some(prev) = self.last_remote[i] {
-                let d2 = (remote.position - prev).length_squared();
-                if d2 > REMOTE_TELEPORT_DIST2 {
-                    drive_traffic_disable(slot);
-                }
-            }
-            let p = remote.position;
-            let yaw = if remote.yaw.is_finite() { remote.yaw } else { 0.0 };
-            let pitch = if remote.pitch.is_finite() { remote.pitch } else { 0.0 };
-            let speed = if remote.speed.is_finite() { remote.speed } else { 0.0 };
-            drive_traffic_pose(slot, p.x, p.y + 0.025, p.z, yaw, pitch, speed);
-            near[slot] = true;
-            self.last_remote[i] = Some(p);
         }
-        for i in remotes.len().min(11)..11 {
+        for i in (if self.player_collision { remotes.len().min(11) } else { 0 })..11 {
             self.last_remote[i] = None;
         }
         for (slot, &active) in self.traffic_bodies.iter().enumerate() {
             if active && !near[slot] {
-                drive_traffic_disable(slot);
+                // Disabled class: traffic slots 0..=52 when traffic_collision off,
+                // remote slots 53..63 when player_collision off (or remotes gone).
+                let traffic_slot = slot <= Self::REMOTE_SLOT_BASE;
+                let remote_slot = slot >= Self::REMOTE_SLOT_BASE + 1;
+                if (traffic_slot && !self.traffic_collision)
+                    || (remote_slot && !self.player_collision)
+                    || !self.traffic_collision && !self.player_collision
+                    || (active && !near[slot])
+                {
+                    drive_traffic_disable(slot);
+                }
             }
         }
         self.traffic_bodies = near;

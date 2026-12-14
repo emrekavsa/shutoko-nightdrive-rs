@@ -45,6 +45,25 @@
             <input id="mp-code" type="text" maxlength="4" autocomplete="off" spellcheck="false" placeholder="Oda kodu" aria-label="Oda kodu">
             <button type="button" id="mp-join">Katıl</button>
             <button type="button" id="mp-leave" hidden>Odadan ayrıl</button>
+            <div id="mp-room-options" aria-label="Oda trafik ayarları">
+              <select id="mp-opt-traffic" aria-label="Oda trafiği">
+                <option value="true" selected>Trafik: Açık</option>
+                <option value="false">Trafik: Kapalı</option>
+              </select>
+              <select id="mp-opt-density" aria-label="Oda trafik yoğunluğu">
+                <option value="low">Yoğunluk: Düşük (12)</option>
+                <option value="normal" selected>Yoğunluk: Normal (24)</option>
+                <option value="high">Yoğunluk: Yoğun (32)</option>
+              </select>
+              <select id="mp-opt-player-col" aria-label="Oyuncu teması">
+                <option value="true" selected>Oyuncu Teması: Açık</option>
+                <option value="false">Oyuncu Teması: Kapalı</option>
+              </select>
+              <select id="mp-opt-traffic-col" aria-label="Trafik teması">
+                <option value="true" selected>Trafik Teması: Açık</option>
+                <option value="false">Trafik Teması: Kapalı</option>
+              </select>
+            </div>
             <div id="mp-status" role="status">Oyuncu adını girip oda kur veya kodla katıl</div>
           </div>
         </section>
@@ -216,6 +235,25 @@
         <button id="pause-settings" class="minimal-settings">Ayarlar</button>
         <button id="quit" class="minimal-settings">Ana menü</button>
       </nav>
+      <div id="pause-mp-options" hidden aria-label="Oda trafik ayarları">
+        <select id="pause-mp-traffic" aria-label="Oda trafiği">
+          <option value="true" selected>Trafik: Açık</option>
+          <option value="false">Trafik: Kapalı</option>
+        </select>
+        <select id="pause-mp-density" aria-label="Oda trafik yoğunluğu">
+          <option value="low">Yoğunluk: Düşük (12)</option>
+          <option value="normal" selected>Yoğunluk: Normal (24)</option>
+          <option value="high">Yoğunluk: Yoğun (32)</option>
+        </select>
+        <select id="pause-mp-player-col" aria-label="Oyuncu teması">
+          <option value="true" selected>Oyuncu Teması: Açık</option>
+          <option value="false">Oyuncu Teması: Kapalı</option>
+        </select>
+        <select id="pause-mp-traffic-col" aria-label="Trafik teması">
+          <option value="true" selected>Trafik Teması: Açık</option>
+          <option value="false">Trafik Teması: Kapalı</option>
+        </select>
+      </div>
     </div>
     <div id="settings-panel" class="overlay" hidden>
       <section class="minimal-actions minimal-settings-panel" aria-label="Ayarlar">

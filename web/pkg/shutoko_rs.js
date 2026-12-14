@@ -450,6 +450,19 @@ export class Engine {
         wasm.engine_apply_gamepad_race_tuning(this.__wbg_ptr, return_speed, reversal_speed, force, damping, feedback, feedback_same, feedback_opposite, feedback_gamma);
     }
     /**
+     * @param {number} slot
+     * @param {number} spawn_gen
+     * @param {number} closing
+     * @param {number} hit_x
+     * @param {number} hit_y
+     * @param {number} hit_z
+     * @param {number} nx
+     * @param {number} nz
+     */
+    apply_remote_traffic_hit(slot, spawn_gen, closing, hit_x, hit_y, hit_z, nx, nz) {
+        wasm.engine_apply_remote_traffic_hit(this.__wbg_ptr, slot, spawn_gen, closing, hit_x, hit_y, hit_z, nx, nz);
+    }
+    /**
      * drive-physics.js takeAudioFrame: [grip×4, 3×(var, closing, scrape, x, y, z)] — temas konumu araç yerelinde.
      * Temas verisi okunur okunmaz temizlenir (3 ms'lik çarpma kare arasında kaybolmaz).
      * Aktif temas aynı karede sarsıntı tepmesini de kurar (road-audio.js
@@ -749,6 +762,15 @@ export class Engine {
      */
     enable_script_neck(tracking, force) {
         wasm.engine_enable_script_neck(this.__wbg_ptr, tracking, force);
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    export_traffic_snapshot() {
+        const ret = wasm.engine_export_traffic_snapshot(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
     }
     /**
      * [exposure, maximumExposure, staticMix, yebis, cbe, aeMax, screenAvg, hasScreen, cubeAvg, lo, hi, hasCube, ...]
@@ -1335,6 +1357,13 @@ export class Engine {
         }
     }
     /**
+     * @param {boolean} player_collision
+     * @param {boolean} traffic_collision
+     */
+    set_collision_flags(player_collision, traffic_collision) {
+        wasm.engine_set_collision_flags(this.__wbg_ptr, player_collision, traffic_collision);
+    }
+    /**
      * @param {number} mask
      */
     set_draw_mask(mask) {
@@ -1465,6 +1494,12 @@ export class Engine {
      */
     set_mirror_geometry(idx, cx, cy, cz, nx, ny, nz) {
         wasm.engine_set_mirror_geometry(this.__wbg_ptr, idx, cx, cy, cz, nx, ny, nz);
+    }
+    /**
+     * @param {number} mode
+     */
+    set_mp_traffic_mode(mode) {
+        wasm.engine_set_mp_traffic_mode(this.__wbg_ptr, mode);
     }
     /**
      * @param {number} distance
@@ -1761,6 +1796,14 @@ export class Engine {
         wasm.engine_set_traffic_closed_lanes(this.__wbg_ptr, ptr0, len0);
     }
     /**
+     * @param {Float32Array | number[]} data
+     */
+    set_traffic_guest_state(data) {
+        const ptr0 = passArrayF32ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_set_traffic_guest_state(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
      * Fleet palettes in linear RGB (traffic-fleet.js modelColor).
      * @param {Float32Array | number[]} modern
      * @param {Float32Array | number[]} vintage
@@ -1929,6 +1972,15 @@ export class Engine {
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }
+    }
+    /**
+     * @returns {Float32Array}
+     */
+    take_traffic_hits() {
+        const ret = wasm.engine_take_traffic_hits(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
     }
     /**
      * @returns {string}

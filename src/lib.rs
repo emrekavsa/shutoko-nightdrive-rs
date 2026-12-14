@@ -360,6 +360,9 @@ pub struct Engine {
     turn_travel: f32,
     day: DayLighting,
     time_of_day: u16,
+    player_collision: bool,
+    traffic_collision: bool,
+    mp_traffic_mode: u8,
 }
 
 #[wasm_bindgen]
@@ -483,6 +486,9 @@ impl Engine {
             turn_travel: 0.0,
             day: DayLighting::default(),
             time_of_day: 19 * 60 + 10,
+            player_collision: true,
+            traffic_collision: true,
+            mp_traffic_mode: 0,
         })
     }
 
@@ -1263,6 +1269,63 @@ impl Engine {
 
     pub fn reseed_traffic(&mut self) {
         self.traffic.request_reseed();
+    }
+
+    pub fn set_collision_flags(&mut self, player_collision: bool, traffic_collision: bool) {
+        self.player_collision = player_collision;
+        self.traffic_collision = traffic_collision;
+        self.physics.player_collision = player_collision;
+        self.physics.traffic_collision = traffic_collision;
+        if self.physics.initialized {
+            use shutoko_physics_bridge::driving::{drive_traffic_disable};
+            if !player_collision {
+                for slot in (PhysicsWorld::REMOTE_SLOT_BASE + 1)..64 {
+                    drive_traffic_disable(slot);
+                }
+            }
+            if !traffic_collision {
+                for slot in 0..=52 {
+                    drive_traffic_disable(slot);
+                }
+            }
+        }
+    }
+
+    pub fn set_mp_traffic_mode(&mut self, mode: u8) {
+        let mode = mode.min(2);
+        let prev = self.mp_traffic_mode;
+        let _ = prev;
+        self.mp_traffic_mode = mode;
+        self.traffic.set_mp_mode(mode);
+        if mode == 1 && self.traffic.is_enabled() && self.traffic.car_count() == 0 {
+            self.traffic.request_reseed();
+        }
+    }
+
+    pub fn export_traffic_snapshot(&self) -> Vec<f32> {
+        self.traffic.export_snapshot(&PhysicsWorld::ground_height)
+    }
+
+    pub fn set_traffic_guest_state(&mut self, data: &[f32]) {
+        self.traffic.set_guest_state(data);
+    }
+
+    pub fn take_traffic_hits(&mut self) -> Vec<f32> {
+        self.traffic.take_guest_hits()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_remote_traffic_hit(&mut self, slot: u32, spawn_gen: u32, closing: f32, hit_x: f32, hit_y: f32, hit_z: f32, nx: f32, nz: f32) {
+        if !self.traffic_collision {
+            return;
+        }
+        self.traffic.apply_remote_hit(
+            slot,
+            spawn_gen as u16,
+            closing,
+            Vec3::new(hit_x, hit_y, hit_z),
+            glam::Vec2::new(nx, nz),
+        );
     }
 
     /// Multiplayer remote players: 14 floats per player
@@ -2282,7 +2345,7 @@ impl Engine {
         // Oyuncu↔uzak R35 2-daire ayrıştırması: aynı katmanda (|dy|<=2.2)
         // çakışan uzak varsa oyuncu native xz'yi en derin itmeyle dışarı taşı
         // (uzak sabit). Üst geçitler atlanır, NaN/girdap yok.
-        if self.physics.initialized && !self.remote_players.is_empty() {
+        if self.player_collision && self.physics.initialized && !self.remote_players.is_empty() {
             let (pos, yaw) = {
                 let tel = &self.physics.telemetry;
                 (tel.native_pos, tel.heading)
@@ -2293,7 +2356,7 @@ impl Engine {
                 self.physics.telemetry.native_pos.z += push.z;
             }
         }
-        {
+        if self.traffic_collision {
             let remotes = self.remote_bodies();
             self.physics.apply_traffic_impacts(&mut self.traffic, &remotes);
         }
@@ -2606,6 +2669,22 @@ impl Engine {
         }
         let traffic_frustum = Frustum::from_view_proj(view_proj);
         let heading = if self.physics.initialized { tel.heading } else { self.spawn_heading };
+        // Host dual-driver anchors (mp_mode == 1): remote pos/heading/speed.
+        if self.mp_traffic_mode == 1 {
+            let stride = if !self.remote_players.is_empty() && self.remote_players.len() % 14 == 0 { 14 } else if !self.remote_players.is_empty() && self.remote_players.len() % 13 == 0 { 13 } else { 14 };
+            let anchors: Vec<traffic::RemoteAnchor> = self.remote_players
+                .chunks_exact(stride)
+                .filter(|c| c[0].is_finite() && c[1].is_finite() && c[2].is_finite())
+                .map(|c| traffic::RemoteAnchor {
+                    pos: Vec3::new(c[0], c[1], c[2]),
+                    heading: if c[3].is_finite() { c[3] } else { 0.0 },
+                    speed: if c[4].is_finite() { c[4] } else { 0.0 },
+                })
+                .collect();
+            self.traffic.set_remote_anchors(anchors);
+        } else if !self.traffic.remote_anchors.is_empty() {
+            self.traffic.set_remote_anchors(Vec::new());
+        }
         self.traffic.step(dt, native_pos, heading, tel.speed_mps, &traffic_frustum);
         // Lastik dumanı efekti kullanıcı isteğiyle tamamen devre dışı.
         self.renderer.set_tire_smoke(&self.tire_smoke.positions, false);

@@ -264,6 +264,12 @@ async function main() {
   let roomSettings = null;
   let roomPending = false;
   let multiSelected = false;
+  const MP_DENSITY_COUNTS = { low: 12, normal: 24, high: 32 };
+  let lastTrafficSnapAt = 0;
+  let prevMpTrafficOn = null;
+  let lastSyncHost = null;
+  let lastSyncSpawn = null;
+  let guestTrafficCleared = false;
   engine.load_manifest(JSON.stringify({ ...manifest, tiles: {} }), spawn.name);
   const map = await MapStreamer.create(engine);
   // ground-fog.js: fast_lane.ai orta çizgisinden billboard sis alanı (hacim gürültüsü yalnız sis hava durumunda yüklenir)
@@ -621,7 +627,8 @@ async function main() {
         room.spots.set(targetName, position);
       }
       engine.set_spawn_override(...position, heading);
-      if (target !== activeSpawn) engine.spawn_traffic(!room && trafficState.enabled ? trafficState.count : 0);
+      const spawnChangedRegion = target !== activeSpawn;
+      if (spawnChangedRegion && !room) engine.spawn_traffic(trafficState.enabled ? trafficState.count : 0);
       engine.init_drive();
       activeSpawn = target;
       recoveryRetryAt = 0;
@@ -629,6 +636,8 @@ async function main() {
         room.spawned = true;
         if (respawn.open) respawn.close();
         setFullMap(false);
+        syncMpTrafficAndCollisions({ spawnChanged: spawnChangedRegion, forceSpawn: spawnChangedRegion });
+        syncRoomOptionControls();
       }
       if (!recovering || mode === "playing") setMode("playing");
       showToast(recovering ? "Araç başlangıç noktasına döndü." : "");
@@ -949,6 +958,87 @@ async function main() {
     onClose: () => setAppBarVisible(true),
   });
 
+  // ---- MP room traffic options (host/guest/host-migration/solo restore) ----
+  const readMpOptControls = () => ({
+    traffic: ($("mp-opt-traffic")?.value ?? "true") !== "false",
+    trafficDensity: $("mp-opt-density")?.value ?? "normal",
+    playerCollision: ($("mp-opt-player-col")?.value ?? "true") !== "false",
+    trafficCollision: ($("mp-opt-traffic-col")?.value ?? "true") !== "false",
+  });
+  const syncMpTrafficAndCollisions = (opts = {}) => {
+    let isHost = false;
+    try { isHost = !!mp.status().isHost; } catch { isHost = false; }
+    if (!roomSettings) {
+      try { engine.set_mp_traffic_mode?.(0); } catch {}
+      try { engine.set_collision_flags?.(true, true); } catch {}
+      pushTraffic();
+      lastSyncHost = null;
+      lastSyncSpawn = activeSpawn?.name ?? null;
+      prevMpTrafficOn = null;
+      guestTrafficCleared = false;
+      return;
+    }
+    const trafficOn = roomSettings.traffic !== false;
+    const count = trafficOn ? (MP_DENSITY_COUNTS[roomSettings.trafficDensity] ?? 24) : 0;
+    const playerCol = roomSettings.playerCollision !== false;
+    const trafficCol = Boolean(trafficOn && roomSettings.trafficCollision !== false);
+    if (isHost) {
+      try { engine.set_mp_traffic_mode?.(1); } catch {}
+      try { engine.set_collision_flags?.(playerCol, trafficCol); } catch {}
+      try { engine.configure_traffic?.(Boolean(trafficOn && count > 0), count, 1.0, 0.5); } catch {}
+      const spawnName = roomSettings.spawn ?? activeSpawn?.name ?? null;
+      const justBecameHost = lastSyncHost !== true;
+      const spawnChanged = opts.spawnChanged || lastSyncSpawn !== spawnName || lastSyncSpawn !== activeSpawn?.name;
+      if (trafficOn && count > 0 && (justBecameHost || spawnChanged || opts.forceSpawn)) {
+        try { engine.spawn_traffic?.(count); } catch {}
+      }
+      lastSyncHost = true;
+      lastSyncSpawn = spawnName;
+      guestTrafficCleared = false;
+      prevMpTrafficOn = trafficOn;
+    } else {
+      try { engine.set_mp_traffic_mode?.(2); } catch {}
+      try { engine.configure_traffic?.(false, 0, 1.0, 0.5); } catch {}
+      try { engine.set_collision_flags?.(playerCol, trafficCol); } catch {}
+      if (!trafficOn && !guestTrafficCleared) {
+        try { engine.set_traffic_guest_state?.(new Float32Array(0)); } catch {}
+        guestTrafficCleared = true;
+      } else if (trafficOn) {
+        guestTrafficCleared = false;
+      }
+      lastSyncHost = false;
+      lastSyncSpawn = roomSettings.spawn ?? activeSpawn?.name ?? null;
+      prevMpTrafficOn = trafficOn;
+    }
+  };
+  const syncRoomOptionControls = () => {
+    const traffic = roomSettings ? roomSettings.traffic !== false : readMpOptControls().traffic;
+    const density = roomSettings?.trafficDensity ?? $("mp-opt-density")?.value ?? "normal";
+    const playerCol = roomSettings ? roomSettings.playerCollision !== false : readMpOptControls().playerCollision;
+    const trafficCol = roomSettings ? roomSettings.trafficCollision !== false : readMpOptControls().trafficCollision;
+    let isHost = !roomSettings;
+    try { isHost = !roomSettings || !!mp.status().isHost; } catch { isHost = !roomSettings; }
+    for (const [id, value] of [["mp-opt-traffic", String(traffic)], ["mp-opt-density", density],
+        ["mp-opt-player-col", String(playerCol)], ["mp-opt-traffic-col", String(trafficCol)],
+        ["pause-mp-traffic", String(traffic)], ["pause-mp-density", density],
+        ["pause-mp-player-col", String(playerCol)], ["pause-mp-traffic-col", String(trafficCol)]]) {
+      const el = $(id);
+      if (el && el.value !== value) el.value = value;
+    }
+    const guestLock = !!roomSettings && !isHost;
+    for (const id of ["mp-opt-traffic", "mp-opt-player-col", "pause-mp-traffic", "pause-mp-player-col"]) {
+      const el = $(id);
+      if (el) el.disabled = guestLock;
+    }
+    const trafficOff = !traffic;
+    for (const id of ["mp-opt-density", "mp-opt-traffic-col", "pause-mp-density", "pause-mp-traffic-col"]) {
+      const el = $(id);
+      if (el) el.disabled = guestLock || trafficOff;
+    }
+    const pauseBlock = $("pause-mp-options");
+    if (pauseBlock) pauseBlock.hidden = !roomSettings;
+  };
+
   // ---- Çok oyunculu (multiplayer.js relay istemcisi) ----
   const mp = new MultiplayerClient();
   window.__mp = mp;
@@ -1001,6 +1091,7 @@ async function main() {
     for (const button of document.querySelectorAll("#traffic-app-toggle, #environment-app-toggle, [data-pure-open='PurePlanner']")) {
       button.disabled = !!roomSettings;
     }
+    syncRoomOptionControls();
   };
   const applyRoom = (settings) => {
     roomSettings = settings;
@@ -1012,7 +1103,8 @@ async function main() {
     syncRoomControls();
     trafficPlanner.close();
     pureApps?.close();
-    pushTraffic();
+    syncRoomOptionControls();
+    syncMpTrafficAndCollisions({ forceSpawn: !!settings });
     // Keep the planner's saved slots and the solo environment untouched.
     env.setWeather(settings?.weather ?? envSettings.weather);
     applyTime(settings?.timeOfDay ?? envSettings.timeOfDay);
@@ -1092,7 +1184,35 @@ async function main() {
       syncMpHud(st);
       return;
     }
-    if (st.roomCode && roomSettings && st.peerCount === roomSettings.peerCount) {
+    if (st.roomCode && roomSettings) {
+      let changed = false;
+      if (st.settings && typeof st.settings === "object") {
+        const next = {
+          traffic: st.settings.traffic !== false,
+          trafficDensity: typeof st.settings.trafficDensity === "string" && st.settings.trafficDensity in MP_DENSITY_COUNTS ? st.settings.trafficDensity : (roomSettings.trafficDensity ?? "normal"),
+          playerCollision: st.settings.playerCollision !== false,
+          trafficCollision: st.settings.trafficCollision !== false,
+        };
+        if (next.traffic !== roomSettings.traffic || next.trafficDensity !== roomSettings.trafficDensity
+          || next.playerCollision !== roomSettings.playerCollision || next.trafficCollision !== roomSettings.trafficCollision) {
+          Object.assign(roomSettings, next);
+          changed = true;
+        }
+      }
+      let hostChanged = false;
+      try {
+        const nowHost = !!mp.status().isHost;
+        if (lastSyncHost !== null && nowHost !== lastSyncHost) hostChanged = true;
+      } catch {}
+      if (changed || hostChanged) {
+        syncRoomOptionControls();
+        syncMpTrafficAndCollisions({ forceSpawn: hostChanged || changed });
+        syncRoomControls();
+      } else {
+        syncRoomOptionControls();
+      }
+    }
+    if (st.roomCode && roomSettings && st.peerCount === roomSettings.peerCount && !st.settings) {
       setMpStatus(`ODA ${st.roomCode} · ${st.peerCount} oyuncu · ${st.rttMs} ms`, false);
       syncMpHud(st);
       return;
@@ -1160,7 +1280,7 @@ async function main() {
       // learns our skin id, so first poses never carry the default color.
       try { await refreshSkinColor(skinSelect.value); } catch {}
       const st = create
-        ? await mp.createRoom(name, { spawn: spawnSelect.value, timeOfDay: envMinutes, weather: envSettings.weather, traffic: false, skin: skinSelect.value }, mpWsUrl())
+        ? await mp.createRoom(name, { spawn: spawnSelect.value, timeOfDay: envMinutes, weather: envSettings.weather, ...readMpOptControls(), skin: skinSelect.value }, mpWsUrl())
         : await mp.joinRoom(code, name, mpWsUrl(), skinSelect.value);
       if (!multiSelected) { mp.leave(); return; }
       const settings = st.settings;
@@ -1174,6 +1294,10 @@ async function main() {
         spawn: settings.spawn,
         timeOfDay: Number.isFinite(settings.timeOfDay) && settings.timeOfDay >= 0 && settings.timeOfDay < 1440 ? settings.timeOfDay : STARTUP_TIME_OF_DAY,
         weather: Object.hasOwn(WEATHER_PRESETS, settings.weather) ? settings.weather : "BrokenClouds",
+        traffic: settings.traffic !== false,
+        trafficDensity: typeof settings.trafficDensity === "string" && settings.trafficDensity in MP_DENSITY_COUNTS ? settings.trafficDensity : "normal",
+        playerCollision: settings.playerCollision !== false,
+        trafficCollision: settings.trafficCollision !== false,
       });
     } catch (err) {
       if (!multiSelected) return;
@@ -1198,6 +1322,51 @@ async function main() {
       enterRoom(false);
     }
   });
+  // Host -> guest traffic hit relay: forward remote hits into the host sim.
+  try {
+    mp.onTrafficHit = ({ slot, spawnGen, closing, hitX, hitY, hitZ, nx, nz }) => {
+      try {
+        if (!roomSettings || !mp.status().isHost) return;
+        if (!roomSettings.traffic || roomSettings.trafficCollision === false) return;
+        if (typeof engine.apply_remote_traffic_hit === "function") {
+          engine.apply_remote_traffic_hit(slot, spawnGen, closing, hitX, hitY, hitZ, nx, nz);
+        }
+      } catch {}
+    };
+  } catch {}
+  const pushRoomOptionsFromUI = (source) => {
+    const traffic = ($(source === "pause" ? "pause-mp-traffic" : "mp-opt-traffic")?.value ?? "true") !== "false";
+    const density = $(source === "pause" ? "pause-mp-density" : "mp-opt-density")?.value ?? "normal";
+    const playerCol = ($(source === "pause" ? "pause-mp-player-col" : "mp-opt-player-col")?.value ?? "true") !== "false";
+    const trafficCol = ($(source === "pause" ? "pause-mp-traffic-col" : "mp-opt-traffic-col")?.value ?? "true") !== "false";
+    for (const [id, value] of [["mp-opt-traffic", String(traffic)], ["mp-opt-density", density],
+        ["mp-opt-player-col", String(playerCol)], ["mp-opt-traffic-col", String(trafficCol)],
+        ["pause-mp-traffic", String(traffic)], ["pause-mp-density", density],
+        ["pause-mp-player-col", String(playerCol)], ["pause-mp-traffic-col", String(trafficCol)]]) {
+      const el = $(id);
+      if (el && el.value !== value) el.value = value;
+    }
+    if (roomSettings) {
+      let isHost = false;
+      try { isHost = !!mp.status().isHost; } catch {}
+      if (isHost) {
+        Object.assign(roomSettings, { traffic, trafficDensity: density, playerCollision: playerCol, trafficCollision: trafficCol });
+        try {
+          if (typeof mp.updateRoomSettings === "function") {
+            mp.updateRoomSettings({ traffic, trafficDensity: density, playerCollision: playerCol, trafficCollision: trafficCol });
+          }
+        } catch {}
+        syncMpTrafficAndCollisions({ forceSpawn: true });
+      }
+    }
+    syncRoomOptionControls();
+  };
+  for (const id of ["mp-opt-traffic", "mp-opt-density", "mp-opt-player-col", "mp-opt-traffic-col"]) {
+    $(id)?.addEventListener("change", () => pushRoomOptionsFromUI("menu"));
+  }
+  for (const id of ["pause-mp-traffic", "pause-mp-density", "pause-mp-player-col", "pause-mp-traffic-col"]) {
+    $(id)?.addEventListener("change", () => pushRoomOptionsFromUI("pause"));
+  }
 
   // Pure Config / Planner (referans modülü). Rust'ta henüz olmayan sahne özellikleri (bulut, hava, bölge ışığı) için boş adaptör.
   const pureScene = { worldEnvironment: env, quality: "high", setQuality() {}, ppFilter: owner.ppFilter, bloom: owner.bloom, map: { /* referansta setRegionBrightnesses tanımlı değil: pure-apps çağrısı `?.` ile boşa düşer (bölge parlaklığı referansta etkisiz) */ } };
@@ -1711,6 +1880,61 @@ async function main() {
         engine.set_remote_players(remotePlayers);
       }
       mpRemotesCleared = false;
+      // MP traffic sync (15 Hz): host exports, guest applies; hits guest -> host.
+      try {
+        const nowMs = performance.now();
+        const trafficOn = !!roomSettings?.traffic;
+        let isHost = false;
+        try { isHost = !!mp.status().isHost; } catch {}
+        if (isHost && lastSyncHost !== true && roomSettings) {
+          syncRoomOptionControls();
+          syncMpTrafficAndCollisions({ forceSpawn: false });
+        } else if (!isHost && lastSyncHost !== false && roomSettings) {
+          syncRoomOptionControls();
+          syncMpTrafficAndCollisions({});
+        }
+        if (isHost) {
+          if (roomSettings?.spawned && trafficOn) {
+            if (nowMs - lastTrafficSnapAt >= 66) {
+              lastTrafficSnapAt = nowMs;
+              let snap = null;
+              try {
+                snap = typeof engine.export_traffic_snapshot === "function" ? engine.export_traffic_snapshot() : null;
+              } catch { snap = null; }
+              try {
+                if (typeof mp.sendTrafficSnapshot === "function") mp.sendTrafficSnapshot(nowMs, snap ?? new Float32Array(0));
+              } catch {}
+            }
+          } else if (prevMpTrafficOn === true && !trafficOn) {
+            try {
+              if (typeof mp.sendTrafficSnapshot === "function") mp.sendTrafficSnapshot(nowMs, new Float32Array(0));
+            } catch {}
+          }
+          prevMpTrafficOn = trafficOn;
+        } else if (roomSettings) {
+          if (trafficOn) {
+            let arr = null;
+            try {
+              arr = typeof mp.sampleTrafficArray === "function" ? mp.sampleTrafficArray(nowMs) : null;
+            } catch { arr = null; }
+            try {
+              if (typeof engine.set_traffic_guest_state === "function") engine.set_traffic_guest_state(arr ?? new Float32Array(0));
+            } catch {}
+            if (roomSettings.trafficCollision !== false) {
+              let hits = null;
+              try {
+                hits = typeof engine.take_traffic_hits === "function" ? engine.take_traffic_hits() : null;
+              } catch { hits = null; }
+              if (hits?.length) {
+                try {
+                  if (typeof mp.sendTrafficHits === "function") mp.sendTrafficHits(hits);
+                } catch {}
+              }
+            }
+          }
+          prevMpTrafficOn = trafficOn;
+        }
+      } catch {}
     } else if (!mpRemotesCleared) {
       if (typeof engine.set_remote_players === "function") engine.set_remote_players(new Float32Array(0));
       mpRemotesCleared = true;

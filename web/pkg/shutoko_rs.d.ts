@@ -64,6 +64,7 @@ export class Engine {
      * drive-physics.js: kol yolundayken kare başına çağrılır (değişince değil).
      */
     apply_gamepad_race_tuning(return_speed: number, reversal_speed: number, force: number, damping: number, feedback: number, feedback_same: number, feedback_opposite: number, feedback_gamma: number): void;
+    apply_remote_traffic_hit(slot: number, spawn_gen: number, closing: number, hit_x: number, hit_y: number, hit_z: number, nx: number, nz: number): void;
     /**
      * drive-physics.js takeAudioFrame: [grip×4, 3×(var, closing, scrape, x, y, z)] — temas konumu araç yerelinde.
      * Temas verisi okunur okunmaz temizlenir (3 ms'lik çarpma kare arasında kaybolmaz).
@@ -124,6 +125,7 @@ export class Engine {
     drop_map_texture(path: string, srgb: boolean): void;
     drop_render_tile(id: string): void;
     enable_script_neck(tracking: number, force: number): void;
+    export_traffic_snapshot(): Float32Array;
     /**
      * [exposure, maximumExposure, staticMix, yebis, cbe, aeMax, screenAvg, hasScreen, cubeAvg, lo, hi, hasCube, ...]
      */
@@ -263,6 +265,7 @@ export class Engine {
     set_cloud_noise_dds(bytes: Uint8Array | number[]): void;
     set_clouds_v2(count: number, uniforms: Float32Array | number[], instances: Float32Array | number[]): void;
     set_clouds_v2_assets(atlas: Uint8Array | number[], aw: number, ah: number, noise: Uint8Array | number[], nw: number, nh: number, nd: number): void;
+    set_collision_flags(player_collision: boolean, traffic_collision: boolean): void;
     set_draw_mask(mask: number): void;
     set_exposure_debug(on: boolean): void;
     set_exposure_env(ambient: number, up_visibility: number): void;
@@ -289,6 +292,7 @@ export class Engine {
     set_look(yaw: number, pitch: number): void;
     set_mirror_bounds(idx: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void;
     set_mirror_geometry(idx: number, cx: number, cy: number, cz: number, nx: number, ny: number, nz: number): void;
+    set_mp_traffic_mode(mode: number): void;
     set_neck_road(distance: number, forward: number, side: number, x: number, y: number, z: number): void;
     set_needle_axis(kind: number, x: number, y: number, z: number): void;
     set_needle_pivot(kind: number, x: number, y: number, z: number): void;
@@ -363,6 +367,7 @@ export class Engine {
     set_steer_pivot(x: number, y: number, z: number): void;
     set_time_of_day(minute: number, daylight: number, moon_visibility: number, sun: Float32Array | number[], moon: Float32Array | number[], top: Float32Array | number[], bottom: Float32Array | number[], pollution: Float32Array | number[], sun_color: Float32Array | number[], sun_visibility: number): void;
     set_traffic_closed_lanes(ids: Uint32Array | number[]): void;
+    set_traffic_guest_state(data: Float32Array | number[]): void;
     /**
      * Fleet palettes in linear RGB (traffic-fleet.js modelColor).
      */
@@ -399,6 +404,7 @@ export class Engine {
     set_world_lights(hemi_sky: Float32Array | number[], hemi_ground: Float32Array | number[], moon_rgb: Float32Array | number[], sun_rgb: Float32Array | number[]): void;
     spawn_traffic(count: number): void;
     step_frame(dt: number, playing: boolean, collision_ready: boolean, pad: boolean, handbrake: boolean, shift: number, throttle: number, brake: number, steer: number, steering_speed: number, steering_filter: number, speed_sensitivity: number): void;
+    take_traffic_hits(): Float32Array;
     telemetry_json(): string;
     tick(dt: number, input_mask: number, gear_pulse: number): void;
     tick_controls(dt: number, pad_shift: number): void;
@@ -628,6 +634,7 @@ export interface InitOutput {
     readonly track_spawn: (a: number, b: number, c: number) => void;
     readonly track_ray_height: (a: number, b: number, c: number, d: number) => number;
     readonly drive_gamepad_script_dt: (a: number) => void;
+    readonly drive_traffic_disable: (a: number) => void;
     readonly drive_gamepad_race_tuning: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly drive_step: (a: number, b: number) => void;
     readonly drive_engine_throttle: () => number;
@@ -635,7 +642,6 @@ export interface InitOutput {
     readonly drive_traffic_register: (a: number, b: number) => number;
     readonly drive_traffic_pose: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly drive_traffic_velocity: (a: number, b: number, c: number, d: number) => void;
-    readonly drive_traffic_disable: (a: number) => void;
     readonly track_buffer: (a: number) => number;
     readonly track_tile_mesh: (a: number, b: number, c: number, d: number) => number;
     readonly track_begin: () => void;
@@ -673,6 +679,7 @@ export interface InitOutput {
     readonly engine_add_traffic_texture: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly engine_add_wheel_halo: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_apply_gamepad_race_tuning: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly engine_apply_remote_traffic_hit: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly engine_audio_frame: (a: number) => [number, number];
     readonly engine_audio_spatial: (a: number, b: number) => [number, number];
     readonly engine_begin_traffic_model: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => number;
@@ -697,6 +704,7 @@ export interface InitOutput {
     readonly engine_drop_map_texture: (a: number, b: number, c: number, d: number) => void;
     readonly engine_drop_render_tile: (a: number, b: number, c: number) => void;
     readonly engine_enable_script_neck: (a: number, b: number, c: number) => void;
+    readonly engine_export_traffic_snapshot: (a: number) => [number, number];
     readonly engine_exposure_debug: (a: number) => [number, number];
     readonly engine_gamepad_script_dt: (a: number, b: number) => void;
     readonly engine_glass_consumer_status: (a: number) => [number, number];
@@ -745,6 +753,7 @@ export interface InitOutput {
     readonly engine_set_cloud_noise_dds: (a: number, b: number, c: number) => [number, number];
     readonly engine_set_clouds_v2: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_set_clouds_v2_assets: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number];
+    readonly engine_set_collision_flags: (a: number, b: number, c: number) => void;
     readonly engine_set_draw_mask: (a: number, b: number) => void;
     readonly engine_set_exposure_debug: (a: number, b: number) => void;
     readonly engine_set_exposure_env: (a: number, b: number, c: number) => void;
@@ -758,6 +767,7 @@ export interface InitOutput {
     readonly engine_set_look: (a: number, b: number, c: number) => void;
     readonly engine_set_mirror_bounds: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly engine_set_mirror_geometry: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly engine_set_mp_traffic_mode: (a: number, b: number) => void;
     readonly engine_set_neck_road: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly engine_set_needle_axis: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_set_needle_pivot: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -784,6 +794,7 @@ export interface InitOutput {
     readonly engine_set_steer_pivot: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_time_of_day: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number];
     readonly engine_set_traffic_closed_lanes: (a: number, b: number, c: number) => void;
+    readonly engine_set_traffic_guest_state: (a: number, b: number, c: number) => void;
     readonly engine_set_traffic_palettes: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_set_transmission_auto: (a: number, b: number) => void;
     readonly engine_set_tyre_compound: (a: number, b: number) => number;
@@ -796,6 +807,7 @@ export interface InitOutput {
     readonly engine_set_world_lights: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly engine_spawn_traffic: (a: number, b: number) => void;
     readonly engine_step_frame: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
+    readonly engine_take_traffic_hits: (a: number) => [number, number];
     readonly engine_telemetry_json: (a: number) => [number, number];
     readonly engine_tick: (a: number, b: number, c: number, d: number) => [number, number];
     readonly engine_tick_controls: (a: number, b: number, c: number) => [number, number];

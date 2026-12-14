@@ -312,6 +312,7 @@ pub struct TrafficCar {
     pub color: [f32; 3],
     pub braking: bool,
     slot: usize,
+    pub spawn_gen: u16,
     unseen_for: f32,
     stopped_for: f32,
     /// Watchdog: hız <0.5 m/s ve koridorda gerçek engel (araç/vrak/oyuncu) yokken
@@ -325,6 +326,32 @@ pub struct TrafficCar {
     wreck: Option<Wreck>,
     last_turn_entry: f32,
     spawn: u32,
+}
+
+/// MP Guest snapshot of a single host-authoritative traffic car.
+/// Stride-15 wire format: `[slot, spawn_gen, model_idx, r,g,b, flags,
+/// pos.x,pos.y,pos.z, yaw,pitch,roll, vx,vz]`.
+#[derive(Clone, Debug)]
+pub struct GuestCar {
+    pub slot: usize,
+    pub spawn_gen: u16,
+    pub model_idx: usize,
+    pub color: [f32; 3],
+    pub braking: bool,
+    pub is_wreck: bool,
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub vel: Vec2,
+}
+
+/// Dual-driver anchor for MP host (remote player pose + planar speed).
+#[derive(Clone, Copy, Debug)]
+pub struct RemoteAnchor {
+    pub pos: Vec3,
+    pub heading: f32,
+    pub speed: f32,
 }
 
 pub struct TrafficProfile {
@@ -496,6 +523,17 @@ const WATCHDOG_NEAR_DIST: f32 = 25.0;
 const WATCHDOG_CORRIDOR_HALF: f32 = 2.5;
 const WATCHDOG_AHEAD_RANGE: f32 = 14.0;
 const WATCHDOG_PLAYER_AHEAD_RANGE: f32 = 25.0;
+// Phase 3 MP host-authoritative traffic.
+pub const MP_SPLIT_DISTANCE: f32 = 550.0;
+pub const MP_GUEST_SPAWN_EXCLUSION: f32 = 75.0;
+pub const MP_REMOTE_RETAIN: f32 = 350.0;
+pub const MP_SNAPSHOT_MAX: usize = 32;
+pub const MP_SNAPSHOT_STRIDE: usize = 15;
+pub const MP_HIT_STRIDE: usize = 8;
+pub const MP_GUEST_HIT_CAP: usize = 8;
+pub const MP_GUEST_MATCH_RANGE: f32 = 6.0;
+pub const MP_CLOSING_CAP: f32 = 45.0;
+pub const MP_R35_MASS: f32 = 1740.0;
 
 fn cell(value: f32) -> i32 {
     (value / CELL_SIZE).floor() as i32
@@ -613,6 +651,15 @@ pub struct TrafficWorld {
     /// JS `closedLanes`: id'si kapalı şeritlere doğum/turn/şerit değişimi yok,
     /// plansız araç orada tutulmaz. Şerit `id` ile eşleşir (part değil).
     closed_lanes: HashSet<u32>,
+    /// Phase 3 MP: 0 = singleplayer, 1 = host, 2 = guest.
+    pub mp_mode: u8,
+    /// Guest buffer (mp_mode == 2): host snapshot interpolation target.
+    pub guest_cars: Vec<GuestCar>,
+    /// Guest hit reports (mp_mode == 2): drained by `take_traffic_hits`.
+    pub pending_guest_hits: Vec<[f32; 8]>,
+    /// Host dual-driver anchors (mp_mode == 1).
+    pub remote_anchors: Vec<RemoteAnchor>,
+    slot_gens: [u16; MAX_TRAFFIC_INSTANCES],
 }
 
 impl TrafficWorld {
@@ -646,6 +693,11 @@ impl TrafficWorld {
             snapshots: Vec::with_capacity(MAX_TRAFFIC_INSTANCES),
             completed_lane_changes: 0,
             closed_lanes: HashSet::new(),
+            mp_mode: 0,
+            guest_cars: Vec::new(),
+            pending_guest_hits: Vec::new(),
+            remote_anchors: Vec::new(),
+            slot_gens: [0; MAX_TRAFFIC_INSTANCES],
         }
     }
 
@@ -909,6 +961,35 @@ impl TrafficWorld {
     }
 
     pub fn visit_bodies(&self, player: Vec3, mut visit: impl FnMut(TrafficBody<'_>)) {
+        if self.mp_mode == 2 {
+            if self.guest_cars.is_empty() || self.profiles.is_empty() {
+                return;
+            }
+            for g in &self.guest_cars {
+                let Some(profile) = self.profiles.get(g.model_idx) else {
+                    continue;
+                };
+                if (g.pos.y - player.y).abs() > 7.0
+                    || horizontal_distance_squared(g.pos, player) > 36.0_f32.powi(2)
+                {
+                    continue;
+                }
+                // Direction from exported yaw/pitch (same convention as build_instances).
+                let (s, c) = g.yaw.sin_cos();
+                let (vp, fp) = g.pitch.sin_cos();
+                let direction = Vec3::new(s * fp, vp, c * fp);
+                let speed = g.vel.length();
+                visit(TrafficBody {
+                    slot: g.slot,
+                    profile,
+                    position: g.pos,
+                    direction,
+                    speed,
+                    wreck_velocity: if g.is_wreck { Some(g.vel) } else { None },
+                });
+            }
+            return;
+        }
         if !self.enabled || self.count == 0 {
             return;
         }
@@ -931,6 +1012,10 @@ impl TrafficWorld {
     }
 
     pub fn apply_impacts(&mut self, impacts: &[TrafficImpact], mass: f32, remote_positions: &[Vec3]) {
+        if self.mp_mode == 2 {
+            self.apply_guest_impacts(impacts, remote_positions);
+            return;
+        }
         let mut strongest: [Option<&TrafficImpact>; MAX_TRAFFIC_INSTANCES] =
             [None; MAX_TRAFFIC_INSTANCES];
         for impact in impacts
@@ -972,6 +1057,12 @@ impl TrafficWorld {
             let Some(impact) = strongest[car.slot] else {
                 continue;
             };
+            // Excessive impact cap: extreme lag spikes never launch wrecks to infinity.
+            let clamped = TrafficImpact {
+                closing: impact.closing.clamp(0.0, MP_CLOSING_CAP),
+                position: impact.position,
+                normal: impact.normal,
+            };
             if car.wreck.is_none() {
                 let (position, direction) = car.pose(&self.lanes, self.accumulator);
                 let profile = &self.profiles[car.model_idx];
@@ -989,8 +1080,65 @@ impl TrafficWorld {
                 self.crashes += 1;
             }
             if let Some(wreck) = &mut car.wreck {
-                wreck.strike(impact, mass);
+                wreck.strike(&clamped, mass);
             }
+        }
+    }
+
+    fn apply_guest_impacts(&mut self, impacts: &[TrafficImpact], remote_positions: &[Vec3]) {
+        for impact in impacts.iter().filter(|i| i.closing.is_finite() && i.closing > 0.5) {
+            if self.pending_guest_hits.len() >= MP_GUEST_HIT_CAP {
+                break;
+            }
+            // Nearest guest car within 6 m; ignore if a remote player is closer.
+            let mut best: Option<(usize, f32)> = None;
+            for (idx, g) in self.guest_cars.iter().enumerate() {
+                let d2 = horizontal_distance_squared(g.pos, impact.position);
+                if d2 > MP_GUEST_MATCH_RANGE * MP_GUEST_MATCH_RANGE {
+                    continue;
+                }
+                if (g.pos.y - impact.position.y).abs() > 3.0 {
+                    continue;
+                }
+                if best.map_or(true, |(_, bd)| d2 < bd) {
+                    best = Some((idx, d2));
+                }
+            }
+            let Some((gi, gd2)) = best else { continue };
+            let remote_d2 = remote_positions
+                .iter()
+                .map(|p| {
+                    let dx = p.x - impact.position.x;
+                    let dz = p.z - impact.position.z;
+                    if (p.y - impact.position.y).abs() > 3.0 { f32::INFINITY } else { dx * dx + dz * dz }
+                })
+                .fold(f32::INFINITY, f32::min);
+            if remote_d2 < gd2 {
+                continue;
+            }
+            let closing = impact.closing.clamp(0.0, MP_CLOSING_CAP);
+            let g = &self.guest_cars[gi];
+            self.pending_guest_hits.push([
+                g.slot as f32,
+                g.spawn_gen as f32,
+                closing,
+                impact.position.x,
+                impact.position.y,
+                impact.position.z,
+                impact.normal.x,
+                impact.normal.y,
+            ]);
+            // Brief local nudge until the next host snapshot arrives.
+            let g = &mut self.guest_cars[gi];
+            let n = if impact.normal.length_squared() > 1e-8 {
+                impact.normal.normalize_or_zero()
+            } else {
+                Vec2::ZERO
+            };
+            let push = (closing * 0.08).min(2.0);
+            g.vel += n * push;
+            g.pos.x += n.x * push * 0.05;
+            g.pos.z += n.y * push * 0.05;
         }
     }
 
@@ -1000,6 +1148,9 @@ impl TrafficWorld {
         ray: impl Fn(Vec3, Vec3, f32) -> f32,
         ground: impl Fn(Vec3) -> f32,
     ) {
+        if self.mp_mode == 2 {
+            return;
+        }
         if !self.enabled || self.count == 0 {
             return;
         }
@@ -1022,6 +1173,166 @@ impl TrafficWorld {
 
     pub fn request_reseed(&mut self) {
         self.reseed = true;
+    }
+
+    pub fn car_count(&self) -> usize {
+        self.cars.len()
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_remote_anchors(&mut self, anchors: Vec<RemoteAnchor>) {
+        self.remote_anchors = anchors;
+    }
+
+    /// MP mode transition helper shared with `Engine::set_mp_traffic_mode`.
+    pub fn set_mp_mode(&mut self, mode: u8) {
+        let mode = mode.min(2);
+        let prev = self.mp_mode;
+        self.mp_mode = mode;
+        match mode {
+            1 => {
+                // Host (incl. migration 2 -> 1): keep autonomous traffic,
+                // drop guest buffer, reseed if empty so flow continues.
+                self.guest_cars.clear();
+                self.pending_guest_hits.clear();
+                if (prev == 2 || prev == 0 || prev == 1) && self.enabled && self.cars.is_empty() {
+                    self.request_reseed();
+                }
+            }
+            2 => {
+                // Guest: drop autonomous cars, use guest buffer.
+                self.cars.clear();
+                self.pending_guest_hits.clear();
+            }
+            _ => {
+                // Singleplayer: drop guest state.
+                self.guest_cars.clear();
+                self.pending_guest_hits.clear();
+            }
+        }
+    }
+
+    /// Guest ingest: stride-15 interpolated array.
+    pub fn set_guest_state(&mut self, data: &[f32]) {
+        self.guest_cars.clear();
+        if self.mp_mode != 2 {
+            return;
+        }
+        for chunk in data.chunks_exact(MP_SNAPSHOT_STRIDE) {
+            if !chunk.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let slot = chunk[0] as usize;
+            if slot >= MAX_TRAFFIC_INSTANCES {
+                continue;
+            }
+            let spawn_gen = chunk[1] as u16;
+            let model_idx = chunk[2] as usize;
+            if self.profiles.is_empty() || model_idx >= self.profiles.len() {
+                continue;
+            }
+            let braking = (chunk[6] as u8) & 1 != 0;
+            let is_wreck = ((chunk[6] as u8) >> 1) & 1 != 0;
+            self.guest_cars.push(GuestCar {
+                slot,
+                spawn_gen,
+                model_idx,
+                color: [chunk[3], chunk[4], chunk[5]],
+                braking,
+                is_wreck,
+                pos: Vec3::new(chunk[7], chunk[8], chunk[9]),
+                yaw: chunk[10],
+                pitch: chunk[11],
+                roll: chunk[12],
+                vel: Vec2::new(chunk[13], chunk[14]),
+            });
+            if self.guest_cars.len() >= MP_SNAPSHOT_MAX {
+                break;
+            }
+        }
+    }
+
+    /// Host export (15 Hz): stride-15 flat vec for up to 32 cars.
+    pub fn export_snapshot(&self, ground: &dyn Fn(Vec3) -> f32) -> Vec<f32> {
+        let mut out = Vec::new();
+        if self.mp_mode == 2 {
+            return out;
+        }
+        let sampler = RollSampler { ground, now: self.clock };
+        let mut sorted: Vec<&TrafficCar> = self.cars.iter().take(MP_SNAPSHOT_MAX).collect();
+        // Keep slot order deterministic (spec: cars.iter().take(32)).
+        // `self.cars` is already sorted by priority each step; take in order.
+        for c in sorted.drain(..) {
+            let (pos, dir, roll) = c.pose_with_roll(&self.lanes, self.accumulator, &sampler);
+            let fwd = Vec3::new(-dir.x, dir.y, -dir.z).normalize_or_zero();
+            let yaw = (-fwd.x).atan2(-fwd.z);
+            let pitch = fwd.y.clamp(-1.0, 1.0).asin();
+            let flags = (if c.braking { 1u8 } else { 0 }) | (if c.wreck.is_some() { 2u8 } else { 0 });
+            let (vx, vz) = if let Some(wreck) = &c.wreck {
+                (wreck.velocity.x, wreck.velocity.y)
+            } else {
+                let h = dir.with_y(0.0).normalize_or_zero();
+                (h.x * c.speed, h.z * c.speed)
+            };
+            let Some(_) = self.profiles.get(c.model_idx) else { continue };
+            out.extend_from_slice(&[
+                c.slot as f32,
+                c.spawn_gen as f32,
+                c.model_idx as f32,
+                c.color[0], c.color[1], c.color[2],
+                flags as f32,
+                pos.x, pos.y, pos.z,
+                yaw, pitch, roll,
+                vx, vz,
+            ]);
+        }
+        out
+    }
+
+    pub fn take_guest_hits(&mut self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.pending_guest_hits.len() * MP_HIT_STRIDE);
+        for h in self.pending_guest_hits.drain(..) {
+            out.extend_from_slice(&h);
+        }
+        out
+    }
+
+    /// Host-side guest hit: wreck the exact (slot, spawn_gen) car.
+    pub fn apply_remote_hit(
+        &mut self,
+        slot: u32,
+        spawn_gen: u16,
+        closing: f32,
+        hit: Vec3,
+        normal: Vec2,
+    ) {
+        let closing = closing.clamp(0.0, MP_CLOSING_CAP);
+        let Some(car) = self.cars.iter_mut().find(|c| c.slot as u32 == slot && c.spawn_gen == spawn_gen) else {
+            return;
+        };
+        let impact = TrafficImpact { closing, position: hit, normal };
+        if car.wreck.is_none() {
+            let (position, direction) = car.pose(&self.lanes, self.accumulator);
+            let profile = &self.profiles[car.model_idx];
+            car.wreck = Some(Wreck::new(
+                position,
+                direction.x.atan2(direction.z),
+                direction.y.atan2(direction.x.hypot(direction.z)),
+                car.speed,
+                profile.mass,
+                profile.length,
+            ));
+            car.planned = None;
+            car.changing = None;
+            car.braking = true;
+            self.crashes += 1;
+        }
+        if let Some(wreck) = &mut car.wreck {
+            wreck.strike(&impact, MP_R35_MASS);
+        }
     }
 
     pub fn set_count(&mut self, count: usize, position: Vec3, heading: f32) {
@@ -1188,6 +1499,7 @@ impl TrafficWorld {
         };
         self.slot_spawns[slot] = self.slot_spawns[slot].wrapping_add(1);
         let spawn_id = self.slot_spawns[slot];
+        self.slot_gens[slot] = self.slot_gens[slot].wrapping_add(1);
         let color = self.palette_pick(vintage);
         let speed_factor = 0.65 + self.next_rand() * 0.30;
         self.slot_models[slot] = Some(model_idx);
@@ -1201,6 +1513,7 @@ impl TrafficWorld {
             color,
             braking: false,
             slot,
+            spawn_gen: self.slot_gens[slot],
             unseen_for: 0.0,
             stopped_for: 0.0,
             watchdog_stuck: 0.0,
@@ -1438,6 +1751,9 @@ impl TrafficWorld {
     }
 
     pub fn step(&mut self, dt: f32, player_pos: Vec3, heading: f32, speed: f32, camera: &Frustum) {
+        if self.mp_mode == 2 {
+            return;
+        }
         if !self.enabled || self.count == 0 {
             return;
         }
@@ -1452,6 +1768,11 @@ impl TrafficWorld {
         self.initial_seeded = true;
         let dt = STEP;
         self.clock += dt;
+        // Dual-driver snapshot (avoid borrow conflicts with car iter_mut).
+        let remotes: Vec<RemoteAnchor> = if self.mp_mode == 1 { self.remote_anchors.clone() } else { Vec::new() };
+        let split_mode = self.mp_mode == 1
+            && !remotes.is_empty()
+            && remotes.iter().all(|r| horizontal_distance_squared(r.pos, player_pos) > MP_SPLIT_DISTANCE * MP_SPLIT_DISTANCE);
         if std::mem::take(&mut self.reseed) {
             let safe_distance = (speed.abs() * 2.5).clamp(100.0, 240.0);
             self.cars.retain(|car| {
@@ -1537,6 +1858,14 @@ impl TrafficWorld {
             } else {
                 f32::INFINITY
             };
+            // MP host reactivity: guest anchor also brakes / blocks.
+            for anchor in remotes.iter() {
+                    let rgap = distance_ahead(pos, forward, anchor.pos, profile.length);
+                    if rgap < gap {
+                        gap = rgap;
+                        ahead_speed = anchor.speed.max(0.0);
+                    }
+                }
             let (distance, wreck_speed) = wreck_gaps[car.slot];
             if distance < gap {
                 gap = distance;
@@ -1605,7 +1934,7 @@ impl TrafficWorld {
             });
             let plan_at = planned
                 .filter(|change| {
-                    exit_has_space(
+                    if !exit_has_space(
                         &self.lanes,
                         car,
                         change,
@@ -1613,7 +1942,23 @@ impl TrafficWorld {
                         speed,
                         &self.snapshots,
                         false,
-                    )
+                    ) {
+                        return false;
+                    }
+                    for anchor in remotes.iter() {
+                        if !exit_has_space(
+                            &self.lanes,
+                            car,
+                            change,
+                            anchor.pos,
+                            anchor.speed,
+                            &self.snapshots,
+                            false,
+                        ) {
+                            return false;
+                        }
+                    }
+                    true
                 })
                 .map(|change| change.route.at);
             if plan_at.is_none() {
@@ -1630,7 +1975,7 @@ impl TrafficWorld {
                 }
             }
             let exit_open = car.changing.as_ref().is_some_and(|change| {
-                exit_has_space(
+                if !exit_has_space(
                     &self.lanes,
                     car,
                     change,
@@ -1638,7 +1983,23 @@ impl TrafficWorld {
                     speed,
                     &self.snapshots,
                     true,
-                )
+                ) {
+                    return false;
+                }
+                for anchor in remotes.iter() {
+                    if !exit_has_space(
+                        &self.lanes,
+                        car,
+                        change,
+                        anchor.pos,
+                        anchor.speed,
+                        &self.snapshots,
+                        true,
+                    ) {
+                        return false;
+                    }
+                }
+                true
             });
             if car.changing.is_some() && !exit_open {
                 let stop_gap = (lane_len - car.s - CAR_LENGTH * 0.5).max(0.0) + 1.0;
@@ -1745,13 +2106,21 @@ impl TrafficWorld {
 
             let (pos, _) = car.lane(&self.lanes).sample(car.s);
             let away = horizontal_distance_squared(pos, player_pos);
+            // MP shared retention: within HIDE_RANGE of either host or any remote.
+            let min_remote_d2 = remotes.iter()
+                .map(|r| horizontal_distance_squared(pos, r.pos))
+                .fold(f32::INFINITY, f32::min);
+            let _shared_away = away.min(min_remote_d2);
             // Görülmüş = render mesafesi içinde ya da kamerada: 260-500m ölü bölgesi kalkar,
             // birleşen kolların akışı yaşar (6sn kuralı aynen durur).
-            let seen = away < DRAW_RANGE.powi(2)
+            let mut seen = away < DRAW_RANGE.powi(2)
                 || camera.intersects_sphere(
                     world_position(pos, player_pos) + Vec3::Y * 0.8,
                     SPAWN_RADIUS,
                 );
+            if self.mp_mode == 1 && min_remote_d2 < DRAW_RANGE.powi(2) {
+                seen = true;
+            }
             car.unseen_for = if seen { 0.0 } else { car.unseen_for + dt };
             car.stopped_for = if car.speed < 0.25 {
                 car.stopped_for + dt
@@ -1762,7 +2131,7 @@ impl TrafficWorld {
             // last_gap'e bakılmaz (rezervasyon/stop mantığı gap'i küçültebilir);
             // yalnız geometrik koridordaki gerçek araç/vrak/oyuncu sıfırlar.
             let (_, dir) = car.lane(&self.lanes).sample(car.s);
-            let real_blocker = has_real_blocker(
+            let mut real_blocker = has_real_blocker(
                 &self.snapshots,
                 car.slot,
                 pos,
@@ -1770,6 +2139,14 @@ impl TrafficWorld {
                 player_pos,
                 profile.length,
             );
+            if !real_blocker {
+                for anchor in remotes.iter() {
+                    if has_real_blocker(&self.snapshots, car.slot, pos, dir, anchor.pos, profile.length) {
+                        real_blocker = true;
+                        break;
+                    }
+                }
+            }
             if car.speed < 0.5 && !real_blocker {
                 car.watchdog_stuck += dt;
             } else {
@@ -1806,6 +2183,11 @@ impl TrafficWorld {
             }
             let (position, direction) = car.pose(&self.lanes, 0.0);
             let away = horizontal_distance_squared(position, player_pos);
+            // MP shared retention: nearest remote distance.
+            let remote_near: f32 = remotes.iter()
+                .map(|r| horizontal_distance_squared(position, r.pos))
+                .fold(f32::INFINITY, f32::min);
+            let shared_away = away.min(remote_near);
             let hidden = !camera.intersects_sphere(
                 world_position(position, player_pos) + Vec3::Y * 0.8,
                 SPAWN_RADIUS,
@@ -1852,12 +2234,12 @@ impl TrafficWorld {
             let reversed = speed > 8.0
                 && away > 60.0_f32.powi(2)
                 && flow.x * heading_sin + flow.z * heading_cos < ONCOMING_DOT - 0.25;
-            !(away > HIDE_RANGE.powi(2)
+            !(shared_away > HIDE_RANGE.powi(2)
                 // JS: kapalı şeritteki araç (turn'e girmediyse) anında düşer, yenisi açık şeritte doğar.
                 || lane_closed
                 // Yoğunluk düşen fazla araçlar yalnız RETIRE_RANGE (300 m) ötesinde kaldırılır (görsel şart yok)
-                || (car.slot >= count && away > 300.0_f32.powi(2))
-                || car.unseen_for > 6.0
+                || (car.slot >= count && shared_away > 300.0_f32.powi(2))
+                || (car.unseen_for > 6.0 && remote_near > MP_REMOTE_RETAIN.powi(2))
                 || (deadlock && hidden && away > 12.0_f32.powi(2))
                 || (deadlock && car.stopped_for > 20.0 && away > 25.0_f32.powi(2))
                 // Çıkmaz şerit sonu: devamı/planı yok, 3 m kaldı, uzakta -> sil
@@ -1892,13 +2274,63 @@ impl TrafficWorld {
             let active = self.cars.iter().filter(|car| car.slot < self.count).count();
             let hungry = (active as f32) < self.count as f32 * 0.75;
             let slot = (0..self.count).find(|&slot| self.cars.iter().all(|car| car.slot != slot));
-            let context = SpawnContext {
-                position: player_pos,
-                heading,
-                camera: Some(camera),
-                speed,
+            let spawned = if split_mode {
+                match slot {
+                    Some(s) if s % 2 == 1 => {
+                        // Odd slots spawn around the split guest anchor.
+                        let anchor = remotes
+                            .iter()
+                            .filter(|r| horizontal_distance_squared(r.pos, player_pos) > MP_SPLIT_DISTANCE * MP_SPLIT_DISTANCE)
+                            .min_by(|a, b| horizontal_distance_squared(a.pos, player_pos).total_cmp(&horizontal_distance_squared(b.pos, player_pos)))
+                            .or_else(|| remotes.first());
+                        if let Some(a) = anchor {
+                            let context = SpawnContext {
+                                position: a.pos,
+                                heading: a.heading,
+                                camera: None,
+                                speed: a.speed,
+                            };
+                            let ok = self.spawn(s, &context);
+                            if ok {
+                                // Veto pop-in within 75 m of the guest.
+                                if let Some(car) = self.cars.iter().find(|c| c.slot == s) {
+                                    let (p, _) = car.pose(&self.lanes, 0.0);
+                                    if horizontal_distance_squared(p, a.pos) < MP_GUEST_SPAWN_EXCLUSION.powi(2) {
+                                        self.cars.retain(|c| c.slot != s);
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    Some(s) => {
+                        let context = SpawnContext {
+                            position: player_pos,
+                            heading,
+                            camera: Some(camera),
+                            speed,
+                        };
+                        self.spawn(s, &context)
+                    }
+                    None => false,
+                }
+            } else {
+                let context = SpawnContext {
+                    position: player_pos,
+                    heading,
+                    camera: Some(camera),
+                    speed,
+                };
+                slot.is_some_and(|slot| self.spawn(slot, &context))
             };
-            let spawned = slot.is_some_and(|slot| self.spawn(slot, &context));
             self.spawn_delay = match (spawned, hungry) {
                 (true, true) => 0.12,
                 (true, false) => 0.32,
@@ -1919,7 +2351,14 @@ impl TrafficWorld {
     ) {
         out_instances.clear();
         out_ranges.clear();
-        if !self.enabled || self.count == 0 || self.profiles.is_empty() || self.cars.is_empty() {
+        if self.profiles.is_empty() {
+            return;
+        }
+        if self.mp_mode == 2 {
+            self.build_guest_instances(player_native_pos, out_instances, out_ranges);
+            return;
+        }
+        if !self.enabled || self.count == 0 || self.cars.is_empty() {
             return;
         }
         let mut by_model: Vec<Vec<&TrafficCar>> = vec![Vec::new(); self.profiles.len()];
@@ -1958,6 +2397,56 @@ impl TrafficWorld {
                         c.color[1],
                         c.color[2],
                         if c.braking { 1.0 } else { 0.0 },
+                    ],
+                });
+            }
+            let count = out_instances.len() as u32 - start;
+            out_ranges.push((model_idx, start, count));
+        }
+    }
+
+    /// Guest render path (mp_mode == 2): matrices directly from `guest_cars`.
+    /// Roll convention matches host: `ROLL_SIGN = -1` for lane cars,
+    /// `0` for wrecks (host already exported the final pose).
+    pub fn build_guest_instances(
+        &self,
+        player_native_pos: Vec3,
+        out_instances: &mut Vec<TrafficInstance>,
+        out_ranges: &mut Vec<(usize, u32, u32)>,
+    ) {
+        let mut by_model: Vec<Vec<&GuestCar>> = vec![Vec::new(); self.profiles.len()];
+        for g in &self.guest_cars {
+            if g.model_idx >= self.profiles.len() {
+                continue;
+            }
+            if horizontal_distance_squared(g.pos, player_native_pos) > DRAW_RANGE.powi(2) {
+                continue;
+            }
+            by_model[g.model_idx].push(g);
+        }
+        for (model_idx, list) in by_model.into_iter().enumerate() {
+            if list.is_empty() {
+                continue;
+            }
+            let start = out_instances.len() as u32;
+            for g in list {
+                let world = world_position(g.pos, player_native_pos) + Vec3::Y * 0.025;
+                let roll_sign = if g.is_wreck { 0.0 } else { -1.0 };
+                let mat = Mat4::from_translation(world)
+                    * Mat4::from_rotation_y(g.yaw)
+                    * Mat4::from_rotation_x(g.pitch)
+                    * Mat4::from_rotation_z(roll_sign * g.roll);
+                let cols = mat.to_cols_array_2d();
+                out_instances.push(TrafficInstance {
+                    col0: cols[0],
+                    col1: cols[1],
+                    col2: cols[2],
+                    col3: cols[3],
+                    color_brake: [
+                        g.color[0],
+                        g.color[1],
+                        g.color[2],
+                        if g.braking { 1.0 } else { 0.0 },
                     ],
                 });
             }
@@ -2526,6 +3015,7 @@ mod tests {
             wreck: None,
             last_turn_entry: -0.01,
             spawn: 1,
+            spawn_gen: 1,
         };
         let player = Vec3::new(50.0, 0.0, 30.0);
         let blocker = CarSnapshot {
@@ -2580,6 +3070,7 @@ mod tests {
             wreck: None,
             last_turn_entry: -0.01,
             spawn: 1,
+            spawn_gen: 1,
         });
         let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
         for _ in 0..100 {
@@ -2627,6 +3118,7 @@ mod tests {
             wreck: None,
             last_turn_entry: 89.99,
             spawn: 1,
+            spawn_gen: 1,
         });
         let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
         for _ in 0..80 {
@@ -2693,6 +3185,7 @@ mod tests {
             model_idx: 0,
             color: [1.0; 3],
             braking: false,
+            spawn_gen: 1,
             unseen_for: 0.0,
             stopped_for: 0.0,
             watchdog_stuck: 0.0,
@@ -3604,6 +4097,218 @@ mod tests {
         assert!(
             car.planned.is_none(),
             "yakın-görünür hayalette önce şerit hedefi iptal edilmeli"
+        );
+    }
+
+    /// Phase 3 (1): spawn_gen increments per slot + snapshot/guest round-trip
+    /// preserves pose/roll/color/flags without double-inverting roll.
+    #[test]
+    fn mp_spawn_gen_and_snapshot_roundtrip_preserves_roll() {
+        let mut world = TrafficWorld::new();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.lanes.push(TrafficLane {
+            id: 1,
+            part: 0,
+            speed_mps: 30.0,
+            points: vec![Vec3::NEG_Z * 320.0, Vec3::Z * 700.0],
+            cum_dist: vec![0.0, 1020.0],
+            edges: Vec::new(),
+            total_len: 1020.0,
+            changes: Vec::new(),
+            role: 0,
+            priority: 0,
+            next: Vec::new(),
+            turns: Vec::new(),
+            roll: RefCell::new(Vec::new()),
+        });
+        let mk_ctx = |pos: Vec3| SpawnContext { position: pos, heading: 0.0, camera: None, speed: 0.0 };
+        // Seed grid with one candidate so spawn always succeeds.
+        let position = Vec3::new(0.0, 0.0, 100.0);
+        world.spawn_grid.entry((cell(position.x), cell(position.z))).or_default().push(SpawnPoint {
+            lane_idx: 0, at: 420.0, position, direction: Vec3::Z,
+        });
+        assert!(world.spawn(3, &mk_ctx(Vec3::ZERO)));
+        let g0 = world.cars.iter().find(|c| c.slot == 3).unwrap().spawn_gen;
+        // Respawn same slot: new (slot, spawn_gen) pair.
+        world.cars.retain(|c| c.slot != 3);
+        world.spawn_grid.entry((cell(position.x), cell(position.z))).or_default().push(SpawnPoint {
+            lane_idx: 0, at: 430.0, position, direction: Vec3::Z,
+        });
+        assert!(world.spawn(3, &mk_ctx(Vec3::ZERO)));
+        let g1 = world.cars.iter().find(|c| c.slot == 3).unwrap().spawn_gen;
+        assert_ne!(g0, g1, "respawn must bump spawn_gen");
+        assert_eq!(g1, g0.wrapping_add(1));
+        // Tweak known color/braking for round-trip checks.
+        {
+            let car = world.cars.iter_mut().find(|c| c.slot == 3).unwrap();
+            car.color = [0.2, 0.4, 0.6];
+            car.braking = true;
+        }
+        world.count = 8;
+        world.enabled = true;
+        let ground = |_: Vec3| 0.0f32;
+        let snap = world.export_snapshot(&ground);
+        assert_eq!(snap.len() % MP_SNAPSHOT_STRIDE, 0);
+        assert!(!snap.is_empty());
+        // Find our slot in the snapshot.
+        let idx = snap.chunks_exact(MP_SNAPSHOT_STRIDE).position(|c| c[0] as usize == 3).expect("slot 3 exported");
+        let c = &snap[idx * MP_SNAPSHOT_STRIDE..(idx + 1) * MP_SNAPSHOT_STRIDE];
+        assert_eq!(c[1] as u16, g1);
+        assert!((c[3] - 0.2).abs() < 1e-6 && (c[4] - 0.4).abs() < 1e-6 && (c[5] - 0.6).abs() < 1e-6);
+        assert_eq!(c[6] as u8 & 1, 1, "braking flag must survive");
+        // Guest ingest + guest instance build must match host instance build (no double roll).
+        let snap_copy = snap.clone();
+        let c_roll = c[12];
+        let c_slot_ok = c[0];
+        let _ = (c_roll, c_slot_ok);
+        let mut guest = TrafficWorld::new();
+        guest.profiles.push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        guest.lanes.push(TrafficLane {
+            id: 1,
+            part: 0,
+            speed_mps: 30.0,
+            points: vec![Vec3::NEG_Z * 320.0, Vec3::Z * 700.0],
+            cum_dist: vec![0.0, 1020.0],
+            edges: Vec::new(),
+            total_len: 1020.0,
+            changes: Vec::new(),
+            role: 0,
+            priority: 0,
+            next: Vec::new(),
+            turns: Vec::new(),
+            roll: RefCell::new(Vec::new()),
+        });
+        guest.mp_mode = 2;
+        guest.set_guest_state(&snap_copy);
+        assert_eq!(guest.guest_cars.len(), 1);
+        let g = &guest.guest_cars[0];
+        assert_eq!(g.slot, 3);
+        assert_eq!(g.spawn_gen, g1);
+        assert!((g.roll - c[12]).abs() < 1e-6, "roll must round-trip exactly");
+        let mut host_inst = Vec::new();
+        let mut host_rng = Vec::new();
+        world.build_instances(Vec3::new(0.0, 0.0, 100.0), &ground, &mut host_inst, &mut host_rng);
+        let mut guest_inst = Vec::new();
+        let mut guest_rng = Vec::new();
+        guest.build_guest_instances(Vec3::new(0.0, 0.0, 100.0), &mut guest_inst, &mut guest_rng);
+        assert_eq!(host_inst.len(), 1);
+        assert_eq!(guest_inst.len(), 1);
+        for k in 0..4 {
+            for j in 0..4 {
+                let a = [host_inst[0].col0, host_inst[0].col1, host_inst[0].col2, host_inst[0].col3][k][j];
+                let b = [guest_inst[0].col0, guest_inst[0].col1, guest_inst[0].col2, guest_inst[0].col3][k][j];
+                assert!((a - b).abs() < 1e-4, "instance col{k}[{j}] mismatch {a} vs {b}");
+            }
+        }
+    }
+
+    /// Phase 3 (2): dual-anchor retention keeps a car near the remote player
+    /// (>1000 m from host) alive instead of culling by host HIDE_RANGE.
+    #[test]
+    fn mp_dual_anchor_retention_keeps_remote_near_car() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"points":[[0,0,0],[0,0,3000]]}]}"#;
+        world.load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#).unwrap();
+        world.profiles.push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 2;
+        world.enabled = true;
+        world.mp_mode = 1;
+        let host = Vec3::ZERO;
+        let remote = Vec3::new(1500.0, 0.0, 0.0);
+        world.set_remote_anchors(vec![RemoteAnchor { pos: remote, heading: 0.0, speed: 10.0 }]);
+        // Car at x=1500 (near remote, 1500 m from host > HIDE_RANGE=740).
+        let mut car = test_car(0, 0, 1500.0);
+        // Force pose near remote: lane is along +z at x=0, so override by
+        // placing car s such that position is (0,0,1500)? That is still
+        // 1500m from host but 1500m in x from remote. Instead move remote
+        // onto the lane: remote at (0,0,1500).
+        let remote = Vec3::new(0.0, 0.0, 1500.0);
+        world.set_remote_anchors(vec![RemoteAnchor { pos: remote, heading: 0.0, speed: 10.0 }]);
+        car.s = 1500.0;
+        car.unseen_for = 7.0; // would cull by host unseen>6s ...
+        car.stopped_for = 0.0;
+        world.cars.push(car);
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        world.step_traffic(host, 0.0, 0.0, &camera);
+        assert!(
+            world.cars.iter().any(|c| c.slot == 0),
+            "remote-near car must survive host HIDE_RANGE/unseen cull"
+        );
+        // Sanity: same car with no remote anchor gets culled by HIDE_RANGE.
+        let mut solo = TrafficWorld::new();
+        solo.load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#).unwrap();
+        solo.profiles.push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        solo.count = 2;
+        solo.enabled = true;
+        let mut car = test_car(0, 0, 1500.0);
+        car.s = 1500.0;
+        car.unseen_for = 7.0;
+        solo.cars.push(car);
+        solo.step_traffic(host, 0.0, 0.0, &camera);
+        // Note: culled slot may respawn elsewhere; assert the far car itself is gone.
+        assert!(
+            solo.cars.iter().all(|c| (c.s - 1500.0).abs() > 100.0),
+            "without remote anchor the far car must be culled (found {:?})",
+            solo.cars.iter().map(|c| (c.slot, c.s)).collect::<Vec<_>>()
+        );
+    }
+
+    /// Phase 3 (3): guest impact capture -> take_traffic_hits (closing<=45)
+    /// and host apply_remote_traffic_hit wakes a wreck only on spawn_gen match.
+    #[test]
+    fn mp_guest_hit_capture_and_remote_apply_match_spawn_gen() {
+        use crate::traffic_wreck::TrafficImpact;
+        // Guest side: one guest car at origin.
+        let mut guest = TrafficWorld::new();
+        guest.profiles.push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        guest.mp_mode = 2;
+        guest.guest_cars.push(GuestCar {
+            slot: 5, spawn_gen: 7, model_idx: 0, color: [1.0; 3],
+            braking: false, is_wreck: false,
+            pos: Vec3::ZERO, yaw: 0.0, pitch: 0.0, roll: 0.0,
+            vel: Vec2::ZERO,
+        });
+        let impacts = vec![TrafficImpact {
+            closing: 80.0, // excessive: must clamp to 45
+            position: Vec3::new(1.0, 0.0, 0.0),
+            normal: Vec2::new(1.0, 0.0),
+        }];
+        guest.apply_impacts(&impacts, 1740.0, &[]);
+        let hits = guest.take_guest_hits();
+        assert_eq!(hits.len(), MP_HIT_STRIDE);
+        assert_eq!(hits[0] as u32, 5);
+        assert_eq!(hits[1] as u16, 7);
+        assert!(hits[2] <= 45.0 + 1e-6 && hits[2] > 0.5, "closing must clamp to <=45");
+        // Drained.
+        assert!(guest.take_guest_hits().is_empty());
+        // Host side: matching car wrecks, mismatched spawn_gen ignored.
+        let mut host = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"points":[[0,0,0],[0,0,600]]}]}"#;
+        host.load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#).unwrap();
+        host.profiles.push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        host.count = 6;
+        host.enabled = true;
+        let mut car = test_car(5, 0, 100.0);
+        car.spawn_gen = 7;
+        host.cars.push(car);
+        host.apply_remote_hit(5, 7, 80.0, Vec3::new(0.0, 0.0, 100.0), Vec2::new(1.0, 0.0));
+        let wrecked = host.cars.iter().find(|c| c.slot == 5).unwrap();
+        assert!(wrecked.wreck.is_some(), "matching spawn_gen must wake a wreck");
+        // Stale generation: no wreck.
+        let mut host2 = TrafficWorld::new();
+        host2.load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#).unwrap();
+        host2.profiles.push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        host2.count = 6;
+        host2.enabled = true;
+        let mut car = test_car(5, 0, 100.0);
+        car.spawn_gen = 8;
+        host2.cars.push(car);
+        host2.apply_remote_hit(5, 7, 10.0, Vec3::new(0.0, 0.0, 100.0), Vec2::new(1.0, 0.0));
+        assert!(
+            host2.cars.iter().find(|c| c.slot == 5).unwrap().wreck.is_none(),
+            "stale spawn_gen must not wreck"
         );
     }
 }

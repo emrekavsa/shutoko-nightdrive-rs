@@ -24,6 +24,17 @@ const TELEPORT_DY = 12;
 const EMPTY_REMOTES = new Float32Array(0);
 const CONNECT_TIMEOUT_MS = 8000;
 const HANDSHAKE_TIMEOUT_MS = 8000;
+const TRAFFIC_SEND_INTERVAL_MS = 66; // ~15 Hz nominal
+const TRAFFIC_SEND_INTERVAL_CONGESTED_MS = 100; // back off when socket backs up
+const TRAFFIC_INTERP_DELAY_DEFAULT_MS = 120; // ~2 ticks at 15 Hz so renderTime sits between snapshots
+const TRAFFIC_INTERP_DELAY_MIN_MS = 90;
+const TRAFFIC_INTERP_DELAY_MAX_MS = 180;
+const TRAFFIC_STALE_TIMEOUT_MS = 3000;
+const TRAFFIC_DEAD_RECKON_MS = 220;
+const TRAFFIC_MAX_CARS = 32;
+const TRAFFIC_SAMPLE_CAP = 12;
+const TRAFFIC_HIT_COOLDOWN_MS = 120;
+const TRAFFIC_TELEPORT_DIST_SQ = 30 * 30;
 
 export function sanitizePlayerName(raw) {
   const cleaned = String(raw ?? "")
@@ -56,6 +67,7 @@ export class MultiplayerClient {
     this.selfId = 0;
     this.hostId = 0;
     this.rttMs = 0;
+    this.settings = null;
     this.peersMeta = new Map(); // id -> { id, name, color }
     this.buffers = new Map(); // id -> Array<{ t, x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags }>
     this.peerClocks = new Map(); // id -> { lastRaw, unwrapped, lastSeq, offsetMs, hasSeq }
@@ -76,6 +88,15 @@ export class MultiplayerClient {
     this._sendView = new DataView(this._sendBuf);
     this._connectPromise = null;
     this._url = null;
+    this.trafficBuffers = new Map(); // slot -> Array<{ t, x, y, z, yaw, pitch, roll, vx, vz, modelIdx, r, g, b, flags, spawnGen }>
+    this._trafficClock = null; // { lastRaw, unwrapped, lastSeq, offsetMs, init, lastArrival, lastUnwrapped }
+    this._trafficJitterMs = 4;
+    this._trafficInterpDelayMs = TRAFFIC_INTERP_DELAY_DEFAULT_MS;
+    this._trafficSeq = 0;
+    this._lastTrafficSendAt = -100000;
+    this._lastTrafficRecvAt = 0;
+    this._trafficHitCooldowns = new Map(); // slot -> last send performance.now()
+    this.onTrafficHit = null;
     if (typeof document !== "undefined" && document.addEventListener) {
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) this._resetAfterBackground();
@@ -92,6 +113,9 @@ export class MultiplayerClient {
     }
     this.corrections.clear();
     this.interpDelayMs = INTERP_DELAY_DEFAULT_MS;
+    for (const [, buf] of this.trafficBuffers) {
+      if (buf.length > BACKGROUND_TRIM_KEEP) buf.splice(0, buf.length - BACKGROUND_TRIM_KEEP);
+    }
   }
 
   connect(url = "ws://127.0.0.1:8782") {
@@ -156,6 +180,7 @@ export class MultiplayerClient {
           this.roomCode = null;
           this.selfId = 0;
           this.hostId = 0;
+          this.settings = null;
           if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
           this._clearPeerState();
           this.peersMeta.clear();
@@ -181,12 +206,22 @@ export class MultiplayerClient {
     return pending;
   }
 
+  _clearTrafficState() {
+    this.trafficBuffers.clear();
+    this._trafficClock = null;
+    this._trafficJitterMs = 4;
+    this._trafficInterpDelayMs = TRAFFIC_INTERP_DELAY_DEFAULT_MS;
+    this._lastTrafficRecvAt = 0;
+    this._trafficHitCooldowns.clear();
+  }
+
   _clearPeerState() {
     this.buffers.clear();
     this.peerClocks.clear();
     this.corrections.clear();
     this.interpDelayMs = INTERP_DELAY_DEFAULT_MS;
     this._jitterMs = 4;
+    this._clearTrafficState();
   }
 
   _cancelReconnect() {
@@ -293,6 +328,147 @@ export class MultiplayerClient {
     }
   }
 
+  updateRoomSettings(partial) {
+    if (this.ws?.readyState !== WebSocket.OPEN || !this.roomCode || this.selfId !== this.hostId) return;
+    if (!partial || typeof partial !== "object") return;
+    this.ws.send(JSON.stringify({ type: "room_settings", settings: partial }));
+  }
+
+  // Host -> relay 15 Hz traffic snapshot encoder. flat15 stride 15:
+  // [slot, spawnGen, modelIdx, r, g, b, flags, x, y, z, yaw, pitch, roll, vx, vz]
+  sendTrafficSnapshot(now, flat15) {
+    if (this.ws?.readyState !== WebSocket.OPEN || !this.roomCode || this.selfId !== this.hostId) return;
+    if (!flat15 || flat15.length < 15) {
+      // Still send an empty snapshot so guests clear despawned cars? Throttle it.
+      if (flat15 == null) return;
+      if (flat15.length !== 0) return;
+    }
+    const congested = typeof this.ws.bufferedAmount === "number" && this.ws.bufferedAmount > SEND_CONGESTION_BYTES;
+    const interval = congested ? TRAFFIC_SEND_INTERVAL_CONGESTED_MS : TRAFFIC_SEND_INTERVAL_MS;
+    if (now - this._lastTrafficSendAt < interval) return;
+    this._lastTrafficSendAt = now;
+    const n = Math.min(TRAFFIC_MAX_CARS, Math.floor(flat15.length / 15));
+    const buf = new ArrayBuffer(8 + n * 32);
+    const v = new DataView(buf);
+    this._trafficSeq = (this._trafficSeq + 1) & 0xffff;
+    v.setUint8(0, 3);
+    v.setUint8(1, n);
+    v.setUint16(2, this._trafficSeq, true);
+    v.setUint32(4, now >>> 0, true);
+    for (let i = 0; i < n; i++) {
+      const s = i * 15;
+      const base = 8 + i * 32;
+      v.setUint8(base + 0, flat15[s + 0] & 0xff);
+      v.setUint8(base + 1, flat15[s + 2] & 0xff);
+      v.setUint8(base + 2, Math.max(0, Math.min(255, Math.round(flat15[s + 3] * 255))));
+      v.setUint8(base + 3, Math.max(0, Math.min(255, Math.round(flat15[s + 4] * 255))));
+      v.setUint8(base + 4, Math.max(0, Math.min(255, Math.round(flat15[s + 5] * 255))));
+      v.setUint8(base + 5, flat15[s + 6] & 0xff);
+      v.setUint16(base + 6, (flat15[s + 1] >>> 0) & 0xffff, true);
+      v.setFloat32(base + 8, flat15[s + 7], true);
+      v.setFloat32(base + 12, flat15[s + 8], true);
+      v.setFloat32(base + 16, flat15[s + 9], true);
+      v.setFloat32(base + 20, flat15[s + 10], true);
+      v.setInt16(base + 24, Math.max(-32767, Math.min(32767, Math.round(flat15[s + 11] * 10000))), true);
+      v.setInt16(base + 26, Math.max(-32767, Math.min(32767, Math.round(flat15[s + 12] * 10000))), true);
+      v.setInt16(base + 28, Math.max(-32767, Math.min(32767, Math.round(flat15[s + 13] * 100))), true);
+      v.setInt16(base + 30, Math.max(-32767, Math.min(32767, Math.round(flat15[s + 14] * 100))), true);
+    }
+    this.ws.send(buf);
+  }
+
+  // Guest 15 Hz -> 60+ FPS smooth interpolation. Returns Float32Array stride 15:
+  // [slot, spawnGen, modelIdx, r, g, b, flags, x, y, z, yaw, pitch, roll, vx, vz]
+  sampleTrafficArray(now) {
+    if (this.trafficBuffers.size === 0) return EMPTY_REMOTES;
+    if (now - this._lastTrafficRecvAt > TRAFFIC_STALE_TIMEOUT_MS) return EMPTY_REMOTES;
+    const renderTime = now - this._trafficInterpDelayMs;
+    // Collect visible samples first (dead-reckoning cutoff may drop some).
+    const rows = [];
+    for (const [slot, buf] of this.trafficBuffers) {
+      if (buf.length === 0) continue;
+      const latest = buf[buf.length - 1];
+      while (buf.length >= 2 && buf[1].t <= renderTime) buf.shift();
+      let x, y, z, yaw, pitch, roll, vx, vz, modelIdx, r, g, b, flags, spawnGen;
+      if (buf.length >= 2 && buf[0].t <= renderTime && buf[1].t >= renderTime) {
+        const a = buf[0], c = buf[1];
+        const span = Math.max(1e-6, c.t - a.t);
+        const t = (renderTime - a.t) / span;
+        const lerp = (u, w) => u + (w - u) * t;
+        x = lerp(a.x, c.x);
+        y = lerp(a.y, c.y);
+        z = lerp(a.z, c.z);
+        yaw = lerpAngle(a.yaw, c.yaw, t);
+        pitch = lerp(a.pitch, c.pitch);
+        roll = lerp(a.roll, c.roll);
+        vx = lerp(a.vx, c.vx);
+        vz = lerp(a.vz, c.vz);
+        modelIdx = c.modelIdx; r = c.r; g = c.g; b = c.b; flags = c.flags; spawnGen = c.spawnGen;
+      } else if (buf.length >= 2 && renderTime < buf[0].t) {
+        const a = buf[0];
+        x = a.x; y = a.y; z = a.z; yaw = a.yaw; pitch = a.pitch; roll = a.roll;
+        vx = a.vx; vz = a.vz;
+        modelIdx = a.modelIdx; r = a.r; g = a.g; b = a.b; flags = a.flags; spawnGen = a.spawnGen;
+      } else {
+        const dt = (renderTime - latest.t) / 1000;
+        if (dt < 0) {
+          x = latest.x; y = latest.y; z = latest.z; yaw = latest.yaw;
+          pitch = latest.pitch; roll = latest.roll; vx = latest.vx; vz = latest.vz;
+        } else {
+          if (dt * 1000 > TRAFFIC_DEAD_RECKON_MS) continue;
+          x = latest.x + latest.vx * dt;
+          z = latest.z + latest.vz * dt;
+          y = latest.y; yaw = latest.yaw; pitch = latest.pitch; roll = latest.roll;
+          vx = latest.vx; vz = latest.vz;
+        }
+        modelIdx = latest.modelIdx; r = latest.r; g = latest.g; b = latest.b;
+        flags = latest.flags; spawnGen = latest.spawnGen;
+      }
+      rows.push({ slot, spawnGen, modelIdx, r, g, b, flags, x, y, z, yaw, pitch, roll, vx, vz });
+    }
+    if (rows.length === 0) return EMPTY_REMOTES;
+    const out = new Float32Array(rows.length * 15);
+    let o = 0;
+    for (const row of rows) {
+      out[o++] = row.slot; out[o++] = row.spawnGen; out[o++] = row.modelIdx;
+      out[o++] = row.r; out[o++] = row.g; out[o++] = row.b;
+      out[o++] = row.flags; out[o++] = row.x; out[o++] = row.y; out[o++] = row.z;
+      out[o++] = row.yaw; out[o++] = row.pitch; out[o++] = row.roll;
+      out[o++] = row.vx; out[o++] = row.vz;
+    }
+    return out;
+  }
+
+  // Guest -> host traffic hit sender. flat8 stride 8:
+  // [slot, spawnGen, closing, hitX, hitY, hitZ, nx, nz]
+  sendTrafficHits(flat8) {
+    if (!flat8 || flat8.length < 8) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.roomCode || this.selfId === this.hostId) return;
+    const now = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+    const count = Math.floor(flat8.length / 8);
+    for (let i = 0; i < count; i++) {
+      const s = i * 8;
+      const slot = flat8[s + 0] & 0xff;
+      const last = this._trafficHitCooldowns.get(slot);
+      if (last !== undefined && now - last < TRAFFIC_HIT_COOLDOWN_MS) continue;
+      this._trafficHitCooldowns.set(slot, now);
+      const spawnGen = (flat8[s + 1] >>> 0) & 0xffff;
+      const closing = Math.max(0, Math.min(45, flat8[s + 2]));
+      const buf = new ArrayBuffer(24);
+      const v = new DataView(buf);
+      v.setUint8(0, 4);
+      v.setUint8(1, slot);
+      v.setUint16(2, spawnGen, true);
+      v.setFloat32(4, closing, true);
+      v.setFloat32(8, flat8[s + 3], true);
+      v.setFloat32(12, flat8[s + 4], true);
+      v.setFloat32(16, flat8[s + 5], true);
+      v.setInt16(20, Math.max(-32767, Math.min(32767, Math.round(flat8[s + 6] * 10000))), true);
+      v.setInt16(22, Math.max(-32767, Math.min(32767, Math.round(flat8[s + 7] * 10000))), true);
+      this.ws.send(buf);
+    }
+  }
+
   requestSpawn(spots, region) {
     if (!this.roomCode || this.ws?.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Oda bağlantısı kesildi."));
     this._cancelSpawn?.();
@@ -335,6 +511,7 @@ export class MultiplayerClient {
     this.roomCode = null;
     this.selfId = 0;
     this.hostId = 0;
+    this.settings = null;
     this._clearPeerState();
     this.peersMeta.clear();
     joinReject?.("Odadan ayrıldın.");
@@ -347,6 +524,7 @@ export class MultiplayerClient {
       roomCode: this.roomCode,
       selfId: this.selfId,
       hostId: this.hostId,
+      settings: this.settings,
       isHost: this.roomCode != null && this.selfId === this.hostId,
       peerCount: this.peersMeta.size,
       rttMs: Math.round(this.rttMs),
@@ -462,11 +640,128 @@ export class MultiplayerClient {
     return out;
   }
 
+  _handleTrafficSnapshot(data) {
+    if (this.selfId === this.hostId) return;
+    if (data.byteLength < 8) return;
+    const v = new DataView(data);
+    if (v.getUint8(0) !== 3) return;
+    const n = v.getUint8(1);
+    if (n > TRAFFIC_MAX_CARS || data.byteLength !== 8 + n * 32) return;
+    const seq = v.getUint16(2, true);
+    const rawMs = v.getUint32(4, true);
+    const arrival = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+    let clk = this._trafficClock;
+    if (!clk) {
+      clk = { lastRaw: rawMs, unwrapped: rawMs, lastSeq: (seq - 1) & 0xffff, offsetMs: 0, init: false, lastArrival: 0, lastUnwrapped: 0 };
+      this._trafficClock = clk;
+    }
+    const seqFwd = (seq - clk.lastSeq) & 0xffff;
+    if (seqFwd === 0) return;
+    if (seqFwd > 0x8000) return;
+    clk.lastSeq = seq;
+    let dRaw = rawMs - clk.lastRaw;
+    if (dRaw < -0x80000000) dRaw += 0x100000000;
+    else if (dRaw > 0x80000000) dRaw -= 0x100000000;
+    if (clk.init && dRaw >= 0 && dRaw < 60000) clk.unwrapped += dRaw;
+    else if (!clk.init) clk.unwrapped = rawMs;
+    clk.lastRaw = rawMs;
+    const rawOffset = arrival - clk.unwrapped;
+    if (!clk.init) { clk.offsetMs = rawOffset; clk.init = true; }
+    else if (rawOffset < clk.offsetMs) clk.offsetMs = rawOffset;
+    else clk.offsetMs += Math.min(0.05, (rawOffset - clk.offsetMs) * 0.002);
+    if (clk.lastArrival > 0) {
+      const dSend = clk.unwrapped - clk.lastUnwrapped;
+      const dArr = arrival - clk.lastArrival;
+      if (dSend >= 0 && dSend < 1000 && dArr >= 0 && dArr < 1000) {
+        const dev = Math.abs(dArr - dSend);
+        this._trafficJitterMs += (dev - this._trafficJitterMs) / 16;
+      }
+    }
+    clk.lastArrival = arrival;
+    clk.lastUnwrapped = clk.unwrapped;
+    let sampleT = clk.unwrapped + clk.offsetMs;
+    const target = Math.min(TRAFFIC_INTERP_DELAY_MAX_MS, Math.max(TRAFFIC_INTERP_DELAY_MIN_MS, 80 + this._trafficJitterMs * 3));
+    if (target > this._trafficInterpDelayMs) this._trafficInterpDelayMs = Math.min(target, this._trafficInterpDelayMs + 1.0);
+    else this._trafficInterpDelayMs = Math.max(target, this._trafficInterpDelayMs - 0.15);
+    this._lastTrafficRecvAt = arrival;
+    if (n === 0) {
+      this.trafficBuffers.clear();
+      return;
+    }
+    const present = new Set();
+    const samples = [];
+    for (let i = 0; i < n; i++) {
+      const base = 8 + i * 32;
+      const slot = v.getUint8(base + 0);
+      const modelIdx = v.getUint8(base + 1);
+      const r = v.getUint8(base + 2) / 255;
+      const g = v.getUint8(base + 3) / 255;
+      const b = v.getUint8(base + 4) / 255;
+      const flags = v.getUint8(base + 5);
+      const spawnGen = v.getUint16(base + 6, true);
+      const x = v.getFloat32(base + 8, true);
+      const y = v.getFloat32(base + 12, true);
+      const z = v.getFloat32(base + 16, true);
+      const yaw = v.getFloat32(base + 20, true);
+      const pitch = v.getInt16(base + 24, true) / 10000;
+      const roll = v.getInt16(base + 26, true) / 10000;
+      const vx = v.getInt16(base + 28, true) / 100;
+      const vz = v.getInt16(base + 30, true) / 100;
+      present.add(slot);
+      samples.push({ slot, spawnGen, modelIdx, r, g, b, flags, x, y, z, yaw, pitch, roll, vx, vz });
+    }
+    for (const slot of [...this.trafficBuffers.keys()]) {
+      if (!present.has(slot)) this.trafficBuffers.delete(slot);
+    }
+    for (const s of samples) {
+      let buf = this.trafficBuffers.get(s.slot);
+      const sample = { ...s, t: sampleT };
+      if (!buf) {
+        this.trafficBuffers.set(s.slot, [sample]);
+        continue;
+      }
+      const prev = buf[buf.length - 1];
+      if (prev && (prev.spawnGen !== sample.spawnGen ||
+          (sample.x - prev.x) * (sample.x - prev.x) +
+          (sample.y - prev.y) * (sample.y - prev.y) +
+          (sample.z - prev.z) * (sample.z - prev.z) > TRAFFIC_TELEPORT_DIST_SQ)) {
+        this.trafficBuffers.set(s.slot, [sample]);
+        continue;
+      }
+      if (prev && sample.t <= prev.t) sample.t = prev.t + 0.5;
+      buf.push(sample);
+      if (buf.length > TRAFFIC_SAMPLE_CAP) buf.shift();
+    }
+  }
+
   _handleMessage(data) {
     if (data instanceof ArrayBuffer) {
+      if (data.byteLength === 0) return;
+      const pktType = new Uint8Array(data)[0];
+      if (pktType === 4) {
+        if (this.selfId !== this.hostId || data.byteLength !== 24) return;
+        const hv = new DataView(data);
+        if (hv.getUint8(0) !== 4) return;
+        const hit = {
+          slot: hv.getUint8(1),
+          spawnGen: hv.getUint16(2, true),
+          closing: hv.getFloat32(4, true),
+          hitX: hv.getFloat32(8, true),
+          hitY: hv.getFloat32(12, true),
+          hitZ: hv.getFloat32(16, true),
+          nx: hv.getInt16(20, true) / 10000,
+          nz: hv.getInt16(22, true) / 10000,
+        };
+        this.onTrafficHit?.(hit);
+        return;
+      }
+      if (pktType === 3) {
+        this._handleTrafficSnapshot(data);
+        return;
+      }
+      if (pktType !== 1) return;
       if (data.byteLength !== PACKET_BYTES && data.byteLength !== PACKET_BYTES_V1) return;
       const v = new DataView(data);
-      if (v.getUint8(0) !== 1) return;
       const id = v.getUint16(1, true);
       if (id === this.selfId) return;
       const isV2 = data.byteLength === PACKET_BYTES;
@@ -587,6 +882,7 @@ export class MultiplayerClient {
       this.rttMs = performance.now() - msg.t;
       this.onRoomChange?.(this.status());
     } else if (msg.type === "joined") {
+      const wasHost = this.roomCode != null && this.selfId === this.hostId;
       this.roomCode = msg.code;
       this.selfId = msg.id;
       this.hostId = msg.hostId;
@@ -594,6 +890,10 @@ export class MultiplayerClient {
       this._clearPeerState();
       this.peersMeta.clear();
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
+      this.settings = msg.settings ? { ...msg.settings } : this.settings;
+      if (this._lastRoom && this.settings) this._lastRoom.settings = { ...this.settings };
+      const isHost = this.roomCode != null && this.selfId === this.hostId;
+      if (wasHost !== isHost) this._clearTrafficState();
       const st = { ...this.status(), settings: msg.settings };
       this._joinResolve?.(st);
       this.onRoomChange?.(st);
@@ -602,13 +902,25 @@ export class MultiplayerClient {
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
       this.onRoomChange?.(this.status());
     } else if (msg.type === "peer_left") {
+      const wasHost = this.roomCode != null && this.selfId === this.hostId;
       this.hostId = msg.hostId;
       this.buffers.delete(msg.id);
       this.peerClocks.delete(msg.id);
       this.corrections.delete(msg.id);
       this.peersMeta.clear();
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
+      if (msg.settings) {
+        this.settings = { ...msg.settings };
+        if (this._lastRoom) this._lastRoom.settings = { ...this.settings };
+      }
+      const isHost = this.roomCode != null && this.selfId === this.hostId;
+      if (wasHost !== isHost) this._clearTrafficState();
       this.onRoomChange?.(this.status());
+    } else if (msg.type === "room_settings") {
+      this.settings = msg.settings ? { ...msg.settings } : this.settings;
+      if (msg.hostId !== undefined && msg.hostId !== null) this.hostId = msg.hostId;
+      if (this._lastRoom && this.settings) this._lastRoom.settings = { ...this.settings };
+      this.onRoomChange?.({ ...this.status(), settingsChanged: true });
     } else if (msg.type === "peer_skin") {
       this.peersMeta.clear();
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
