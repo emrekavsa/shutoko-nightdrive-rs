@@ -1,14 +1,22 @@
-// Multiplayer WebSocket client + 65 ms smooth interpolation buffer.
-// Binary state packet (52 bytes):
+// Multiplayer WebSocket client + adaptive smooth interpolation buffer.
+// Binary pose packet v2 (58 bytes = v1 52 bytes + sender clock + sequence):
 // [0] u8 type=1 | [1..3) u16 peerId | [3..7) f32 x | [7..11) f32 y | [11..15) f32 z
 // [15..19) f32 yaw | [19..23) f32 speed | [23..27) f32 brake | [27..31) f32 steer
 // [31..35) f32 pitch | [35..39) f32 roll | [39..43) f32 r | [43..47) f32 g
-// [47..51) f32 b | [51] u8 flags  (total 52 bytes)
+// [47..51) f32 b | [51] u8 flags | [52..56) u32 senderMs (performance.now, wraps)
+// | [56..58) u16 seq  (total 58 bytes; 52-byte v1 still accepted for old clients)
 
-const INTERP_DELAY_MS = 65;
+const INTERP_DELAY_DEFAULT_MS = 65;
+const INTERP_DELAY_MIN_MS = 30;
+const INTERP_DELAY_MAX_MS = 120;
 const STALE_TIMEOUT_MS = 3000;
-const SEND_INTERVAL_MS = 33; // 30 Hz
-const PACKET_BYTES = 52;
+const SEND_INTERVAL_MS = 16; // 60 Hz nominal
+const SEND_INTERVAL_CONGESTED_MS = 33; // fall back to 30 Hz when the socket backs up
+const SEND_CONGESTION_BYTES = 8192; // ws.bufferedAmount above this => congested
+const PACKET_BYTES = 58; // v2 size
+const PACKET_BYTES_V1 = 52; // legacy size, still accepted on receive
+const RECONNECT_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
+const BACKGROUND_TRIM_KEEP = 1; // samples kept per peer when the tab returns
 // Respawn/ışınlanma: bundan uzak paketler yumuşatılmaz, anında atlanır.
 const TELEPORT_DIST_SQ = 30 * 30;
 const TELEPORT_DY = 12;
@@ -50,6 +58,15 @@ export class MultiplayerClient {
     this.rttMs = 0;
     this.peersMeta = new Map(); // id -> { id, name, color }
     this.buffers = new Map(); // id -> Array<{ t, x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags }>
+    this.peerClocks = new Map(); // id -> { lastRaw, unwrapped, lastSeq, offsetMs, hasSeq }
+    this.corrections = new Map(); // id -> { dx, dy, dz, t0 } dead-reckoning reconcile offset
+    this.interpDelayMs = INTERP_DELAY_DEFAULT_MS;
+    this._jitterMs = 4;
+    this.reconnecting = false;
+    this._lastRoom = null; // { mode: "create"|"join", code, name, skin, settings }
+    this._reconnectTimer = null;
+    this._reconnectAttempt = 0;
+    this._seq = (Math.random() * 65536) | 0;
     this.lastSendAt = 0;
     this.pingTimer = null;
     this.onRoomChange = null;
@@ -59,6 +76,22 @@ export class MultiplayerClient {
     this._sendView = new DataView(this._sendBuf);
     this._connectPromise = null;
     this._url = null;
+    if (typeof document !== "undefined" && document.addEventListener) {
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) this._resetAfterBackground();
+      });
+    }
+  }
+
+  // Sekme arka plandan dönünce: rAF durduğu için zaman damgaları sıçrar.
+  // Yayını ve tamponları sıfırla ki dönüşte eski örnekler ışınlanma üretmesin.
+  _resetAfterBackground() {
+    this.lastSendAt = 0;
+    for (const [id, buf] of this.buffers) {
+      if (buf.length > BACKGROUND_TRIM_KEEP) buf.splice(0, buf.length - BACKGROUND_TRIM_KEEP);
+    }
+    this.corrections.clear();
+    this.interpDelayMs = INTERP_DELAY_DEFAULT_MS;
   }
 
   connect(url = "ws://127.0.0.1:8782") {
@@ -114,6 +147,7 @@ export class MultiplayerClient {
           if (ws !== this.ws) return;
           if (!this.connected) { fail(); return; }
           const wasInRoom = this.roomCode != null;
+          const lastRoom = this._lastRoom;
           this._connectPromise = null;
           this.ws = null;
           this._joinReject?.("Oda bağlantısı kesildi.");
@@ -123,8 +157,13 @@ export class MultiplayerClient {
           this.selfId = 0;
           this.hostId = 0;
           if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
-          this.buffers.clear();
+          this._clearPeerState();
           this.peersMeta.clear();
+          if (wasInRoom && lastRoom && this._autoReconnect !== false) {
+            this._scheduleReconnect(lastRoom);
+            return;
+          }
+          this.reconnecting = false;
           this.onRoomChange?.({ ...this.status(), disconnected: wasInRoom });
         };
         ws.onmessage = (ev) => { if (ws === this.ws) this._handleMessage(ev.data); };
@@ -142,10 +181,65 @@ export class MultiplayerClient {
     return pending;
   }
 
+  _clearPeerState() {
+    this.buffers.clear();
+    this.peerClocks.clear();
+    this.corrections.clear();
+    this.interpDelayMs = INTERP_DELAY_DEFAULT_MS;
+    this._jitterMs = 4;
+  }
+
+  _cancelReconnect() {
+    if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
+    this.reconnecting = false;
+    this._reconnectAttempt = 0;
+  }
+
+  // Bağlantı kopunca aynı odaya/aynı isimle dönmeyi dene.
+  // Relay aynı isimli ölü peer'ı zaten tahliye ediyor; oda boşaldıysa
+  // kurucu aynı ayarlarla yeni oda açar (yeni kod onRoomChange ile duyurulur).
+  _scheduleReconnect(lastRoom) {
+    this._cancelReconnect();
+    this.reconnecting = true;
+    this.onRoomChange?.({ ...this.status(), roomCode: lastRoom.code, reconnecting: true });
+    const attempt = async () => {
+      if (!this.reconnecting) return;
+      const n = this._reconnectAttempt++;
+      try {
+        await this.connect(this._url);
+        if (!this.reconnecting) return;
+        if (lastRoom.mode === "join") {
+          await this.joinRoom(lastRoom.code, lastRoom.name, this._url, lastRoom.skin);
+        } else {
+          try {
+            await this.joinRoom(lastRoom.code, lastRoom.name, this._url, lastRoom.skin);
+          } catch (joinErr) {
+            if (!this.reconnecting) return;
+            if (!/bulunamadı/.test(joinErr?.message ?? "")) throw joinErr;
+            await this.createRoom(lastRoom.name, lastRoom.settings, this._url);
+          }
+        }
+        this._cancelReconnect();
+      } catch {
+        if (!this.reconnecting) return;
+        if (this._reconnectAttempt >= RECONNECT_DELAYS_MS.length + 3) {
+          this._cancelReconnect();
+          this._lastRoom = null;
+          this.onRoomChange?.({ ...this.status(), disconnected: true });
+          return;
+        }
+        const delay = RECONNECT_DELAYS_MS[Math.min(n, RECONNECT_DELAYS_MS.length - 1)];
+        this._reconnectTimer = setTimeout(attempt, delay);
+      }
+    };
+    this._reconnectTimer = setTimeout(attempt, RECONNECT_DELAYS_MS[0]);
+  }
+
   async createRoom(rawName, settings, url) {
     const name = sanitizePlayerName(rawName);
     if (!name) throw new Error("Önce oyuncu adını gir.");
     if ([...name].length < 2) throw new Error("Oyuncu adı en az 2 karakter olmalı.");
+    this._lastRoom = { mode: "create", code: null, name, skin: settings?.skin || "", settings };
     await this.connect(url);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -172,6 +266,7 @@ export class MultiplayerClient {
     if ([...name].length < 2) throw new Error("Oyuncu adı en az 2 karakter olmalı.");
     const code = sanitizeRoomCode(rawCode);
     if (code.length !== 4) throw new Error("4 haneli oda kodunu gir.");
+    this._lastRoom = { mode: "join", code, name, skin };
     await this.connect(url);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -221,6 +316,8 @@ export class MultiplayerClient {
   leave() {
     this._cancelConnect?.();
     this._cancelConnect = null;
+    this._cancelReconnect();
+    this._lastRoom = null;
     this._cancelSpawn?.();
     const joinReject = this._joinReject;
     this._joinResolve = this._joinReject = null;
@@ -238,7 +335,7 @@ export class MultiplayerClient {
     this.roomCode = null;
     this.selfId = 0;
     this.hostId = 0;
-    this.buffers.clear();
+    this._clearPeerState();
     this.peersMeta.clear();
     joinReject?.("Odadan ayrıldın.");
     this.onRoomChange?.(this.status());
@@ -253,13 +350,19 @@ export class MultiplayerClient {
       isHost: this.roomCode != null && this.selfId === this.hostId,
       peerCount: this.peersMeta.size,
       rttMs: Math.round(this.rttMs),
+      interpDelayMs: Math.round(this.interpDelayMs),
+      jitterMs: +this._jitterMs.toFixed(1),
+      reconnecting: this.reconnecting,
       peers: [...this.peersMeta.values()],
     };
   }
 
   sendPose(now, x, y, z, yaw, speed, brake, steer = 0, pitch = 0, roll = 0, color = [0.9, 0.9, 0.95], flags = 0) {
     if (!this.roomCode || this.ws?.readyState !== WebSocket.OPEN) return;
-    if (now - this.lastSendAt < SEND_INTERVAL_MS) return;
+    // Tıkanık sokette 60 Hz ısrar etmek kuyruğu şişirir; eşiğin üstünde 30 Hz'e in.
+    const congested = typeof this.ws.bufferedAmount === "number" && this.ws.bufferedAmount > SEND_CONGESTION_BYTES;
+    const interval = congested ? SEND_INTERVAL_CONGESTED_MS : SEND_INTERVAL_MS;
+    if (now - this.lastSendAt < interval) return;
     this.lastSendAt = now;
     const v = this._sendView;
     v.setUint8(0, 1);
@@ -277,17 +380,22 @@ export class MultiplayerClient {
     v.setFloat32(43, color[1], true);
     v.setFloat32(47, color[2], true);
     v.setUint8(51, flags & 0xff);
+    v.setUint32(52, now >>> 0, true); // gönderen saati (u32 ms, sarmalı)
+    this._seq = (this._seq + 1) & 0xffff;
+    v.setUint16(56, this._seq, true);
     this.ws.send(this._sendBuf);
   }
 
   // Returns packed Float32Array [x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags, id] for Engine::set_remote_players
   sampleRemoteArray(now) {
     if (!this.roomCode || this.buffers.size === 0) return EMPTY_REMOTES;
-    const renderTime = now - INTERP_DELAY_MS;
+    const renderTime = now - this.interpDelayMs;
     // Drop peers that stopped sending so silent drops vanish instead of freezing.
     for (const [id, buf] of this.buffers) {
       if (id !== this.selfId && buf.length > 0 && now - buf[buf.length - 1].t > STALE_TIMEOUT_MS) {
         this.buffers.delete(id);
+        this.peerClocks.delete(id);
+        this.corrections.delete(id);
       }
     }
     let count = 0;
@@ -324,9 +432,9 @@ export class MultiplayerClient {
         x = a.x; y = a.y; z = a.z; yaw = a.yaw; speed = a.speed; brake = a.brake; steer = a.steer;
         pitch = a.pitch; roll = a.roll; r = a.r; g = a.g; b = a.b; flags = a.flags;
       } else {
-        // Slight dead-reckoning (max 200 ms). Paket native koordinatta: ileri = (+sin(yaw), +cos(yaw))
+        // Kısa kesintide ileri tahmin (max 500 ms). Paket native koordinatta: ileri = (+sin(yaw), +cos(yaw))
         // (dünya x'i render'da native x'in negatifidir; heading = atan2(f16, f18)).
-        const dt = Math.min(0.2, Math.max(0, (renderTime - latest.t) / 1000));
+        const dt = Math.min(0.5, Math.max(0, (renderTime - latest.t) / 1000));
         x = latest.x + Math.sin(latest.yaw) * latest.speed * dt;
         y = latest.y;
         z = latest.z + Math.cos(latest.yaw) * latest.speed * dt;
@@ -338,6 +446,14 @@ export class MultiplayerClient {
         roll = latest.roll;
         r = latest.r; g = latest.g; b = latest.b; flags = latest.flags;
       }
+      // Yeni paket sonrası ani sıçrama yerine ~100 ms yumuşak toparlanma:
+      // alımda hesaplanan (tahmin - gerçek) farkı üstel sönümle ekle.
+      const corr = this.corrections.get(id);
+      if (corr) {
+        const k = Math.exp(-(now - corr.t0) / 100);
+        if (k < 0.02) this.corrections.delete(id);
+        else { x += corr.dx * k; y += corr.dy * k; z += corr.dz * k; }
+      }
       out[o++] = x; out[o++] = y; out[o++] = z; out[o++] = yaw;
       out[o++] = speed; out[o++] = brake; out[o++] = steer; out[o++] = pitch;
       out[o++] = roll; out[o++] = r; out[o++] = g; out[o++] = b;
@@ -348,13 +464,60 @@ export class MultiplayerClient {
 
   _handleMessage(data) {
     if (data instanceof ArrayBuffer) {
-      if (data.byteLength < PACKET_BYTES) return;
+      if (data.byteLength !== PACKET_BYTES && data.byteLength !== PACKET_BYTES_V1) return;
       const v = new DataView(data);
       if (v.getUint8(0) !== 1) return;
       const id = v.getUint16(1, true);
       if (id === this.selfId) return;
+      const isV2 = data.byteLength === PACKET_BYTES;
+      const arrival = performance.now();
+      let sampleT = arrival;
+      if (isV2) {
+        // Sıra no: yinelenen/eski paketi at (16 bit sarmal-güvenli).
+        const seq = v.getUint16(56, true);
+        const rawMs = v.getUint32(52, true);
+        let clk = this.peerClocks.get(id);
+        if (!clk) {
+          clk = { lastRaw: rawMs, unwrapped: rawMs, lastSeq: (seq - 1) & 0xffff, offsetMs: 0, init: false, lastArrival: 0, lastUnwrapped: 0 };
+          this.peerClocks.set(id, clk);
+        }
+        const seqFwd = (seq - clk.lastSeq) & 0xffff;
+        if (seqFwd === 0) return; // yinelenen
+        if (seqFwd > 0x8000) return; // eski/sıra dışı
+        clk.lastSeq = seq;
+        // u32 sarmalını aç.
+        let dRaw = rawMs - clk.lastRaw;
+        if (dRaw < -0x80000000) dRaw += 0x100000000;
+        else if (dRaw > 0x80000000) dRaw -= 0x100000000;
+        if (clk.init && dRaw >= 0 && dRaw < 60000) clk.unwrapped += dRaw;
+        else if (!clk.init) clk.unwrapped = rawMs;
+        clk.lastRaw = rawMs;
+        // Gönderen saati -> alıcı saati: min-RTT/min-ofset süzgeci.
+        // rawOfset = varış - gönderen; minimumu yol gecikmesindeki düşüşü,
+        // yavaş sürüklenme payı rota/kilit değişimini izler.
+        const rawOffset = arrival - clk.unwrapped;
+        if (!clk.init) { clk.offsetMs = rawOffset; clk.init = true; }
+        else if (rawOffset < clk.offsetMs) clk.offsetMs = rawOffset; // hızlı saldırı
+        else clk.offsetMs += Math.min(0.05, (rawOffset - clk.offsetMs) * 0.002); // yavaş bırakma
+        // Jitter (RFC 3550 tarzı): gönderim aralığı ile varış aralığı farkı.
+        if (clk.lastArrival > 0) {
+          const dSend = clk.unwrapped - clk.lastUnwrapped;
+          const dArr = arrival - clk.lastArrival;
+          if (dSend >= 0 && dSend < 1000 && dArr >= 0 && dArr < 1000) {
+            const dev = Math.abs(dArr - dSend);
+            this._jitterMs += (dev - this._jitterMs) / 16;
+          }
+        }
+        clk.lastArrival = arrival;
+        clk.lastUnwrapped = clk.unwrapped;
+        sampleT = clk.unwrapped + clk.offsetMs;
+        // Uyarlanabilir enterpolasyon gecikmesi: 30..120 ms, yavaş artar yavaş düşer.
+        const target = Math.min(INTERP_DELAY_MAX_MS, Math.max(INTERP_DELAY_MIN_MS, 25 + this._jitterMs * 3));
+        if (target > this.interpDelayMs) this.interpDelayMs = Math.min(target, this.interpDelayMs + 1.0);
+        else this.interpDelayMs = Math.max(target, this.interpDelayMs - 0.15);
+      }
       const sample = {
-        t: performance.now(),
+        t: sampleT,
         x: v.getFloat32(3, true),
         y: v.getFloat32(7, true),
         z: v.getFloat32(11, true),
@@ -375,19 +538,46 @@ export class MultiplayerClient {
       const prev = buf[buf.length - 1];
       if (prev) {
         const dx = sample.x - prev.x, dy = sample.y - prev.y, dz = sample.z - prev.z;
-        if (dx * dx + dz * dz > TELEPORT_DIST_SQ || Math.abs(dy) > TELEPORT_DY) buf.length = 0;
+        if (dx * dx + dz * dz > TELEPORT_DIST_SQ || Math.abs(dy) > TELEPORT_DY) {
+          buf.length = 0;
+          this.corrections.delete(id);
+        }
       }
-      // Varış zamanı jitter'lı (TCP birleştirme, kare takılması): bir paketin zaman damgasını
-      // önceki damgadan nominal gönderim aralığı kadar sonraya koy, varışa yalnız yavaşça yaklaştır.
-      // Böylece toplu gelen paketler aynı ana yığılıp konum sıçraması üretmez.
-      if (prev && buf.length) {
-        const nominal = prev.t + SEND_INTERVAL_MS;
-        const arrival = sample.t;
+      const tail = buf[buf.length - 1];
+      if (isV2) {
+        // Gönderen saati tekdüzeliği: sıra dışı varışı tekdüzeleştir, geriye gitmeyi engelle.
+        if (tail && sample.t <= tail.t) sample.t = tail.t + 0.5;
+        // Toplu gelen paketler gönderen aralığıyla dizildiği için ek yaymaya gerek yok.
+        // Ölçülen aralık uçuksa (yol değişimi) zaman çizgisini varışa yaklaştır.
+        if (tail && tail.t > 0 && Math.abs(sample.t - tail.t - SEND_INTERVAL_MS) > 150) {
+          sample.t = tail.t + SEND_INTERVAL_MS + (sample.t - tail.t - SEND_INTERVAL_MS) * 0.15;
+          if (sample.t <= tail.t) sample.t = tail.t + 0.5;
+        }
+        // Dead-reckoning uzlaşması: örnekleme anı son örneği çoktan geçtiyse
+        // (tahminle gidiyorduk), (tahmin - gerçek) farkını ~100 ms'de sönümlenecek
+        // düzeltme olarak sakla; ani sıçrama olmaz.
+        if (tail) {
+          const rt = arrival - this.interpDelayMs;
+          if (rt >= sample.t - 5 && sample.t > tail.t) {
+            const dt = (sample.t - tail.t) / 1000;
+            if (dt > 0.02 && dt < 1.0) {
+              const px = tail.x + Math.sin(tail.yaw) * tail.speed * dt;
+              const pz = tail.z + Math.cos(tail.yaw) * tail.speed * dt;
+              const cx = px - sample.x, cz = pz - sample.z;
+              if (Math.abs(cx) + Math.abs(cz) > 0.05 && Math.abs(cx) + Math.abs(cz) < 12) {
+                this.corrections.set(id, { dx: cx, dy: 0, dz: cz, t0: arrival });
+              }
+            }
+          }
+        }
+      } else if (tail && buf.length) {
+        // v1 eski istemci: varış zamanını nominal aralığa yavaşça yaklaştır.
+        const nominal = tail.t + 33;
         sample.t = Math.abs(arrival - nominal) > 150 ? arrival : nominal + (arrival - nominal) * 0.15;
-        if (sample.t <= prev.t) sample.t = prev.t + 1;
+        if (sample.t <= tail.t) sample.t = tail.t + 1;
       }
       buf.push(sample);
-      if (buf.length > 16) buf.shift();
+      if (buf.length > 24) buf.shift();
       return;
     }
     let msg;
@@ -400,9 +590,10 @@ export class MultiplayerClient {
       this.roomCode = msg.code;
       this.selfId = msg.id;
       this.hostId = msg.hostId;
+      if (this._lastRoom) this._lastRoom.code = msg.code;
+      this._clearPeerState();
       this.peersMeta.clear();
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
-      this.buffers.clear();
       const st = { ...this.status(), settings: msg.settings };
       this._joinResolve?.(st);
       this.onRoomChange?.(st);
@@ -413,6 +604,8 @@ export class MultiplayerClient {
     } else if (msg.type === "peer_left") {
       this.hostId = msg.hostId;
       this.buffers.delete(msg.id);
+      this.peerClocks.delete(msg.id);
+      this.corrections.delete(msg.id);
       this.peersMeta.clear();
       for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
       this.onRoomChange?.(this.status());

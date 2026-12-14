@@ -1,6 +1,6 @@
 // Lightweight zero-dependency WebSocket room relay for Shutoko Nightdrive multiplayer.
 // Supports room creation/joining, room settings sync (spawn/time/weather/traffic),
-// and low-overhead binary state broadcast (20-30 Hz).
+// and low-overhead binary state broadcast (up to 60 Hz).
 import http from "node:http";
 import crypto from "node:crypto";
 
@@ -131,11 +131,12 @@ function handleMessage(peer, opcode, payload) {
     return;
   }
   if (opcode === 0x2) {
-    // Binary state frame (52 bytes): stamp peer.id into bytes [1..3) and relay to room
-    if (!peer.roomCode || payload.length < 52) return;
+    // Binary state frame (52-byte v1 or 58-byte v2 with sender clock + seq):
+    // stamp peer.id into bytes [1..3) and relay to room
+    if (!peer.roomCode || (payload.length !== 52 && payload.length !== 58)) return;
     const room = rooms.get(peer.roomCode);
     if (!room) return;
-    if (!peer.spot || payload.length !== 52 || payload[0] !== 1) return;
+    if (!peer.spot || payload[0] !== 1) return;
     const position = [3, 7, 11].map(offset => payload.readFloatLE(offset));
     if (!position.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6)) return;
     if (![15, 19, 23, 27, 31, 35, 39, 43, 47].every((offset) => Number.isFinite(payload.readFloatLE(offset)))) return;

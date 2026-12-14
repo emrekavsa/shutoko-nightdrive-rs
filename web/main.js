@@ -1016,6 +1016,12 @@ async function main() {
     });
   };
   mp.onRoomChange = (st) => {
+    // Yeniden bağlanma denemesi sürerken oda durumunu koru; yıkma, yalnız bilgi ver.
+    if (st.reconnecting) {
+      setMpStatus("Bağlantı koptu, yeniden bağlanılıyor…", false);
+      syncMpHud(st);
+      return;
+    }
     // Drop memo/retry state for departed peers; clear all on room exit.
     const liveIds = new Set((st.peers || []).map((p) => p.id));
     for (const id of appliedPeerSkins.keys()) if (!liveIds.has(id)) appliedPeerSkins.delete(id);
