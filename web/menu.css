@@ -147,7 +147,7 @@
 #menu #mp-code { text-transform: uppercase; letter-spacing: .06em; }
 #menu #mp-leave { grid-column: 1/-1; }
 #menu #mp-status { grid-column: 1/-1; font-size: 13px; color: var(--quiet); overflow-wrap: anywhere; }
-#menu #mp-room-options { grid-column: 1/-1; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 6px; }
+#menu #mp-room-options { grid-column: 1/-1; display: grid; grid-template-columns: minmax(0,1fr); gap: 6px; }
 #menu #mp-room-options select {
   height: 36px;
   padding: 0 8px;
@@ -162,28 +162,6 @@
   cursor: pointer;
 }
 #menu #mp-room-options select:disabled { opacity: .38; cursor: not-allowed; }
-#pause-panel #pause-mp-options {
-  display: grid;
-  grid-template-columns: minmax(0,1fr) minmax(0,1fr);
-  gap: 6px;
-  margin: 12px auto 0;
-  width: min(420px, 92vw);
-}
-#pause-panel #pause-mp-options[hidden] { display: none; }
-#pause-panel #pause-mp-options select {
-  height: 36px;
-  padding: 0 8px;
-  font: 500 13px/1.2 Barlow, Arial, sans-serif;
-  color: #ddd;
-  background: rgba(23,23,23,.72);
-  backdrop-filter: blur(6px);
-  border: 1px solid #2c2c2c;
-  border-radius: 6px;
-  min-width: 0;
-  width: 100%;
-  cursor: pointer;
-}
-#pause-panel #pause-mp-options select:disabled { opacity: .38; cursor: not-allowed; }
 #menu #mp-status[data-error="true"] { color: #e07068; }
 @media(max-width: 760px) {
   #menu .menu-layout { max-width: 410px; grid-template-columns: 100%; row-gap: 20px; }

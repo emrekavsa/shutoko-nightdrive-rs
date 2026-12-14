@@ -264,7 +264,7 @@ async function main() {
   let roomSettings = null;
   let roomPending = false;
   let multiSelected = false;
-  const MP_DENSITY_COUNTS = { low: 12, normal: 24, high: 32 };
+  const MP_TRAFFIC_COUNT = 32;
   let lastTrafficSnapAt = 0;
   let prevMpTrafficOn = null;
   let lastSyncHost = null;
@@ -987,12 +987,12 @@ async function main() {
     onClose: () => setAppBarVisible(true),
   });
 
-  // ---- MP room traffic options (host/guest/host-migration/solo restore) ----
+  // ---- MP room traffic selection; other room settings stay fixed ----
   const readMpOptControls = () => ({
     traffic: ($("mp-opt-traffic")?.value ?? "true") !== "false",
-    trafficDensity: $("mp-opt-density")?.value ?? "normal",
-    playerCollision: ($("mp-opt-player-col")?.value ?? "true") !== "false",
-    trafficCollision: ($("mp-opt-traffic-col")?.value ?? "true") !== "false",
+    trafficDensity: "high",
+    playerCollision: true,
+    trafficCollision: true,
   });
   const syncMpTrafficAndCollisions = (opts = {}) => {
     let isHost = false;
@@ -1008,9 +1008,9 @@ async function main() {
       return;
     }
     const trafficOn = roomSettings.traffic !== false;
-    const count = trafficOn ? (MP_DENSITY_COUNTS[roomSettings.trafficDensity] ?? 24) : 0;
-    const playerCol = roomSettings.playerCollision !== false;
-    const trafficCol = Boolean(trafficOn && roomSettings.trafficCollision !== false);
+    const count = trafficOn ? MP_TRAFFIC_COUNT : 0;
+    const playerCol = true;
+    const trafficCol = trafficOn;
     if (isHost) {
       try { engine.set_mp_traffic_mode?.(1); } catch {}
       try { engine.set_collision_flags?.(playerCol, trafficCol); } catch {}
@@ -1042,30 +1042,11 @@ async function main() {
   };
   const syncRoomOptionControls = () => {
     const traffic = roomSettings ? roomSettings.traffic !== false : readMpOptControls().traffic;
-    const density = roomSettings?.trafficDensity ?? $("mp-opt-density")?.value ?? "normal";
-    const playerCol = roomSettings ? roomSettings.playerCollision !== false : readMpOptControls().playerCollision;
-    const trafficCol = roomSettings ? roomSettings.trafficCollision !== false : readMpOptControls().trafficCollision;
-    let isHost = !roomSettings;
-    try { isHost = !roomSettings || !!mp.status().isHost; } catch { isHost = !roomSettings; }
-    for (const [id, value] of [["mp-opt-traffic", String(traffic)], ["mp-opt-density", density],
-        ["mp-opt-player-col", String(playerCol)], ["mp-opt-traffic-col", String(trafficCol)],
-        ["pause-mp-traffic", String(traffic)], ["pause-mp-density", density],
-        ["pause-mp-player-col", String(playerCol)], ["pause-mp-traffic-col", String(trafficCol)]]) {
-      const el = $(id);
-      if (el && el.value !== value) el.value = value;
-    }
-    const guestLock = !!roomSettings && !isHost;
-    for (const id of ["mp-opt-traffic", "mp-opt-player-col", "pause-mp-traffic", "pause-mp-player-col"]) {
-      const el = $(id);
-      if (el) el.disabled = guestLock;
-    }
-    const trafficOff = !traffic;
-    for (const id of ["mp-opt-density", "mp-opt-traffic-col", "pause-mp-density", "pause-mp-traffic-col"]) {
-      const el = $(id);
-      if (el) el.disabled = guestLock || trafficOff;
-    }
-    const pauseBlock = $("pause-mp-options");
-    if (pauseBlock) pauseBlock.hidden = !roomSettings;
+    const options = $("mp-room-options");
+    if (options) options.hidden = !!roomSettings;
+    const select = $("mp-opt-traffic");
+    if (select && select.value !== String(traffic)) select.value = String(traffic);
+    if (select) select.disabled = !!roomSettings || roomPending;
   };
 
   // ---- Çok oyunculu (multiplayer.js relay istemcisi) ----
@@ -1218,9 +1199,9 @@ async function main() {
       if (st.settings && typeof st.settings === "object") {
         const next = {
           traffic: st.settings.traffic !== false,
-          trafficDensity: typeof st.settings.trafficDensity === "string" && st.settings.trafficDensity in MP_DENSITY_COUNTS ? st.settings.trafficDensity : (roomSettings.trafficDensity ?? "normal"),
-          playerCollision: st.settings.playerCollision !== false,
-          trafficCollision: st.settings.trafficCollision !== false,
+          trafficDensity: "high",
+          playerCollision: true,
+          trafficCollision: true,
         };
         if (next.traffic !== roomSettings.traffic || next.trafficDensity !== roomSettings.trafficDensity
           || next.playerCollision !== roomSettings.playerCollision || next.trafficCollision !== roomSettings.trafficCollision) {
@@ -1324,9 +1305,9 @@ async function main() {
         timeOfDay: Number.isFinite(settings.timeOfDay) && settings.timeOfDay >= 0 && settings.timeOfDay < 1440 ? settings.timeOfDay : STARTUP_TIME_OF_DAY,
         weather: Object.hasOwn(WEATHER_PRESETS, settings.weather) ? settings.weather : "BrokenClouds",
         traffic: settings.traffic !== false,
-        trafficDensity: typeof settings.trafficDensity === "string" && settings.trafficDensity in MP_DENSITY_COUNTS ? settings.trafficDensity : "normal",
-        playerCollision: settings.playerCollision !== false,
-        trafficCollision: settings.trafficCollision !== false,
+        trafficDensity: "high",
+        playerCollision: true,
+        trafficCollision: true,
       });
     } catch (err) {
       if (!multiSelected) return;
@@ -1363,39 +1344,7 @@ async function main() {
       } catch {}
     };
   } catch {}
-  const pushRoomOptionsFromUI = (source) => {
-    const traffic = ($(source === "pause" ? "pause-mp-traffic" : "mp-opt-traffic")?.value ?? "true") !== "false";
-    const density = $(source === "pause" ? "pause-mp-density" : "mp-opt-density")?.value ?? "normal";
-    const playerCol = ($(source === "pause" ? "pause-mp-player-col" : "mp-opt-player-col")?.value ?? "true") !== "false";
-    const trafficCol = ($(source === "pause" ? "pause-mp-traffic-col" : "mp-opt-traffic-col")?.value ?? "true") !== "false";
-    for (const [id, value] of [["mp-opt-traffic", String(traffic)], ["mp-opt-density", density],
-        ["mp-opt-player-col", String(playerCol)], ["mp-opt-traffic-col", String(trafficCol)],
-        ["pause-mp-traffic", String(traffic)], ["pause-mp-density", density],
-        ["pause-mp-player-col", String(playerCol)], ["pause-mp-traffic-col", String(trafficCol)]]) {
-      const el = $(id);
-      if (el && el.value !== value) el.value = value;
-    }
-    if (roomSettings) {
-      let isHost = false;
-      try { isHost = !!mp.status().isHost; } catch {}
-      if (isHost) {
-        Object.assign(roomSettings, { traffic, trafficDensity: density, playerCollision: playerCol, trafficCollision: trafficCol });
-        try {
-          if (typeof mp.updateRoomSettings === "function") {
-            mp.updateRoomSettings({ traffic, trafficDensity: density, playerCollision: playerCol, trafficCollision: trafficCol });
-          }
-        } catch {}
-        syncMpTrafficAndCollisions({ forceSpawn: true });
-      }
-    }
-    syncRoomOptionControls();
-  };
-  for (const id of ["mp-opt-traffic", "mp-opt-density", "mp-opt-player-col", "mp-opt-traffic-col"]) {
-    $(id)?.addEventListener("change", () => pushRoomOptionsFromUI("menu"));
-  }
-  for (const id of ["pause-mp-traffic", "pause-mp-density", "pause-mp-player-col", "pause-mp-traffic-col"]) {
-    $(id)?.addEventListener("change", () => pushRoomOptionsFromUI("pause"));
-  }
+  $("mp-opt-traffic")?.addEventListener("change", syncRoomOptionControls);
 
   // Pure Config / Planner (referans modülü). Rust'ta henüz olmayan sahne özellikleri (bulut, hava, bölge ışığı) için boş adaptör.
   const pureScene = { worldEnvironment: env, quality: "high", setQuality() {}, ppFilter: owner.ppFilter, bloom: owner.bloom, map: { /* referansta setRegionBrightnesses tanımlı değil: pure-apps çağrısı `?.` ile boşa düşer (bölge parlaklığı referansta etkisiz) */ } };

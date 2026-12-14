@@ -110,15 +110,9 @@ function sanitizeRoomSettings(raw, prev = null, isCreate = false) {
       ? raw.weather.slice(0, 32)
       : (prev ? prev.weather : "BrokenClouds"),
     traffic: typeof raw?.traffic === "boolean" ? raw.traffic : (prev ? prev.traffic : true),
-    trafficDensity: ["low", "normal", "high"].includes(raw?.trafficDensity)
-      ? raw.trafficDensity
-      : (prev ? prev.trafficDensity : "normal"),
-    playerCollision: typeof raw?.playerCollision === "boolean"
-      ? raw.playerCollision
-      : (prev ? prev.playerCollision : true),
-    trafficCollision: typeof raw?.trafficCollision === "boolean"
-      ? raw.trafficCollision
-      : (prev ? prev.trafficCollision : true),
+    trafficDensity: "high",
+    playerCollision: true,
+    trafficCollision: true,
   };
 }
 
