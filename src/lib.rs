@@ -2784,16 +2784,17 @@ impl Engine {
                     (parent.inverse() * world).to_scale_rotation_translation();
                 // Dinlenme hub'ı varsa tam R35 iz genişliği/kamberi kullan.
                 let (hub_rot, hub_pos) = self.rest_wheel_hubs[i].unwrap_or((rest_rot, rest_pos));
-                // Doğru aks sırası: direksiyon * hub * yuvarlanma; -spin (ileri -Z, +X sağ).
+                // R35 mesh ekseninde uzaktan görülen yuvarlanma işareti +X'tir;
+                // yerel physics wheel_rotation işaretinden farklı olduğu için burada +spin kullanılır.
                 let steer_rot = if i < 2 {
-                    Quat::from_axis_angle(Vec3::Y, road_steer)
+                    Quat::from_axis_angle(Vec3::Y, -road_steer)
                 } else {
                     Quat::IDENTITY
                 };
                 body * parent
                     * Mat4::from_scale_rotation_translation(
                         rest_scale,
-                        steer_rot * hub_rot * Quat::from_axis_angle(Vec3::X, -spin),
+                        steer_rot * hub_rot * Quat::from_axis_angle(Vec3::X, spin),
                         hub_pos,
                     )
                     * world.inverse()
