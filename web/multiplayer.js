@@ -1,14 +1,19 @@
-// Multiplayer WebSocket client + 90 ms smooth interpolation buffer.
+// Multiplayer WebSocket client + 65 ms smooth interpolation buffer.
 // Binary state packet (52 bytes):
 // [0] u8 type=1 | [1..3) u16 peerId | [3..7) f32 x | [7..11) f32 y | [11..15) f32 z
 // [15..19) f32 yaw | [19..23) f32 speed | [23..27) f32 brake | [27..31) f32 steer
 // [31..35) f32 pitch | [35..39) f32 roll | [39..43) f32 r | [43..47) f32 g
 // [47..51) f32 b | [51] u8 flags  (total 52 bytes)
 
-const INTERP_DELAY_MS = 90;
+const INTERP_DELAY_MS = 65;
 const STALE_TIMEOUT_MS = 3000;
-const SEND_INTERVAL_MS = 50; // 20 Hz
+const SEND_INTERVAL_MS = 33; // 30 Hz
 const PACKET_BYTES = 52;
+// Respawn/ışınlanma: bundan uzak paketler yumuşatılmaz, anında atlanır.
+const TELEPORT_DIST_SQ = 30 * 30;
+const TELEPORT_DY = 12;
+// Solo odada kare başına tahsis yapmamak için paylaşılan boş dizi.
+const EMPTY_REMOTES = new Float32Array(0);
 const CONNECT_TIMEOUT_MS = 8000;
 const HANDSHAKE_TIMEOUT_MS = 8000;
 
@@ -277,16 +282,25 @@ export class MultiplayerClient {
 
   // Returns packed Float32Array [x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags, id] for Engine::set_remote_players
   sampleRemoteArray(now) {
-    if (!this.roomCode || this.buffers.size === 0) return new Float32Array(0);
+    if (!this.roomCode || this.buffers.size === 0) return EMPTY_REMOTES;
     const renderTime = now - INTERP_DELAY_MS;
-    const out = [];
+    // Drop peers that stopped sending so silent drops vanish instead of freezing.
+    for (const [id, buf] of this.buffers) {
+      if (id !== this.selfId && buf.length > 0 && now - buf[buf.length - 1].t > STALE_TIMEOUT_MS) {
+        this.buffers.delete(id);
+      }
+    }
+    let count = 0;
+    for (const [id, buf] of this.buffers) {
+      if (id !== this.selfId && buf.length > 0) count++;
+    }
+    if (count === 0) return EMPTY_REMOTES;
+    // Single fixed-size allocation per frame (no intermediate JS array).
+    const out = new Float32Array(count * 14);
+    let o = 0;
     for (const [id, buf] of this.buffers) {
       if (id === this.selfId || buf.length === 0) continue;
       const latest = buf[buf.length - 1];
-      if (now - latest.t > STALE_TIMEOUT_MS) {
-        this.buffers.delete(id);
-        continue;
-      }
       while (buf.length >= 2 && buf[1].t <= renderTime) buf.shift();
       let x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags;
       if (buf.length >= 2 && buf[0].t <= renderTime && buf[1].t >= renderTime) {
@@ -304,8 +318,14 @@ export class MultiplayerClient {
         pitch = lerp(a.pitch, c.pitch);
         roll = lerp(a.roll, c.roll);
         r = c.r; g = c.g; b = c.b; flags = c.flags;
+      } else if (buf.length >= 2 && renderTime < buf[0].t) {
+        // Geçmiş yetersiz (yeni katılım/ışınlanma sonrası): öne atlamak yerine en eski örnekte bekle.
+        const a = buf[0];
+        x = a.x; y = a.y; z = a.z; yaw = a.yaw; speed = a.speed; brake = a.brake; steer = a.steer;
+        pitch = a.pitch; roll = a.roll; r = a.r; g = a.g; b = a.b; flags = a.flags;
       } else {
-        // Slight dead-reckoning (max 200 ms)
+        // Slight dead-reckoning (max 200 ms). Paket native koordinatta: ileri = (+sin(yaw), +cos(yaw))
+        // (dünya x'i render'da native x'in negatifidir; heading = atan2(f16, f18)).
         const dt = Math.min(0.2, Math.max(0, (renderTime - latest.t) / 1000));
         x = latest.x + Math.sin(latest.yaw) * latest.speed * dt;
         y = latest.y;
@@ -318,9 +338,12 @@ export class MultiplayerClient {
         roll = latest.roll;
         r = latest.r; g = latest.g; b = latest.b; flags = latest.flags;
       }
-      out.push(x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags, id);
+      out[o++] = x; out[o++] = y; out[o++] = z; out[o++] = yaw;
+      out[o++] = speed; out[o++] = brake; out[o++] = steer; out[o++] = pitch;
+      out[o++] = roll; out[o++] = r; out[o++] = g; out[o++] = b;
+      out[o++] = flags; out[o++] = id;
     }
-    return Float32Array.from(out);
+    return out;
   }
 
   _handleMessage(data) {
@@ -348,6 +371,21 @@ export class MultiplayerClient {
       };
       let buf = this.buffers.get(id);
       if (!buf) { buf = []; this.buffers.set(id, buf); }
+      // Respawn/ışınlanma: eski izleri at, yumuşatma yerine anında atla.
+      const prev = buf[buf.length - 1];
+      if (prev) {
+        const dx = sample.x - prev.x, dy = sample.y - prev.y, dz = sample.z - prev.z;
+        if (dx * dx + dz * dz > TELEPORT_DIST_SQ || Math.abs(dy) > TELEPORT_DY) buf.length = 0;
+      }
+      // Varış zamanı jitter'lı (TCP birleştirme, kare takılması): bir paketin zaman damgasını
+      // önceki damgadan nominal gönderim aralığı kadar sonraya koy, varışa yalnız yavaşça yaklaştır.
+      // Böylece toplu gelen paketler aynı ana yığılıp konum sıçraması üretmez.
+      if (prev && buf.length) {
+        const nominal = prev.t + SEND_INTERVAL_MS;
+        const arrival = sample.t;
+        sample.t = Math.abs(arrival - nominal) > 150 ? arrival : nominal + (arrival - nominal) * 0.15;
+        if (sample.t <= prev.t) sample.t = prev.t + 1;
+      }
       buf.push(sample);
       if (buf.length > 16) buf.shift();
       return;

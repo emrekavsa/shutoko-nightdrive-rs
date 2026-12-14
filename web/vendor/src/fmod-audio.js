@@ -204,6 +204,7 @@ export class FmodAudio {
 
   clearVehicleAudio() {
     this.stopEngineTrace();
+    this.stopRemoteEngines();
     if (this.filterDSP) {
       this.check(this.filterGroup.removeDSP(this.filterDSP), "Uzaklık filtresini ayır");
       this.idleFilterDSP = this.filterDSP;
@@ -355,6 +356,52 @@ export class FmodAudio {
     if (key === "backfire") this.trigger(exterior ? "backfire_ext" : "backfire_int", { throttle: p.driverThrottle ?? p.throttle }, 1, this.exhaustPosition || positions.exhaust);
     if (key === "gear") this.trigger(exterior ? "gear_ext" : "gear_int", { state: extra.down ? 1 : 0 });
     if (key === "doorOpen" || key === "doorClose") this.trigger("door", { state: key === "doorOpen" ? 1 : 0 });
+  }
+  // Multiplayer: diğer sürücülerin dış motor sesi. Her uzak araç için ayrı engine_ext
+  // örneği, yerel araç uzayındaki konumunda çalar (FMOD 3B mesafe sönümü uygular).
+  stopRemoteEngines() {
+    if (!this.remoteEngines) return;
+    for (const [, item] of this.remoteEngines) {
+      try {
+        item.event.stop(this.F.STUDIO_STOP_IMMEDIATE);
+        item.event.release();
+      } catch {}
+    }
+    this.remoteEngines.clear();
+  }
+  updateRemotes(peers) {
+    this.remoteEngines ??= new Map();
+    const seen = new Set();
+    const description = this.descriptions.get("engine_ext");
+    if (description) for (const peer of peers) {
+      if (!Number.isFinite(peer?.rpm) && peer?.rpm !== undefined) continue;
+      if (!peer?.position || !Number.isFinite(peer.position.x) || !Number.isFinite(peer.position.y) || !Number.isFinite(peer.position.z)) continue;
+      seen.add(peer.id);
+      let item = this.remoteEngines.get(peer.id);
+      if (!item) {
+        const out = {};
+        this.check(description.createInstance(out), "engine_ext:uzak");
+        item = { name: "engine_ext", sourceName: "engine_ext", event: out.val, params: new Map(), started: false };
+        this.remoteEngines.set(peer.id, item);
+      }
+      const rpm = Math.min(7600, Math.max(800, Number(peer.rpm) || 900));
+      const throttle = Math.min(1, Math.max(0, Number(peer.throttle) || 0));
+      this.parameter(item, "rpms", rpm);
+      this.parameter(item, "throttle", throttle);
+      const distGain = peer.gain ?? 1;
+      this.check(item.event.setVolume(this.gain("engine_ext") * distGain), "engine_ext:uzak düzey");
+      this.locate(item, peer.position);
+      this.environmentSend(item);
+      if (!item.started) { this.check(item.event.start(), "engine_ext:uzak"); item.started = true; }
+    }
+    for (const [id, item] of this.remoteEngines) {
+      if (seen.has(id)) continue;
+      try {
+        item.event.stop(this.F.STUDIO_STOP_ALLOWFADEOUT);
+        item.event.release();
+      } catch {}
+      this.remoteEngines.delete(id);
+    }
   }
   restoreFilter() {
     if (this.filterDSP) return;
@@ -657,6 +704,7 @@ export class FmodAudio {
     // RustyAC: gear_grind plays for the focused car while the native drivetrain reports a grind.
     this.loop("gear_grind", running && p.gearGrinding ? 1 : 0, positions.engine);
     this.loop("bodywork", 1, positions.body, { susp_travel_speed: clamp(p.shake * 0.4, 0, 1) });
+    this.updateRemotes(p.remotes || []);
     this.check(this.studio.update(), "Ses güncellemesi");
     if (this.engineTrace) this.sampleEngineTrace(time, rpm, bankRpm, engineThrottle, p, limiterActive);
     this.restoreFilter();
@@ -666,6 +714,7 @@ export class FmodAudio {
   }
   async dispose() {
     this.stopEngineTrace();
+    try { this.stopRemoteEngines(); } catch {}
     this.ready=false;this.audioEnabled=false;if(this.outputNode?.port)this.outputNode.port.onmessage=null;
     if (this.outputLimiter) { this.outputGroup.removeDSP(this.outputLimiter);this.outputLimiter.release(); }
     if (this.filterDSP) this.filterDSP.release();
@@ -676,6 +725,7 @@ export class FmodAudio {
     this.outputLimiter = this.outputGroup = this.filterDSP = this.idleFilterDSP = this.studio = this.core = null;
     if(this.rainBank) { try { this.F.FS_unlink('/csp-rain.bank'); } catch {} }
     if(this.pureRainBank) { try { this.F.FS_unlink('/pure-rain.bank'); } catch {} }
+    this.remoteEngines = null;
     this.rainLevels = this.rainBank = null;
     this.pureRainBank = null;
     this.rainReady = false;

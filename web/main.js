@@ -515,6 +515,8 @@ async function main() {
     const room = roomSettings;
     const epoch = sessionEpoch;
     const skinId = skinSelect.value;
+    // Ensure the pose color matches skins.json before any sendPose runs.
+    try { await refreshSkinColor(skinId); } catch {}
     if (skinSelect.options.length && skinId && skinId !== loadedSkin) {
       startingSpawn = true;
       skinSelect.disabled = startBtn.disabled = true;
@@ -525,7 +527,7 @@ async function main() {
         engine.clear_car();
         window.__carInfo = await loadR35Car(engine, { skinId });
         loadedSkin = skinId;
-        void refreshSkinColor(skinId);
+        try { await refreshSkinColor(skinId); } catch {}
         mp.sendSkin(skinId);
       } catch (err) {
         console.error(err);
@@ -629,7 +631,9 @@ async function main() {
     const carPreview = carImg?.getAttribute("src");
     loadedSkin = sel.value;
     for (const k of d.skins) skinById.set(k.id, k);
-    void refreshSkinColor(sel.value);
+    // Resolve the local paint color synchronously from cmSkin.carPaint.color
+    // when available, before any sendPose runs with the default color.
+    refreshSkinColor(sel.value).catch(() => {});
     const previews = new Map(d.skins.map(k => [k.id, k.preview || carPreview]));
     const syncPreview = () => {
       const src = previews.get(sel.value);
@@ -639,9 +643,10 @@ async function main() {
     sel.addEventListener("input", syncPreview);
     sel.addEventListener("change", () => {
       syncPreview();
-      void refreshSkinColor(sel.value);
       try { localStorage.setItem("nightdrive-car-skin:bkxhm-nissan-gtr-21-rb-kit", sel.value); } catch {}
-      mp.sendSkin(sel.value);
+      // Await the color refresh before broadcasting the skin id so peers
+      // never see the [0.07, 0.075, 0.09] fallback for a known skins.json color.
+      refreshSkinColor(sel.value).catch(() => {}).finally(() => mp.sendSkin(sel.value));
     });
     $("garage-skin-row").hidden = false;
     // Liste açıldığında yakın seçeneklerin küçük resimlerini hazırla.
@@ -980,11 +985,48 @@ async function main() {
     if (multi && !roomSettings && !roomPending) setMpStatus(DEFAULT_MP_HINT, false);
     syncRoomControls();
   };
+  // Remote skin: apply the id immediately for color, then ensure textures.
+  // ensureRemoteSkin is async and may be mid-flight/failed once, so retry.
+  // appliedPeerSkins memoizes confirmed skins: pong (2 sn) onRoomChange
+  // must not re-apply every peer's skin over and over.
+  const remoteSkinRetryTimers = new Map(); // key -> timeout id
+  const appliedPeerSkins = new Map(); // peerId -> skinId (textures ready)
+  const applyPeerSkin = (peerId, skinId, attempt = 0) => {
+    if (!skinId || appliedPeerSkins.get(peerId) === skinId) return;
+    if (!mp.peersMeta.has(peerId)) return;
+    try { engine.set_remote_player_skin?.(peerId, skinId); } catch {}
+    ensureRemoteSkin(engine, skinId).then(() => {
+      const cur = mp.peersMeta.get(peerId)?.skin;
+      if (cur && cur !== skinId) return; // peer switched skin mid-flight
+      if (!mp.peersMeta.has(peerId)) return;
+      // Re-apply after textures are ready so the skin binds reliably.
+      try { engine.set_remote_player_skin?.(peerId, skinId); } catch {}
+      appliedPeerSkins.set(peerId, skinId);
+    }).catch(() => {
+      if (attempt < 2) {
+        const key = `${peerId}:${skinId}:${attempt}`;
+        if (remoteSkinRetryTimers.has(key)) return;
+        const timer = setTimeout(() => {
+          remoteSkinRetryTimers.delete(key);
+          if (mp.peersMeta.get(peerId)?.skin !== skinId) return; // departed or switched
+          applyPeerSkin(peerId, skinId, attempt + 1);
+        }, attempt === 0 ? 500 : 2000);
+        remoteSkinRetryTimers.set(key, timer);
+      }
+    });
+  };
   mp.onRoomChange = (st) => {
+    // Drop memo/retry state for departed peers; clear all on room exit.
+    const liveIds = new Set((st.peers || []).map((p) => p.id));
+    for (const id of appliedPeerSkins.keys()) if (!liveIds.has(id)) appliedPeerSkins.delete(id);
+    if (!st.roomCode) {
+      for (const timer of remoteSkinRetryTimers.values()) clearTimeout(timer);
+      remoteSkinRetryTimers.clear();
+      appliedPeerSkins.clear();
+    }
     for (const p of st.peers || []) {
       if (p.id !== st.selfId && p.skin) {
-        try { engine.set_remote_player_skin?.(p.id, p.skin); } catch {}
-        void ensureRemoteSkin(engine, p.skin).catch(() => {});
+        applyPeerSkin(p.id, p.skin);
       }
     }
     if (!st.roomCode && roomSettings) {
@@ -1064,6 +1106,9 @@ async function main() {
         setMpStatus("Sunucuya bağlanılıyor… İlk bağlantı biraz sürebilir.", false);
     }, 4000);
     try {
+      // Resolve the local paint color from skins.json before the relay
+      // learns our skin id, so first poses never carry the default color.
+      try { await refreshSkinColor(skinSelect.value); } catch {}
       const st = create
         ? await mp.createRoom(name, { spawn: spawnSelect.value, timeOfDay: envMinutes, weather: envSettings.weather, traffic: false, skin: skinSelect.value }, mpWsUrl())
         : await mp.joinRoom(code, name, mpWsUrl(), skinSelect.value);
@@ -1368,6 +1413,40 @@ async function main() {
   document.addEventListener("visibilitychange", () => { if (document.hidden) { engine.clear_controls(); pauseGame(); } });
   window.addEventListener("keyup", (e) => engine.control_event(e.code, false));
 
+  // Uzak sürücülerin motor sesi: konumu yerel araç uzayına çevir, hızdan rpm/gaz tahmin et
+  // (pakette rpm yok). Render dünyası: x = oyuncu.x - uzak.x, z = oyuncu.z - uzak.z.
+  const REMOTE_GEAR_TOP_KMH = [62, 100, 140, 180, 225, 270];
+  function buildRemoteAudio(remotes, localPos, localHeading) {
+    if (!remotes || remotes.length < 14 || !Number.isFinite(localHeading)) return [];
+    const out = [];
+    const cl = Math.cos(localHeading), sl = Math.sin(localHeading);
+    for (let i = 0; i + 14 <= remotes.length; i += 14) {
+      const rx = remotes[i], ry = remotes[i + 1], rz = remotes[i + 2];
+      const yaw = remotes[i + 3], speed = remotes[i + 4];
+      if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)
+        || !Number.isFinite(yaw) || !Number.isFinite(speed)) continue;
+      const dx = localPos[0] - rx, dy = ry - localPos[1], dz = localPos[2] - rz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 160) continue;
+      // motor: uzak araç uzayında (0, 0.6, -1.1) -> dünya (Ry(yaw))
+      const ex = -1.1 * Math.sin(yaw), ez = -1.1 * Math.cos(yaw);
+      const wx = dx + ex, wy = dy + 0.6, wz = dz + ez;
+      const kmh = Math.abs(speed) * 3.6;
+      let gear = REMOTE_GEAR_TOP_KMH.findIndex((top) => kmh <= top * 0.92);
+      if (gear < 0) gear = REMOTE_GEAR_TOP_KMH.length - 1;
+      const rpm = Math.min(7600, Math.max(900, 900 + (kmh / REMOTE_GEAR_TOP_KMH[gear]) * 6200));
+      const brake = remotes[i + 5];
+      const throttle = brake > 0.3 ? 0 : (kmh > 2 ? 0.55 : 0);
+      // FMOD 3B sönüme ek manuel sönüm: 25 m'de yarı, 160 m'de ~20'de 1 (kesim üstü zaten elenir).
+      const gain = 1 / (1 + (dist / 25) * (dist / 25));
+      out.push({
+        id: remotes[i + 13], rpm, throttle, dist, gain,
+        position: { x: wx * cl - wz * sl, y: wy, z: wx * sl + wz * cl },
+      });
+    }
+    out.sort((a, b) => a.dist - b.dist);
+    return out.slice(0, 4);
+  }
   let prevGpA = false, prevGpX = false, prevGpUp = false;
   let signal = 0, hazards = false;
   let wiperMode = Number(prefs.wipers) || 0;
@@ -1561,11 +1640,13 @@ async function main() {
       wheel.locked = frameData[base + 4] > 0.5;
       wheel.ndSlip = frameData[base + 5];
     }
-    // Çok oyunculu: konum yayınla + uzak oyuncuları Rust'a ver (multiplayer.js 90 ms enterpolasyon).
+    // Çok oyunculu: konum yayınla + uzak oyuncuları Rust'a ver (multiplayer.js 65 ms enterpolasyon).
     // tPost.pos = frameData[0..3) (read_frame konumu), heading/speed/brake üstte telemetriden gelir.
     let remotePlayers;
     if (mp.roomCode && mode !== "menu") {
-      if (roomSettings?.spawned && !startingSpawn) {
+      if (roomSettings?.spawned) {
+        // Keep the pose stream continuous, including respawn loading, so peers
+        // see smooth motion instead of gaps followed by snaps.
         const flags = (headlightMode & 3) | (tPost.gear < 0 ? 4 : 0) | (signal === -1 ? 8 : 0)
           | (signal === 1 ? 16 : 0) | (hazards ? 32 : 0);
         mp.sendPose(performance.now(), tPost.pos[0], tPost.pos[1], tPost.pos[2],
@@ -1573,7 +1654,12 @@ async function main() {
           frameData[48] ?? 0, frameData[49] ?? 0, frameData[50] ?? 0, activeSkinColor, flags);
       }
       remotePlayers = mp.sampleRemoteArray(performance.now());
-      if (typeof engine.set_remote_players === "function") engine.set_remote_players(remotePlayers);
+      if (typeof engine.set_remote_players === "function") {
+        // Always propagate: an empty sample means no peer data (new join or
+        // stale drop) and must clear the engine side too, otherwise silent
+        // drops leave frozen ghost cars.
+        engine.set_remote_players(remotePlayers);
+      }
       mpRemotesCleared = false;
     } else if (!mpRemotesCleared) {
       if (typeof engine.set_remote_players === "function") engine.set_remote_players(new Float32Array(0));
@@ -1605,6 +1691,7 @@ async function main() {
       };
       const rainAud = env.rainAudio ?? { rain: 0, exposure: 1, wetRoad: 0 };
       const pFrame = {
+          remotes: buildRemoteAudio(remotePlayers, tPost.pos, tPost.heading),
           rpm: tPost.rpm, speed: tPost.speed, throttle: tPost.throttle, brake: tPost.brake,
           gear: tPost.gear, shifting: tPost.shifting, boost: tPost.turbo,
           engineThrottle: tPost.throttle, driverThrottle: tPost.gasPedal ?? tPost.throttle, engineLimiterActive: tPost.limiter, wheels: tPost.wheels, shake: 0,

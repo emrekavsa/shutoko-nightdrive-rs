@@ -443,6 +443,15 @@ struct GpuCarMaterial {
 pub struct RemoteSkin {
     pub textures: HashMap<u32, (wgpu::Texture, wgpu::TextureView)>,
     pub mat_bind_groups: HashMap<u32, wgpu::BindGroup>,
+    /// `build_remote_skin` çalıştıysa true: grup yokluğu "henüz hazır değil"
+    /// demektir, "düz boya" değil. `has_remote_skin` yalnız buna bakar; yoksa
+    /// yarım yüklenmiş kaplama erken kullanılıp yerli çıkartmalar sızar.
+    pub built: bool,
+    /// Grupların hangi `car_gen` ile kurulduğu. Yerel araç yeniden kurulunca
+    /// (`clear_car`/`build_car`) malzeme kimlikleri değişir; `render()` bu
+    /// damgayı görüp aynı kaplamayı sessizce yeniler, yoksa yerli gruplar
+    /// uzak arabaya sızar.
+    pub built_gen: u64,
 }
 
 /// lens-stack.js kalite + hız kapısı (CPU tarafı): `performance` kalitede veya
@@ -906,6 +915,9 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     mirror_sampler: wgpu::Sampler,
     white_view: wgpu::TextureView,
+    /// 1x1 şeffaf siyah (alfa 0): AOBODY3'siz uzak gövde için yedek doku.
+    /// `mix(uzak_boya, doku, 0)` = düz uzak boyası; yerli çıkartma sızmaz.
+    transparent_view: wgpu::TextureView,
 
     textures: HashMap<(String, bool), wgpu::TextureView>,
     material_aliases: Vec<u32>,
@@ -4317,6 +4329,23 @@ impl Renderer {
             &[255, 255, 255, 255],
         );
         let white_view = white_tex.create_view(&Default::default());
+        // Düz-boya yedeği: opak beyazın aksine decal karışımında görünmez.
+        let transparent_tex = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("transparent-1x1"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[0, 0, 0, 0],
+        );
+        let transparent_view = transparent_tex.create_view(&Default::default());
 
         let default_material = build_gpu_material(
             &device,
@@ -4665,6 +4694,7 @@ impl Renderer {
             sampler,
             mirror_sampler,
             white_view,
+            transparent_view,
             textures: HashMap::new(),
             material_aliases: Vec::new(),
             material_defs: HashMap::new(),
@@ -5869,22 +5899,25 @@ impl Renderer {
         let skin = self.remote_skins.entry(skin_id.to_string()).or_insert_with(|| RemoteSkin {
             textures: HashMap::new(),
             mat_bind_groups: HashMap::new(),
+            built: false,
+            built_gen: 0,
         });
         skin.textures.insert(tex_id, (tex, view));
         // New texture may unlock more overrides; drop stale groups for this skin.
         skin.mat_bind_groups.clear();
+        skin.built = false;
+        // Yükleme sürerken de grupları taze tut: kaplama bitmeden atanan
+        // uzak araç yerli çıkartma yerine düz boyayla çizilir (kademeli kaplama).
+        self.refresh_remote_skin_groups(skin_id);
     }
 
-    /// Build per-material bind groups for a remote skin: override any of
-    /// `tex_id` / `detail_tex_id` / `normal_tex_id` / `mr_tex_id` present in
-    /// `skin.textures`, falling back to `car_textures` / `white_view`.
-    /// Invalidates `remote_car_bundles` so the new skin takes effect.
-    pub fn build_remote_skin(&mut self, skin_id: &str) {
-        if let Some(skin) = self.remote_skins.get_mut(skin_id) {
-            skin.mat_bind_groups.clear();
-        } else {
-            return;
-        }
+    /// Rebuild per-material bind groups for a remote skin from the textures
+    /// uploaded so far + current car materials. `built` bayrağına dokunmaz:
+    /// hem yükleme sırasındaki kademeli yenileme (`upload_remote_skin_texture`,
+    /// kaplama bitmeden düz boya) hem de `car_gen` değişimindeki sessiz
+    /// yenileme bunu kullanır.
+    fn refresh_remote_skin_groups(&mut self, skin_id: &str) {
+        let gen = self.car_gen;
         // Collect first to avoid borrow conflicts below.
         let mats: Vec<(u32, CarMaterialUniform, i32, i32, i32, i32, bool)> = self
             .car_materials
@@ -5896,14 +5929,25 @@ impl Renderer {
             if is_mirror {
                 continue;
             }
+            // skin3 gövde: uzak AOBODY3 yoksa bile uzak grubu şart (düz boya).
+            let is_body_decal = uni.pbr[2] > 0.5 && uni.pbr[2] < 1.5;
             let has_override = {
                 let Some(skin) = self.remote_skins.get(skin_id) else { continue };
                 [tex_id, detail_tex_id, normal_tex_id, mr_tex_id]
                     .iter()
                     .any(|id| *id >= 0 && skin.textures.contains_key(&(*id as u32)))
             };
-            if !has_override {
+            if !has_override && !is_body_decal {
                 continue;
+            }
+            // Düz-boya yedeğinde alfa kesme kapalı olmalı; yoksa şeffaf
+            // doku gövdeyi deler (görünmez uzak araç).
+            let mut patched = uni;
+            if is_body_decal {
+                patched.pbr[2] = 1.0;
+                if tex_id < 0 || self.remote_skins.get(skin_id).is_none_or(|s| !s.textures.contains_key(&(tex_id as u32))) {
+                    patched.pbr[1] = 0.0;
+                }
             }
             let bg = {
                 let skin = self.remote_skins.get(skin_id).expect("skin exists");
@@ -5916,6 +5960,11 @@ impl Renderer {
                     }
                     if id >= 0 {
                         if let Some((_, v)) = skin.textures.get(&(id as u32)) { return v; }
+                        if is_body_decal && id == tex_id {
+                            // Uzak kaplamada bu gövde dokusu yok: şeffaf
+                            // yedek → `mix(boya, _, 0)` = düz uzak boyası.
+                            return &self.transparent_view;
+                        }
                         if let Some((_, v, _, _)) = self.car_textures.get(&(id as u32)) { return v; }
                     }
                     &self.white_view
@@ -5923,7 +5972,7 @@ impl Renderer {
                 let (v_main, v_detail, v_normal, v_mr) = (pick(tex_id), pick(detail_tex_id), pick(normal_tex_id), pick(mr_tex_id));
                 let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(&format!("remote-skin-{skin_id}-mat-{mat_id}")),
-                    contents: bytemuck::bytes_of(&uni),
+                    contents: bytemuck::bytes_of(&patched),
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
                 self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -5943,13 +5992,41 @@ impl Renderer {
                 skin.mat_bind_groups.insert(mat_id, bg);
             }
         }
-        for b in self.remote_car_bundles.iter_mut() {
+        if let Some(skin) = self.remote_skins.get_mut(skin_id) {
+            skin.built_gen = gen;
+        }
+    }
+
+    /// Build per-material bind groups for a remote skin: override any of
+    /// `tex_id` / `detail_tex_id` / `normal_tex_id` / `mr_tex_id` present in
+    /// `skin.textures`, falling back to `car_textures` / `white_view`.
+    /// Body (decal-coverage, `pbr.z == 1`) materials ALWAYS get a remote
+    /// group: without a remote AOBODY3 the diffuse binds the transparent
+    /// fallback so `mix(remote_paint, tex, 0)` yields plain remote paint
+    /// instead of leaking local decals — regardless of the local skin.
+    /// Invalidates `remote_car_bundles` so the new skin takes effect.
+    pub fn build_remote_skin(&mut self, skin_id: &str) {
+        let skin_entry = self.remote_skins.entry(skin_id.to_string()).or_insert_with(|| RemoteSkin {
+            textures: HashMap::new(),
+            mat_bind_groups: HashMap::new(),
+            built: false,
+            built_gen: 0,
+        });
+        skin_entry.mat_bind_groups.clear();
+        self.refresh_remote_skin_groups(skin_id);
+        if let Some(skin) = self.remote_skins.get_mut(skin_id) {
+            skin.built = true;
+        }
+        for (b, g) in self.remote_car_bundles.iter_mut().zip(self.remote_car_gen.iter_mut()) {
             *b = None;
+            // Yeniden kurulumu tembel `car_gen` karşılaştırmasına bırakma:
+            // paketler bir sonraki karede mutlaka yeniden yazılır.
+            *g = u64::MAX;
         }
     }
 
     pub fn has_remote_skin(&self, skin_id: &str) -> bool {
-        self.remote_skins.get(skin_id).map_or(false, |s| !s.mat_bind_groups.is_empty() || !s.textures.is_empty())
+        self.remote_skins.get(skin_id).map_or(false, |s| s.built)
     }
 
     pub fn set_pioneer_music_active(&mut self, active: bool) {
@@ -6461,6 +6538,39 @@ impl Renderer {
 
     pub fn set_remote_cars(&mut self, cars: &[RemoteCarRender]) {
         let count = cars.len().min(self.remote_car_xforms.len());
+        // Yerel araç yeniden kurulduysa (`car_gen` değişti) uzak gruplar bayatlar:
+        // aynı kaplamayı güncel malzemelerle sessizce yenile (JS turu gerekmez),
+        // yoksa yerli çıkartmalar sızar. İkinci aynı-kaplama aynı karede bedava
+        // geçer (yenileme damgayı günceller).
+        let gen = self.car_gen;
+        for car in cars[..count].iter() {
+            if let Some(ref sid) = car.skin_id {
+                let stale = self.remote_skins.get(sid).is_some_and(|s| s.built && s.built_gen != gen);
+                if stale {
+                    self.refresh_remote_skin_groups(sid);
+                }
+            }
+        }
+        // Kaplama değişimini aynı karede yakala: tembel yeniden-kurulum
+        // denetimine (`car_gen`/paket/skin karşılaştırması) bırakmadan ilgili
+        // yuvanın paketini düşür; aksi halde eski kaplama bir karelik de olsa
+        // yanlış boyayla çizilebilir. Küçülen kuyruk kalıntı bırakmamalı:
+        // yuva sayısı dışındaki paket/skin/çizim kayıtları sıfırlanır, böylece
+        // eski bir yuvanın paketi yeni bir eşleşmede asla yeniden kullanılmaz.
+        for i in 0..self.remote_car_bundles.len() {
+            let want: Option<&str> = if i < count { cars[i].skin_id.as_deref() } else { None };
+            if self.remote_car_bundle_skin[i].as_deref() != want {
+                if let Some(b) = self.remote_car_bundles.get_mut(i) {
+                    *b = None;
+                }
+                if let Some(s) = self.remote_car_bundle_skin.get_mut(i) {
+                    *s = want.map(|s| s.to_string());
+                }
+                if let Some(d) = self.remote_car_draws.get_mut(i) {
+                    *d = 0;
+                }
+            }
+        }
         self.remote_car_mats.clear();
         self.remote_car_mats.extend_from_slice(&cars[..count]);
         for (i, car) in cars[..count].iter().enumerate() {
@@ -7571,11 +7681,12 @@ impl Renderer {
                     }
                 }
                 // car-model.js L1809-1815: aynalar aracın kendi gövdesini görür (yan aynada arka çamurluk, iç aynada kabin/arka kanat); yalnız ayna yüzeyleri ve camlar gizlenir
-                if idx < 3 && !self.car_meshes.is_empty() {
+                if (idx < 3 || idx == 9) && !self.car_meshes.is_empty() {
                     mpass.set_bind_group(0, &m.frame_bind_group, &[]);
                     let mut car_double: Option<bool> = None;
                     let mirror_views = part_views(m_vp);
-                    for cm in &self.car_meshes {
+                    // Kendi gövdemiz yalnız aynalarda; geri görüş kamerasında (idx 9) yalnız uzak araçlar.
+                    for cm in self.car_meshes.iter().filter(|_| idx < 3) {
                         if outside(cm, &mirror_views) { continue; }
                         if cm.part_group == 40 { continue; }
                         // Yan aynalarda (idx 1, 2) direksiyon/ibreler/LED'ler dışarıdan görünmez; gereksiz draw call atlanır.
@@ -7730,9 +7841,12 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
 
         if !self.remote_car_mats.is_empty() && !self.car_meshes.is_empty() {
             for slot in 0..self.remote_car_mats.len() {
-                // Rebuild whenever car_gen OR skin_id changes.
-                let want_skin = self.remote_car_mats[slot].skin_id.clone();
-                if self.remote_car_bundles[slot].is_none() || self.remote_car_gen[slot] != self.car_gen || self.remote_car_bundle_skin[slot] != want_skin {
+                // Rebuild whenever car_gen OR skin_id changes (her karede String klonu yok).
+                let stale = self.remote_car_bundles[slot].is_none()
+                    || self.remote_car_gen[slot] != self.car_gen
+                    || self.remote_car_bundle_skin[slot] != self.remote_car_mats[slot].skin_id;
+                if stale {
+                    let want_skin = self.remote_car_mats[slot].skin_id.clone();
                     let (bundle, draws) = self.record_remote_car_opaque(slot, want_skin.as_ref());
                     self.remote_car_bundles[slot] = Some(bundle);
                     self.remote_car_draws[slot] = draws;

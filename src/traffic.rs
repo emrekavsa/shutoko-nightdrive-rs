@@ -456,6 +456,10 @@ pub struct TrafficInstance {
 
 pub const MAX_TRAFFIC_INSTANCES: usize = 64;
 
+/// Son 12 slot uzak oyunculara ayrılmıştır (physics::REMOTE_SLOT_BASE + 1 .. 63,
+/// 11 uzak gövde + 1 boşluk). Trafik bu bölgeye taşamaz.
+pub const MAX_TRAFFIC_COUNT: usize = MAX_TRAFFIC_INSTANCES - 12 + 1;
+
 // src/traffic.js and src/traffic-fleet.js in the Three.js reference.
 const STEP: f32 = 1.0 / 20.0;
 const DRAW_RANGE: f32 = 500.0;
@@ -910,13 +914,24 @@ impl TrafficWorld {
         }
     }
 
-    pub fn apply_impacts(&mut self, impacts: &[TrafficImpact], mass: f32) {
+    pub fn apply_impacts(&mut self, impacts: &[TrafficImpact], mass: f32, remote_positions: &[Vec3]) {
         let mut strongest: [Option<&TrafficImpact>; MAX_TRAFFIC_INSTANCES] =
             [None; MAX_TRAFFIC_INSTANCES];
         for impact in impacts
             .iter()
             .filter(|impact| impact.closing.is_finite() && impact.closing >= 0.3)
         {
+            // Uzak gövdeye çarpma trafiğe vrak yazmasın: en yakın uzak gövde
+            // en yakın trafikten daha yakınsa (1 m tolerans) bu darbe uzağa aittir.
+            let remote_d2 = remote_positions
+                .iter()
+                .map(|p| {
+                    let dx = p.x - impact.position.x;
+                    let dz = p.z - impact.position.z;
+                    let dy = (p.y - impact.position.y).abs();
+                    if dy > 3.0 { f32::INFINITY } else { dx * dx + dz * dz }
+                })
+                .fold(f32::INFINITY, f32::min);
             let best = self
                 .cars
                 .iter()
@@ -927,7 +942,11 @@ impl TrafficWorld {
                         .then_some((car.slot, distance))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((slot, _)) = best {
+            if let Some((slot, dist)) = best {
+                // Uzak darbe yanlış trafiğe yazılmasın.
+                if remote_d2 < dist + 1.0 {
+                    continue;
+                }
                 if strongest[slot].is_none_or(|previous| previous.closing < impact.closing) {
                     strongest[slot] = Some(impact);
                 }
@@ -980,7 +999,7 @@ impl TrafficWorld {
 
     pub fn configure(&mut self, enabled: bool, count: usize, pace: f32, aggression: f32) {
         self.enabled = enabled;
-        self.count = count.min(MAX_TRAFFIC_INSTANCES);
+        self.count = count.min(MAX_TRAFFIC_COUNT);
         self.speed_scale = pace.clamp(0.5, 1.3);
         self.aggression = aggression.clamp(0.0, 1.0);
     }
@@ -990,7 +1009,7 @@ impl TrafficWorld {
     }
 
     pub fn set_count(&mut self, count: usize, position: Vec3, heading: f32) {
-        self.count = count.min(MAX_TRAFFIC_INSTANCES);
+        self.count = count.min(MAX_TRAFFIC_COUNT);
         if !self.initial_seeded && self.count > 0 {
             self.initial_seeded = true;
             let context = SpawnContext {

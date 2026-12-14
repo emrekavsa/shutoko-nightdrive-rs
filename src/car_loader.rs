@@ -1254,7 +1254,12 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
                 s.brightness.or_else(|| inp.kn5[name]["props"]["ksDiffuse"].as_f64()).unwrap_or(1.0), 1.0],
             None => [0.0, 1.0, 1.0, if name == "INTERNAL_glass" { 0.0 } else { 1.0 }],
         };
-        let is_skin3 = name == "skin3" && has_aobody3;
+        // skin3 gövde malzemesi her zaman çıkartma-kapsama (decal) karışımı
+        // kullanır (`mix(boya, doku, alfa)`): uzak araç boyası (xform.paint) +
+        // RemoteSkin AOBODY3, yerli kaplama seçiminden bağımsız çalışmalıdır.
+        // `has_aobody3` yalnız doku baytlarını seçer (override/yerleşik),
+        // karışım bayrağını değil.
+        let is_skin3 = name == "skin3";
         let alpha_test = if name == "EXT_Plastic_Gloss" || name == "carbonfront" || name == "INT_CAGE_SHDR" { 0.0 }
             else if m["alphaMode"] == "MASK" { m["alphaCutoff"].as_f64().unwrap_or(0.5) } else { 0.0 };
         let emissive: [f64; 3] = arr_f64(&m["emissiveFactor"], [0.0; 3]);

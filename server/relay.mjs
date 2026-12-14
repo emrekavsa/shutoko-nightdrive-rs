@@ -86,10 +86,15 @@ function broadcastRoomJson(room, obj, exceptId = null) {
   }
 }
 
+// Yavaş/tıkanık bir alıcıda poz paketleri kuyrukta birikip toplu gelir (araç ışınlanır).
+// Gönderme tamponu bu eşiği aşarsa eski poz atılır; bir sonraki paket zaten daha günceldir.
+const MAX_POSE_BACKLOG_BYTES = 4096;
 function broadcastRoomBinary(room, buf, exceptId) {
   const frame = encodeFrame(0x2, buf);
   for (const [id, p] of room.peers) {
-    if (id !== exceptId && !p.closed && !p.socket.destroyed) p.socket.write(frame);
+    if (id === exceptId || p.closed || p.socket.destroyed) continue;
+    if (p.socket.writableLength > MAX_POSE_BACKLOG_BYTES) continue;
+    p.socket.write(frame);
   }
 }
 
@@ -223,10 +228,20 @@ function handleMessage(peer, opcode, payload) {
       return;
     }
     const lowerName = name.toLocaleLowerCase("tr-TR");
-    for (const existing of room.peers.values()) {
+    for (const existing of [...room.peers.values()]) {
       if (existing.id !== peer.id && existing.name.toLocaleLowerCase("tr-TR") === lowerName) {
-        sendJson(peer, { type: "error", message: `Bu odada "${name}" adında bir oyuncu zaten var.` });
-        return;
+        // Unclean disconnect + fast rejoin: evict the stale half-open entry
+        // instead of rejecting the reconnect. Live peers keep name protection.
+        const stale = existing.closed || existing.socket.destroyed || Date.now() - existing.lastSeen > 10000;
+        if (!stale) {
+          sendJson(peer, { type: "error", message: `Bu odada "${name}" adında bir oyuncu zaten var.` });
+          return;
+        }
+        if (room.hostId === existing.id) room.hostId = peer.id;
+        room.peers.delete(existing.id);
+        existing.roomCode = null;
+        try { existing.socket.destroy(); } catch {}
+        broadcastRoomJson(room, { type: "peer_left", id: existing.id, hostId: room.hostId, peers: roomRoster(room) });
       }
     }
     leaveRoom(peer);
@@ -274,6 +289,9 @@ server.on("upgrade", (req, socket) => {
     return;
   }
   ipCounts.set(ip, activeForIp + 1);
+  // 52 baytlık pozlar Nagle gecikmesine takılmasın; ölü bağlantıyı TCP seviyesinde de fark et.
+  socket.setNoDelay(true);
+  socket.setKeepAlive(true, 15000);
   const accept = crypto.createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
   socket.write(
     "HTTP/1.1 101 Switching Protocols\r\n" +

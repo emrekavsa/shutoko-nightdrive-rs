@@ -58,6 +58,15 @@ fn still_gate(speed: f32, side: f32, vertical: f32, yaw_rate: f32, gas: f32) -> 
         && !(gas > 0.05)
 }
 
+/// Çarpışma için uzak oyuncu duruşu (native koordinat, zemin seviyesinde taban).
+#[derive(Clone, Copy)]
+pub struct RemoteBody {
+    pub position: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub speed: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DriveTelemetry {
     pub native_pos: Vec3,
@@ -185,7 +194,23 @@ pub struct PhysicsWorld {
     still_steps: u32,
     traffic_shapes: [bool; MAX_TRAFFIC_INSTANCES],
     traffic_bodies: [bool; MAX_TRAFFIC_INSTANCES],
+    last_remote: [Option<Vec3>; 11],
 }
+
+/// Trafik profili henüz yüklenmediyken (trafik kapalı / filo inmeden) uzak araç
+/// çarpışmasız kalmasın diye R35 ölçüsünde yedek kutu (~1.9 x 4.72 m, h 0.12..1.35).
+const REMOTE_FALLBACK_VERTICES: [f32; 24] = [
+    -0.95, 0.12, -2.36, 0.95, 0.12, -2.36, 0.95, 1.35, -2.36, -0.95, 1.35, -2.36,
+    -0.95, 0.12, 2.36, 0.95, 0.12, 2.36, 0.95, 1.35, 2.36, -0.95, 1.35, 2.36,
+];
+const REMOTE_FALLBACK_INDICES: [f32; 36] = [
+    0.0, 2.0, 1.0, 0.0, 3.0, 2.0, 4.0, 5.0, 6.0, 4.0, 6.0, 7.0,
+    0.0, 4.0, 7.0, 0.0, 7.0, 3.0, 1.0, 2.0, 6.0, 1.0, 6.0, 5.0,
+    3.0, 7.0, 6.0, 3.0, 6.0, 2.0, 0.0, 1.0, 5.0, 0.0, 5.0, 4.0,
+];
+/// Ağ gecikmeli teleport patlaması: tek karede bu mesafeden fazla sıçrayan uzak
+/// gövde önce kapatılıp yeniden yerleştirilir (temas artığı kalmaz).
+const REMOTE_TELEPORT_DIST2: f32 = 8.0 * 8.0;
 
 impl PhysicsWorld {
     pub fn new() -> Self {
@@ -202,16 +227,26 @@ impl PhysicsWorld {
             still_steps: 0,
             traffic_shapes: [false; MAX_TRAFFIC_INSTANCES],
             traffic_bodies: [false; MAX_TRAFFIC_INSTANCES],
+            last_remote: [None; 11],
         }
     }
 
-    pub fn sync_traffic(&mut self, traffic: &TrafficWorld) {
+    /// Uzak oyuncular trafik slotlarının sonuna (52..63) yerleştirilir; böylece yerel araç
+    /// onlarla gerçek katı gövde olarak çarpışır (içinden geçmez).
+    pub const REMOTE_SLOT_BASE: usize = MAX_TRAFFIC_INSTANCES - 12;
+
+    pub fn sync_traffic(&mut self, traffic: &TrafficWorld, remotes: &[RemoteBody]) {
         if !self.initialized {
             return;
         }
         let mut near = [false; MAX_TRAFFIC_INSTANCES];
         traffic.visit_bodies(self.telemetry.native_pos, |body| {
             let TrafficBody { slot, profile, position, direction, speed, wreck_velocity } = body;
+            // Trafik slotları ayrılmış uzak bölgeye taşamaz (count üst sınırı
+            // savunması; bkz. traffic::MAX_TRAFFIC_COUNT).
+            if slot >= Self::REMOTE_SLOT_BASE + 1 {
+                return;
+            }
             if !self.traffic_shapes[slot] {
                 let vertices = &profile.shape_vertices;
                 let indices = &profile.shape_indices;
@@ -239,6 +274,53 @@ impl PhysicsWorld {
             }
             near[slot] = true;
         });
+        // Uzak gövdeler: profil varsa onu kullan, yoksa (trafik kapalı/filo
+        // inmeden) R35 ölçüsünde yedek kutuyla kaydet — çarpışma hiç kaybolmaz.
+        for (i, remote) in remotes.iter().take(11).enumerate() {
+            let slot = Self::REMOTE_SLOT_BASE + 1 + i;
+            if !self.traffic_shapes[slot] {
+                let (vertices, indices): (&[f32], &[f32]) =
+                    match traffic.profiles.first() {
+                        Some(p)
+                            if !p.shape_vertices.is_empty()
+                                && !p.shape_indices.is_empty() =>
+                        {
+                            (&p.shape_vertices, &p.shape_indices)
+                        }
+                        _ => (&REMOTE_FALLBACK_VERTICES, &REMOTE_FALLBACK_INDICES),
+                    };
+                let pointer = drive_traffic_buffer(vertices.len() + indices.len());
+                if pointer.is_null() {
+                    break;
+                }
+                let upload = unsafe {
+                    std::slice::from_raw_parts_mut(pointer, vertices.len() + indices.len())
+                };
+                upload[..vertices.len()].copy_from_slice(vertices);
+                upload[vertices.len()..].copy_from_slice(indices);
+                if drive_traffic_register(slot, vertices.len()) == 0 {
+                    continue;
+                }
+                self.traffic_shapes[slot] = true;
+            }
+            // Ağ teleportu: büyük sıçramada eski teması kapatıp yeniden yerleştir.
+            if let Some(prev) = self.last_remote[i] {
+                let d2 = (remote.position - prev).length_squared();
+                if d2 > REMOTE_TELEPORT_DIST2 {
+                    drive_traffic_disable(slot);
+                }
+            }
+            let p = remote.position;
+            let yaw = if remote.yaw.is_finite() { remote.yaw } else { 0.0 };
+            let pitch = if remote.pitch.is_finite() { remote.pitch } else { 0.0 };
+            let speed = if remote.speed.is_finite() { remote.speed } else { 0.0 };
+            drive_traffic_pose(slot, p.x, p.y + 0.025, p.z, yaw, pitch, speed);
+            near[slot] = true;
+            self.last_remote[i] = Some(p);
+        }
+        for i in remotes.len().min(11)..11 {
+            self.last_remote[i] = None;
+        }
         for (slot, &active) in self.traffic_bodies.iter().enumerate() {
             if active && !near[slot] {
                 drive_traffic_disable(slot);
@@ -247,7 +329,7 @@ impl PhysicsWorld {
         self.traffic_bodies = near;
     }
 
-    pub fn apply_traffic_impacts(&self, traffic: &mut TrafficWorld) {
+    pub fn apply_traffic_impacts(&self, traffic: &mut TrafficWorld, remotes: &[RemoteBody]) {
         if !self.initialized || !self.traffic_bodies.iter().any(|active| *active) {
             return;
         }
@@ -263,7 +345,8 @@ impl PhysicsWorld {
             normal: Vec2::new(impact[4], impact[6]),
         }).collect();
         drive_traffic_impacts_clear();
-        traffic.apply_impacts(&impacts, mass);
+        let remote_pos: Vec<Vec3> = remotes.iter().map(|r| r.position).collect();
+        traffic.apply_impacts(&impacts, mass, &remote_pos);
     }
 
     pub fn needs_recovery(&mut self, dt: f32, loaded: bool) -> bool {

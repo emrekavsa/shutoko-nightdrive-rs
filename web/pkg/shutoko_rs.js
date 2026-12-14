@@ -963,8 +963,9 @@ export class Engine {
         return ret !== 0;
     }
     /**
-     * True once `build_remote_skin(skin_id)` has produced at least one
-     * material override (or the skin exists with textures uploaded).
+     * True once `build_remote_skin(skin_id)` has finished binding that
+     * skin's material overrides (düz-boya yedeği dahil). Yükleme sürerken
+     * false kalır; o aralıkta uzak araç düz boyayla çizilir.
      * @param {string} skin_id
      * @returns {boolean}
      */

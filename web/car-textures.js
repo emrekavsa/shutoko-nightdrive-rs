@@ -40,6 +40,40 @@ async function decodeOpaqueAO(blob) {
   }
 }
 
+// AOBODY3 (decal coverage: alpha 0 = body paint, 1 = decal) and the other
+// remote skin overrides must reach the GPU byte-exact: OffscreenCanvas is
+// premultiplied, so drawing then getImageData() rounds/loses RGB on
+// semi-transparent decal edges (dark fringes) and destroys fully
+// transparent paint-area texels. Decode via WebCodecs and copy the native
+// planes without any canvas round-trip, preserving alpha exactly.
+// `ext_ao` keeps the opaque-forcing variant above (AO has no alpha).
+async function decodeExactRGBA(blob) {
+  if (typeof ImageDecoder === "undefined" || !await ImageDecoder.isTypeSupported(blob.type)) return null;
+  const decoder = new ImageDecoder({ data: await blob.arrayBuffer(), type: blob.type });
+  try {
+    const { image } = await decoder.decode();
+    try {
+      if (image.format !== "BGRA" && image.format !== "RGBA") return null;
+      const width = image.codedWidth;
+      const height = image.codedHeight;
+      const data = new Uint8Array(width * height * 4);
+      await image.copyTo(data, { layout: [{ offset: 0, stride: width * 4 }] });
+      if (image.format === "BGRA") {
+        for (let i = 0; i < data.length; i += 4) {
+          const blue = data[i];
+          data[i] = data[i + 2];
+          data[i + 2] = blue;
+        }
+      }
+      return { width, height, data };
+    } finally {
+      image.close();
+    }
+  } finally {
+    decoder.close();
+  }
+}
+
 
 async function uploadImages(engine, assets, parsed, skinId) {
   const images = JSON.parse(parsed.images_json());
@@ -116,19 +150,29 @@ export async function ensureRemoteSkin(engine, skinId) {
           h = ao.height;
           data = ao.data;
         } else {
-          try {
-            const bmp = await createImageBitmap(blob);
-            const maxD = 4096;
-            const scale = Math.min(1, maxD / Math.max(bmp.width, bmp.height));
-            w = Math.max(1, Math.round(bmp.width * scale));
-            h = Math.max(1, Math.round(bmp.height * scale));
-            const oc = new OffscreenCanvas(w, h);
-            const ctx = oc.getContext("2d");
-            ctx.drawImage(bmp, 0, 0, w, h);
-            data = ctx.getImageData(0, 0, w, h).data;
-            bmp.close();
-          } catch {
-            return;
+          // Byte-exact WebCodecs path first (no canvas premultiplication,
+          // which rounds/loses RGB on semi-transparent AOBODY3 decal edges);
+          // OffscreenCanvas fallback only where WebCodecs is unavailable.
+          const exact = await decodeExactRGBA(blob).catch(() => null);
+          if (exact) {
+            w = exact.width;
+            h = exact.height;
+            data = exact.data;
+          } else {
+            try {
+              const bmp = await createImageBitmap(blob);
+              const maxD = 4096;
+              const scale = Math.min(1, maxD / Math.max(bmp.width, bmp.height));
+              w = Math.max(1, Math.round(bmp.width * scale));
+              h = Math.max(1, Math.round(bmp.height * scale));
+              const oc = new OffscreenCanvas(w, h);
+              const ctx = oc.getContext("2d");
+              ctx.drawImage(bmp, 0, 0, w, h);
+              data = ctx.getImageData(0, 0, w, h).data;
+              bmp.close();
+            } catch {
+              return;
+            }
           }
         }
         if (image.srgb) engine.upload_remote_skin_rgba(skinId, image.index, w, h, data, false);

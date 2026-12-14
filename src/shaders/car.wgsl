@@ -377,11 +377,18 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         }
     }
 
-    // Body paint (skin3 black metallic * AO map) or standard diffuse
+    // Body paint (skin3 black metallic * AO map) or standard diffuse.
+    // Remote R35'ler peer pose rengini (xform.paint, w = 1) kullanır. Decal
+    // bayrağı (mat.pbr.z) yerli kaplama seçiminden bağımsızdır: car_loader
+    // skin3 için her zaman 1 yazar, build_remote_skin uzak gövde grubunda 1'e
+    // zorlar (AOBODY3'süz kaplamada şeffaf yedek dokuyla düz boya). Böylece
+    // uzak boya, yerli oyuncu hangi kaplamayı seçerse seçsin aynı karışımdan
+    // geçer: alfa 0 gövde boyası, 1 çıkartma (materials.js decalMode).
     var albedo: vec3<f32>;
+    let is_remote_paint = xform.paint.w > 0.5;
     if (mat.pbr.z > 0.5 && mat.pbr.z < 1.5) {
         // Skin AOBODY3 çıkartma-only (alfa = kapsam): alfa 0 gövde boyası, 1 çıkartma (materials.js decalMode)
-        let body_paint = select(mat.paint.rgb, xform.paint.rgb, xform.paint.w > 0.5);
+        let body_paint = select(mat.paint.rgb, xform.paint.rgb, is_remote_paint);
         albedo = mix(body_paint, tex.rgb, tex.a);
     } else {
         albedo = tex.rgb * mat.base_color.rgb;

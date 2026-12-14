@@ -253,6 +253,7 @@ pub struct Engine {
     tire_smoke: tire_smoke::TireSmoke,
     remote_players: Vec<f32>,
     remote_wheel_spin: [f32; 11],
+    remote_steer_sign: f32,
     remote_player_skins: HashMap<u32, String>,
     car_matrix: Mat4,
     carlight_state: (bool, f32),
@@ -405,6 +406,7 @@ impl Engine {
             tire_smoke: tire_smoke::TireSmoke::new(),
             remote_players: Vec::new(),
             remote_wheel_spin: [0.0; 11],
+            remote_steer_sign: 1.0,
             remote_player_skins: HashMap::new(),
             car_matrix: Mat4::IDENTITY,
             carlight_state: (false, 0.0),
@@ -896,7 +898,7 @@ impl Engine {
         steering_filter: f32,
         speed_sensitivity: f32,
     ) -> Result<(), JsValue> {
-        self.physics.sync_traffic(&self.traffic);
+        self.physics.sync_traffic(&self.traffic, &self.remote_bodies());
         self.physics.step_gamepad(dt, input_mask, gear_pulse, steer, throttle, brake,
             steering_speed, steering_filter, speed_sensitivity);
         self.render_frame(dt)
@@ -1291,8 +1293,9 @@ impl Engine {
         }
     }
 
-    /// True once `build_remote_skin(skin_id)` has produced at least one
-    /// material override (or the skin exists with textures uploaded).
+    /// True once `build_remote_skin(skin_id)` has finished binding that
+    /// skin's material overrides (düz-boya yedeği dahil). Yükleme sürerken
+    /// false kalır; o aralıkta uzak araç düz boyayla çizilir.
     pub fn has_remote_skin(&self, skin_id: &str) -> bool {
         self.renderer.has_remote_skin(skin_id)
     }
@@ -2235,8 +2238,26 @@ impl Engine {
         Ok(())
     }
 
+    /// Uzak oyuncuların çarpışma gövdeleri (native koordinat; taban = CoG - 0.55 m).
+    fn remote_bodies(&self) -> Vec<physics::RemoteBody> {
+        // `render_frame` ile aynı dilim kuralı (14 / eski 13 baytlık paket); uyumsuz
+        // dilimleme fizik ile çizimi farklı araçlara kaydırırdı.
+        let stride = if !self.remote_players.is_empty() && self.remote_players.len() % 14 == 0 { 14 } else if !self.remote_players.is_empty() && self.remote_players.len() % 13 == 0 { 13 } else { 14 };
+        self.remote_players
+            .chunks_exact(stride)
+            .take(11)
+            .filter(|c| c[0].is_finite() && c[1].is_finite() && c[2].is_finite())
+            .map(|c| physics::RemoteBody {
+                position: Vec3::new(c[0], c[1] - 0.55, c[2]),
+                yaw: c[3],
+                pitch: c[7],
+                speed: c[4],
+            })
+            .collect()
+    }
+
     pub fn tick(&mut self, dt: f32, input_mask: u32, gear_pulse: i32) -> Result<(), JsValue> {
-        self.physics.sync_traffic(&self.traffic);
+        self.physics.sync_traffic(&self.traffic, &self.remote_bodies());
         self.physics.step(dt, input_mask, gear_pulse);
         self.render_frame(dt)
     }
@@ -2246,7 +2267,24 @@ impl Engine {
         let t0 = perf.as_ref().map(|p| p.now()).unwrap_or(0.0);
 
         self.elapsed += dt;
-        self.physics.apply_traffic_impacts(&mut self.traffic);
+        // Oyuncu↔uzak R35 2-daire ayrıştırması: aynı katmanda (|dy|<=2.2)
+        // çakışan uzak varsa oyuncu native xz'yi en derin itmeyle dışarı taşı
+        // (uzak sabit). Üst geçitler atlanır, NaN/girdap yok.
+        if self.physics.initialized && !self.remote_players.is_empty() {
+            let (pos, yaw) = {
+                let tel = &self.physics.telemetry;
+                (tel.native_pos, tel.heading)
+            };
+            let push = resolve_remote_car_collisions(pos, yaw, &self.remote_players);
+            if push.length_squared() > 1e-12 && push.is_finite() {
+                self.physics.telemetry.native_pos.x += push.x;
+                self.physics.telemetry.native_pos.z += push.z;
+            }
+        }
+        {
+            let remotes = self.remote_bodies();
+            self.physics.apply_traffic_impacts(&mut self.traffic, &remotes);
+        }
         if self.physics.initialized {
             self.traffic.step_wrecks(dt, PhysicsWorld::world_ray, PhysicsWorld::ground_height);
         }
@@ -2571,9 +2609,24 @@ impl Engine {
         let local_gfx_offset = if self.physics.initialized {
             tel.body_matrix.inverse() * tel.graphics_matrix
         } else {
-            Mat4::IDENTITY
+            // Fizik henüz yoksa bile tekerlek tabanda dursun (CoG → görsel taban ≈ -0.55 m).
+            Mat4::from_translation(Vec3::new(0.0, -0.55, 0.0))
         };
         let remote_blink = (self.elapsed / 0.38).floor() as i64 % 2 == 0;
+        // Yerel ön tekerleğin hub dönüşünden direksiyon işaretini öğren: uzak tekerlekler
+        // yerel araçla aynı yöne dönsün (hub = Ry(k*steer) * dinlenme dönüşü).
+        if self.physics.initialized && tel.steer_angle.abs() > 0.03 {
+            if let Some((parent, world)) = self.wheel_nodes[0] {
+                let (_, rest_rot, _) = (parent.inverse() * world).to_scale_rotation_translation();
+                let (_, hub_rot, _) = tel.wheel_hub[0].to_scale_rotation_translation();
+                let d = hub_rot * rest_rot.inverse();
+                let yaw = 2.0 * d.y.atan2(d.w);
+                let yaw = if yaw > std::f32::consts::PI { yaw - std::f32::consts::TAU } else if yaw < -std::f32::consts::PI { yaw + std::f32::consts::TAU } else { yaw };
+                if yaw.abs() > 0.01 {
+                    self.remote_steer_sign = if yaw * tel.steer_angle > 0.0 { 1.0 } else { -1.0 };
+                }
+            }
+        }
         // Local headlight anchors in car space (reused for remote world transform below).
         let (hl_local_center, hl_local_half, hl_local_dir) = match self.headlight_anchors {
             Some([l, r]) => {
@@ -2592,6 +2645,10 @@ impl Engine {
                 (chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6],
                  chunk[7], chunk[8], chunk[9], chunk[10], chunk[11], chunk[12]);
             let peer_id = if stride >= 14 { chunk[13] as u32 } else { u32::MAX };
+            // Bozuk paket (NaN/sonsuz) ne tekerlek fazını ne GPU matrisini zehirlesin.
+            if !chunk.iter().all(|v| v.is_finite()) {
+                continue;
+            }
             // Wheel spin integrates per slot: spin += speed * dt / 0.34.
             self.remote_wheel_spin[slot] += speed * dt.max(0.0) / 0.34;
             let remote_native = Vec3::new(x, y, z);
@@ -2612,16 +2669,17 @@ impl Engine {
                 let Some((parent, world)) = self.wheel_nodes[i] else { return body };
                 let (rest_scale, rest_rot, rest_pos) =
                     (parent.inverse() * world).to_scale_rotation_translation();
-                let wheel_rot = if i < 2 {
-                    Quat::from_axis_angle(Vec3::Y, steer)
-                        * Quat::from_axis_angle(Vec3::X, spin)
+                // Yerel araçla aynı: hub dönüşü (direksiyon * dinlenme dönüşü) sonra yuvarlanma
+                // düğümün kendi X ekseninde (+spin ileri hareket).
+                let steer_rot = if i < 2 {
+                    Quat::from_axis_angle(Vec3::Y, self.remote_steer_sign * steer)
                 } else {
-                    Quat::from_axis_angle(Vec3::X, spin)
+                    Quat::IDENTITY
                 };
                 body * parent
                     * Mat4::from_scale_rotation_translation(
                         rest_scale,
-                        rest_rot * wheel_rot,
+                        steer_rot * rest_rot * Quat::from_axis_angle(Vec3::X, spin),
                         rest_pos,
                     )
                     * world.inverse()
@@ -3480,15 +3538,76 @@ mod glass_history_tests {
         let m = remote_car_matrix(player, remote, 0.0, 0.0, 0.0, local_gfx);
         assert!((m.w_axis.x - (-6.0)).abs() < 1e-4);
         assert!((m.w_axis.y - 12.0).abs() < 1e-4);
-        // Pitch sign: physics body_pitch > 0 (braking dive, backward +Y) must pitch the nose down.
-        let dive = remote_car_matrix(player, player, 0.0, 0.2, 0.0, Mat4::IDENTITY);
-        let fwd = dive.transform_vector3(Vec3::new(0.0, 0.0, -1.0));
-        assert!(fwd.y < -1e-4, "nose should dip on braking, got fwd.y={}", fwd.y);
-        // Roll sign: physics body_roll must match local -Y/-X convention (outward lean).
+        // body_pitch = asin(f[17]) = forward.y (sayısal olarak doğrulandı): pozitif = burun yukarı.
+        let climb = remote_car_matrix(player, player, 0.0, 0.2, 0.0, Mat4::IDENTITY);
+        let fwd = climb.transform_vector3(Vec3::new(0.0, 0.0, -1.0));
+        assert!((fwd.y - 0.2_f32.sin()).abs() < 1e-4, "nose should rise on a ramp, got fwd.y={}", fwd.y);
+        // body_roll = atan2(right.y, up.y): pozitif = sağ taraf yukarı.
         let rolled = remote_car_matrix(player, player, 0.0, 0.0, 0.2, Mat4::IDENTITY);
-        let up = rolled.transform_vector3(Vec3::Y);
-        let expected_up = (Quat::from_axis_angle(Vec3::X, -0.0) * Quat::from_axis_angle(Vec3::Z, -0.2)) * Vec3::Y;
-        assert!((up - expected_up).length() < 1e-4, "roll mismatch: got {up:?}, want {expected_up:?}");
+        let right = rolled.transform_vector3(Vec3::X);
+        assert!((right.y - 0.2_f32.sin()).abs() < 1e-4, "roll mismatch: right.y={}", right.y);
+    }
+
+    #[test]
+    fn remote_car_matrix_matches_physics_on_ramp_and_bank() {
+        // Uphill ramp: body_pitch > 0 (nose up) with yaw must lift the nose
+        // independent of order tricks; banked turn: body_roll leans with yaw.
+        // Reference built with the same ZXY-equivalent yaw-last convention
+        // (Ry * Rx * Rz) via quaternions so a YXZ/ZXY swap fails on yaw != 0.
+        for (yaw, pitch, roll) in [(0.6_f32, 0.12, 0.0), (0.6, 0.0, 0.15), (0.6, 0.08, 0.12)] {
+            let m = remote_car_matrix(Vec3::ZERO, Vec3::ZERO, yaw, pitch, roll, Mat4::IDENTITY);
+            let q = Quat::from_rotation_y(yaw)
+                * Quat::from_rotation_x(pitch)
+                * Quat::from_rotation_z(roll);
+            let fwd = m.transform_vector3(Vec3::new(0.0, 0.0, -1.0));
+            let up = m.transform_vector3(Vec3::Y);
+            let exp_fwd = q * Vec3::new(0.0, 0.0, -1.0);
+            let exp_up = q * Vec3::Y;
+            assert!((fwd - exp_fwd).length() < 1e-5, "yaw {yaw} pitch {pitch} roll {roll}: fwd {fwd:?} != {exp_fwd:?}");
+            assert!((up - exp_up).length() < 1e-5, "yaw {yaw} pitch {pitch} roll {roll}: up {up:?} != {exp_up:?}");
+            assert!(fwd.is_finite() && up.is_finite());
+            assert!((fwd.length() - 1.0).abs() < 1e-5 && (up.length() - 1.0).abs() < 1e-5);
+        }
+        // Rampa çıkışı (pitch > 0) burnu yukarı kaldırır.
+        let climb = remote_car_matrix(Vec3::ZERO, Vec3::ZERO, 0.0, 0.2, 0.0, Mat4::IDENTITY);
+        assert!(climb.transform_vector3(Vec3::new(0.0, 0.0, -1.0)).y > 1e-4);
+    }
+
+    #[test]
+    fn remote_r35s_separate_on_same_deck_and_ignore_overpass() {
+        // Aynı katmanda burun buruna iki R35 ayrışmalı (itme sonlu, NaN yok).
+        let player = Vec3::new(0.0, 10.0, 0.0);
+        let remote = Vec3::new(2.0, 10.0, 0.0);
+        let push = resolve_player_remote_push(player, 0.0, remote, 0.0)
+            .expect("overlapping R35s must collide");
+        assert!(push.is_finite());
+        assert!(push.length() > 0.05 && push.length() <= R35_COLLIDE_MAX_PUSH + 1e-4);
+        // İtme oyuncuyu uzaktan uzağa taşır (doğu-batı ekseninde -x).
+        assert!(push.x < -1e-4, "push should separate west, got {push:?}");
+        let moved = player + push;
+        // Bir karelik itmeden sonra en azından nüfuz azalmış olmalı (tünelleme yok).
+        let push2 = resolve_player_remote_push(moved, 0.0, remote, 0.0);
+        if let Some(p2) = push2 {
+            assert!(p2.length() < push.length() + 1e-4, "second push {p2:?} should not grow (first {push:?})");
+        }
+        // Tam üst üste (sıfır mesafe): yedek normalle sonlu itme, NaN yok.
+        let coincident = resolve_player_remote_push(player, 0.0, player, 0.0)
+            .expect("coincident R35s must still push");
+        assert!(coincident.is_finite() && coincident.length() > 0.5);
+        // Üst geçit (dy > 2.5): çarpışma yok.
+        let over = Vec3::new(2.0, 12.6, 0.0);
+        assert!(resolve_player_remote_push(player, 0.0, over, 0.0).is_none(), "overpass dy>2.5 must not collide");
+        // Uzakta: çarpışma yok.
+        let far = Vec3::new(20.0, 10.0, 0.0);
+        assert!(resolve_player_remote_push(player, 0.0, far, 0.0).is_none());
+        // Çoklu uzak: en derin itme döner, NaN yok, üst geçit atlanır.
+        let remotes = vec![
+            2.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 12.6, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        let total = resolve_remote_car_collisions(player, 0.0, &remotes);
+        assert!(total.is_finite() && total.length() > 0.05, "multi-remote must push, got {total:?}");
+        assert!((total - push).length() < 1e-4, "overpass entry must be ignored, got {total:?} vs {push:?}");
     }
 }
 
@@ -3496,9 +3615,9 @@ mod glass_history_tests {
 /// üzerine yön açısı, gövde yunuslama/yatma ve fizik ağırlık merkezinden R35 görsel
 /// tabanına olan ofset uygulanır.
 ///
-/// İşaret kuralı `physics.rs` ile birebir (`body_pitch = asin(f[17])`,
-/// `body_roll = atan2(-f[9], f[13])`): pozitif pitch frende burnu indirir,
-/// roll virajda yerel araçla aynı yöne yatar.
+/// İşaret kuralı `physics.rs` ile birebir (`body_pitch = asin(forward.y)`
+/// pozitif = burun yukarı, `body_roll = atan2(right.y, up.y)`): rampa ve
+/// viraj eğimi yerel araçla aynı yöne yatar.
 fn remote_car_matrix(
     player_native: Vec3,
     remote_native: Vec3,
@@ -3514,7 +3633,120 @@ fn remote_car_matrix(
     );
     Mat4::from_translation(world)
         * Mat4::from_rotation_y(remote_yaw)
-        * Mat4::from_rotation_x(-remote_pitch)
-        * Mat4::from_rotation_z(-remote_roll)
+        * Mat4::from_rotation_x(remote_pitch)
+        * Mat4::from_rotation_z(remote_roll)
         * local_gfx_offset
+}
+
+/// R35 (4.65m x 1.90m) 2-daire carrousel çarpışması: her araç ön/arka iki daire
+/// (yarıçap, boy/4 ve genişlik/2'den), aynı katmandaki (|dy|<=2.2) uzaklarla.
+/// NaN/girdap yok (sonlu kontrol, sıfır mesafede yedek normal), tünelleme yok
+/// (kare başına max itme, her render karesinde ayrıştırma).
+const R35_COLLIDE_LEN: f32 = 4.65;
+const R35_COLLIDE_WID: f32 = 1.90;
+const R35_CIRCLE_OFF: f32 = R35_COLLIDE_LEN / 4.0;
+const R35_CIRCLE_R: f32 = 1.501;
+const R35_COLLIDE_DY_SKIP: f32 = 2.2;
+const R35_COLLIDE_MAX_PUSH: f32 = 1.5;
+
+/// R35 ön/arka daire merkezleri (xz, native): ileri = (sin yaw, cos yaw).
+fn r35_circles_2d(x: f32, z: f32, yaw: f32) -> [(f32, f32); 2] {
+    let (sy, cy) = yaw.sin_cos();
+    let (fx, fz) = (sy, cy);
+    [
+        (x + fx * R35_CIRCLE_OFF, z + fz * R35_CIRCLE_OFF),
+        (x - fx * R35_CIRCLE_OFF, z - fz * R35_CIRCLE_OFF),
+    ]
+}
+
+/// Tek uzak R35'e karşı oyuncu itmesi: `Some(düzeltme)` çakışınca (xz),
+/// `None` çakışma yoksa / üst geçit (|dy|>2.2) / sonlu değilse.
+/// En derin daire çiftinin tam nüfuzunu döndürür (uzak sabit, oyuncu kaçar).
+fn resolve_player_remote_push(
+    player: Vec3,
+    player_yaw: f32,
+    remote: Vec3,
+    remote_yaw: f32,
+) -> Option<Vec3> {
+    if !player.is_finite() || !remote.is_finite() || !player_yaw.is_finite() || !remote_yaw.is_finite() {
+        return None;
+    }
+    if (player.y - remote.y).abs() > R35_COLLIDE_DY_SKIP {
+        return None;
+    }
+    let pc = r35_circles_2d(player.x, player.z, player_yaw);
+    let rc = r35_circles_2d(remote.x, remote.z, remote_yaw);
+    let mut best: Option<(f32, f32, f32)> = None; // (penetrasyon, nx, nz)
+    for (px, pz) in pc {
+        for (rx, rz) in rc {
+            if !px.is_finite() || !pz.is_finite() || !rx.is_finite() || !rz.is_finite() {
+                continue;
+            }
+            let (dx, dz) = (px - rx, pz - rz);
+            let dist_sq = dx * dx + dz * dz;
+            if !dist_sq.is_finite() {
+                continue;
+            }
+            let dist = dist_sq.sqrt();
+            let diameter = R35_CIRCLE_R * 2.0;
+            if dist >= diameter {
+                continue;
+            }
+            let (nx, nz) = if dist > 1e-4 {
+                (dx / dist, dz / dist)
+            } else {
+                // Çakışık merkezler: uzak ileri eksenine dik yedek normal (NaN yok).
+                let (sy, cy) = remote_yaw.sin_cos();
+                (cy, -sy)
+            };
+            if !nx.is_finite() || !nz.is_finite() {
+                continue;
+            }
+            let pen = diameter - dist;
+            if !pen.is_finite() || pen <= 0.0 {
+                continue;
+            }
+            if best.map_or(true, |(b, _, _)| pen > b) {
+                best = Some((pen, nx, nz));
+            }
+        }
+    }
+    best.map(|(pen, nx, nz)| {
+        let push = pen.min(R35_COLLIDE_MAX_PUSH);
+        Vec3::new(nx * push, 0.0, nz * push)
+    })
+}
+
+/// Tüm uzaklara karşı oyuncu pozu: en derin itme bir kez uygulanır
+/// (birikimli fırlatma yok), üst geçitler atlanır. Dönüş: düzeltme vektörü.
+fn resolve_remote_car_collisions(
+    player: Vec3,
+    player_yaw: f32,
+    remote_players: &[f32],
+) -> Vec3 {
+    if !player.is_finite() || !player_yaw.is_finite() || remote_players.is_empty() {
+        return Vec3::ZERO;
+    }
+    let stride = if remote_players.len() % 14 == 0 {
+        14
+    } else if remote_players.len() % 13 == 0 {
+        13
+    } else {
+        return Vec3::ZERO;
+    };
+    let mut best: Option<(f32, Vec3)> = None;
+    for chunk in remote_players.chunks_exact(stride) {
+        let (x, y, z, yaw) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        if ![x, y, z, yaw].iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let remote = Vec3::new(x, y, z);
+        if let Some(push) = resolve_player_remote_push(player, player_yaw, remote, yaw) {
+            let pen = push.length();
+            if best.map_or(true, |(b, _)| pen > b) {
+                best = Some((pen, push));
+            }
+        }
+    }
+    best.map(|(_, p)| p).unwrap_or(Vec3::ZERO)
 }
