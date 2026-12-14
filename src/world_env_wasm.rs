@@ -244,6 +244,9 @@ impl WorldEnv {
         }
         engine.set_rain3d_input(rain.rain_strength as f32, rain.wind_velocity[0] as f32,
             rain.wind_velocity[2] as f32);
+        // Cam boncuk simi: barınak sonrası gerçek kare yağmuru + pozu beslenir
+        // (beslenene kadar sim kuru/boş kalır, uydurma emisyon yok).
+        engine.set_windscreen_weather(rain.local_rain, rain.rain_exposure);
         let [x, y, z] = rgb(rain.haze_wind);
         engine.set_rain_haze(rain.haze_intensity as f32, rain.haze_distance as f32, x, y, z);
         Ok(phase)

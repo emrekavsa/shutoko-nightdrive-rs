@@ -14,12 +14,57 @@ use shutoko_physics_bridge::{
 
 pub const PHYSICS_STEP: f32 = 0.003;
 
+/// drive-physics.js `read()` duruş bekçisi: tam duruş ~1 sn sürmeden
+/// (300 fizik adımı) tutma pozu kurulmaz.
+pub const STILL_STEPS: u32 = 300;
+
+/// drive-physics.js `configure(p)` karşılığı: her adımda çekirdeğe itilen
+/// sürüş yardımcıları. Varsayılanlar vehicle.js `newVehicle()` ile aynıdır
+/// (manuel vites, otomatik debriyaj, ABS açık); fren öncülü ve diğerleri Rust
+/// tarafının mevcut değerlerini korur.
+#[derive(Clone, Copy, Debug)]
+struct DriveConfig {
+    auto_shift: bool,
+    auto_clutch: bool,
+    abs: bool,
+    brake_bias: f32,
+    brake_power: f32,
+    boost: f32,
+    ignition: bool,
+}
+
+impl Default for DriveConfig {
+    fn default() -> Self {
+        Self {
+            auto_shift: false,
+            auto_clutch: true,
+            abs: true,
+            brake_bias: 0.65,
+            brake_power: 1.20,
+            boost: 1.0,
+            ignition: true,
+        }
+    }
+}
+
+/// drive-physics.js `read()` duruş koşulu birebir:
+/// `|hız| < 0.08 && |yan| < 0.08 && |dikey| < 0.05 && |yaw| < 0.04 && gaz <= 0.05`.
+/// Gaz sinyali `f[26]`dir (telemetride `gas_pedal`; JS `p.throttle`).
+fn still_gate(speed: f32, side: f32, vertical: f32, yaw_rate: f32, gas: f32) -> bool {
+    speed.abs() < 0.08
+        && side.abs() < 0.08
+        && vertical.abs() < 0.05
+        && yaw_rate.abs() < 0.04
+        && !(gas > 0.05)
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DriveTelemetry {
     pub native_pos: Vec3,
     pub speed_mps: f32,
     pub side_speed_mps: f32,
     pub local_vertical_speed: f32,
+    pub neck_ground: [f32; 3],
     pub acc_g: [f32; 3],
     pub steer_norm: f32,
     pub yaw_rate: f32,
@@ -56,10 +101,14 @@ pub struct DriveTelemetry {
 pub struct PhysicsWorld {
     pub initialized: bool,
     compound: i32,
+    config: DriveConfig,
+    config_dirty: bool,
     pub accumulator: f32,
     pub telemetry: DriveTelemetry,
     pub loaded_collision_tiles: u32,
     wheel_rotation: [f32; 4],
+    /// drive-physics.js `stillSteps`: ardışık duruş substep sayacı.
+    still_steps: u32,
     traffic_shapes: [bool; MAX_TRAFFIC_INSTANCES],
     traffic_bodies: [bool; MAX_TRAFFIC_INSTANCES],
 }
@@ -69,10 +118,13 @@ impl PhysicsWorld {
         Self {
             initialized: false,
             compound: 0,
+            config: DriveConfig::default(),
+            config_dirty: false,
             accumulator: 0.0,
             telemetry: DriveTelemetry::default(),
             loaded_collision_tiles: 0,
             wheel_rotation: [0.0; 4],
+            still_steps: 0,
             traffic_shapes: [false; MAX_TRAFFIC_INSTANCES],
             traffic_bodies: [false; MAX_TRAFFIC_INSTANCES],
         }
@@ -216,15 +268,51 @@ impl PhysicsWorld {
         [30, 35, 40, 45].map(drive_condition)
     }
 
-    fn apply_compound(index: i32) {
-        drive_config(0, 1, 1, index, 0.65, 1.0, 1.0, 1);
+    fn apply_compound(&self, index: i32) {
+        let c = self.config;
+        drive_config(
+            c.auto_shift as i32,
+            c.auto_clutch as i32,
+            c.abs as i32,
+            index,
+            c.brake_bias,
+            c.brake_power,
+            c.boost,
+            c.ignition as i32,
+        );
+    }
+
+    /// vehicle.js `transmission`: manuel kol vitesi otomatiği kapatır
+    /// (tick içinde her manuel istekte çağrılır).
+    pub fn set_transmission_auto(&mut self, auto: bool) {
+        if self.config.auto_shift != auto {
+            self.config.auto_shift = auto;
+            self.config_dirty = true;
+        }
+    }
+
+    /// vehicle.js `clutchAssist` karşılığı.
+    pub fn set_auto_clutch(&mut self, on: bool) {
+        if self.config.auto_clutch != on {
+            self.config.auto_clutch = on;
+            self.config_dirty = true;
+        }
+    }
+
+    pub fn auto_clutch(&self) -> bool {
+        self.config.auto_clutch
+    }
+
+    /// Duruş tutma kuruldu mu (ardışık duruş adım eşiği aşıldı mı).
+    pub fn rest_settled(&self) -> bool {
+        self.still_steps >= STILL_STEPS
     }
 
     pub fn select_compound(&mut self, index: u32) -> bool {
         if !self.initialized || index > i32::MAX as u32 { return false; }
-        Self::apply_compound(index as i32);
+        self.apply_compound(index as i32);
         if self.tyre_indices() != [index as f32; 4] {
-            Self::apply_compound(self.compound);
+            self.apply_compound(self.compound);
             return false;
         }
         self.compound = index as i32;
@@ -245,8 +333,10 @@ impl PhysicsWorld {
         self.traffic_shapes.fill(false);
         self.traffic_bodies.fill(false);
         self.accumulator = 0.0;
+        self.still_steps = 0;
         // Referans varsayılanı (vehicle.js newVehicle): manuel vites (E/Q), otomatik debriyaj, ABS açık, motor açık
-        Self::apply_compound(self.compound);
+        self.apply_compound(self.compound);
+        self.config_dirty = false;
         self.initialized = true;
         self.read_state();
         Ok(())
@@ -256,11 +346,17 @@ impl PhysicsWorld {
         if !self.initialized {
             return;
         }
+        // drive-physics.js configure(p): sürüş yardımcıları her adımda çekirdeğe itilir.
+        if self.config_dirty {
+            self.apply_compound(self.compound);
+            self.config_dirty = false;
+        }
         self.accumulator = (self.accumulator + dt.clamp(0.0, 0.05)).min(0.06);
         let mut pulse = gear_pulse;
         while self.accumulator >= PHYSICS_STEP {
             drive_step(input_mask, pulse);
             self.accumulate_wheel_rotation();
+            self.accumulate_still();
             pulse = 0;
             self.accumulator -= PHYSICS_STEP;
         }
@@ -282,11 +378,16 @@ impl PhysicsWorld {
         if !self.initialized {
             return;
         }
+        if self.config_dirty {
+            self.apply_compound(self.compound);
+            self.config_dirty = false;
+        }
         self.accumulator = (self.accumulator + dt.clamp(0.0, 0.05)).min(0.06);
         let mut pulse = gear_pulse;
         while self.accumulator >= PHYSICS_STEP {
             drive_step_gamepad(input_mask, pulse, steer, throttle, brake, steering_speed, steering_filter, speed_sensitivity);
             self.accumulate_wheel_rotation();
+            self.accumulate_still();
             pulse = 0;
             self.accumulator -= PHYSICS_STEP;
         }
@@ -305,6 +406,22 @@ impl PhysicsWorld {
             if w.is_finite() {
                 self.wheel_rotation[i] += w * PHYSICS_STEP;
             }
+        }
+    }
+
+    /// drive-physics.js `read()` duruş sayacı (her fizik adımında): duruş
+    /// koşulu bozulursa sıfırlanır, `read_state()` sonrası `rest_settled()`
+    /// ile okunur.
+    fn accumulate_still(&mut self) {
+        let len = drive_state_len();
+        if len < 32 {
+            return;
+        }
+        let f = unsafe { std::slice::from_raw_parts(drive_state_ptr(), len) };
+        if still_gate(f[5], f[3], f[4], f[31], f[26]) {
+            self.still_steps = self.still_steps.saturating_add(1);
+        } else {
+            self.still_steps = 0;
         }
     }
 
@@ -338,6 +455,7 @@ impl PhysicsWorld {
             speed_mps: f[5],
             side_speed_mps: f[3],
             local_vertical_speed: f[4],
+            neck_ground: if len >= 162 { [f[159], f[160], f[161]] } else { [0., 1., 0.] },
             acc_g: if len >= 159 { [f[156], f[157], f[158]] } else { [0.0; 3] },
             steer_norm: f[24],
             yaw_rate: f[31],
@@ -374,5 +492,50 @@ impl PhysicsWorld {
             wheel_rotation: self.wheel_rotation,
             body_matrix: Mat4::from_cols_array(&body),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn still_gate_matches_drive_physics_read() {
+        // drive-physics.js `read()`: tüm sinyaller eşikte, gaz kapalı.
+        assert!(still_gate(0.0, 0.0, 0.0, 0.0, 0.0));
+        assert!(still_gate(0.079, 0.079, 0.049, 0.039, 0.05));
+        // Tek sinyal eşiği aşarsa duruş sayacı sıfırlanır.
+        assert!(!still_gate(0.08, 0.0, 0.0, 0.0, 0.0));
+        assert!(!still_gate(0.0, 0.08, 0.0, 0.0, 0.0));
+        assert!(!still_gate(0.0, 0.0, 0.05, 0.0, 0.0));
+        assert!(!still_gate(0.0, 0.0, 0.0, 0.04, 0.0));
+        assert!(!still_gate(0.0, 0.0, 0.0, 0.0, 0.051));
+        // Eski Rust eşiği (|hız| < 0.15) tek başına artık tutmaz.
+        assert!(!still_gate(0.14, 0.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn config_defaults_match_new_vehicle() {
+        // vehicle.js newVehicle: manuel, otomatik debriyaj, ABS açık, motor açık.
+        let world = PhysicsWorld::new();
+        assert!(!world.config.auto_shift);
+        assert!(world.config.auto_clutch);
+        assert!(world.config.abs);
+        assert!(world.config.ignition);
+        assert!(!world.config_dirty);
+        assert!(!world.rest_settled());
+    }
+
+    #[test]
+    fn transmission_setters_latch_until_applied() {
+        let mut world = PhysicsWorld::new();
+        world.set_transmission_auto(true);
+        assert!(world.config_dirty);
+        world.set_transmission_auto(true);
+        world.set_auto_clutch(false);
+        assert!(!world.auto_clutch());
+        // Başlatılmamış dünyada adım erken döner; bayrak korunur.
+        world.step(0.016, 0, 0);
+        assert!(world.config_dirty);
     }
 }

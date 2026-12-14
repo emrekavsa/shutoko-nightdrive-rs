@@ -3,65 +3,67 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#090d11" />
+    <meta name="theme-color" content="#0b0b0b" />
     <title>assettokavsa</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/vendor/src/style.css" />
+    <link rel="stylesheet" href="/menu.css" />
   </head>
   <body>
     <canvas id="world" aria-label="Üç boyutlu kokpit sürüşü"></canvas>
     <div class="film-grain" aria-hidden="true"></div>
     <div class="vignette" aria-hidden="true"></div>
     <div id="damage" aria-hidden="true"></div>
-    <div id="loading">
-      <span id="loading-label">yükleniyor</span>
+    <div id="loading" role="status">
+      <div class="loading-brand">assetto<span>kavsa</span></div>
+      <span id="loading-label">Yükleniyor…</span>
       <div class="loading-line"></div>
     </div>
 
-    <header class="masthead">
-      <a href="#" id="brand" aria-label="Ana menü"
-        >首都高 <span>SHUTOKO<span class="brand-sub">NIGHTDRIVE</span></span></a
-      >
-      <div class="session-tag">
-        <i></i> TOKYO AFTER HOURS <span>23:48</span>
-      </div>
-      <div class="header-buttons">
-        <button
-          id="sound"
-          class="icon-button"
-          aria-label="Sesi kapat"
-          title="Ses · M"
-        >
-          <svg viewBox="0 0 24 24">
-            <path
-              d="M4 9v6h4l5 4V5L8 9H4zm12-1c2 2 2 6 0 8m3-11c4 4 4 10 0 14"
-            />
-          </svg></button
-        ><button
-          id="pause"
-          class="icon-button"
-          aria-label="Oyunu duraklat"
-          title="Duraklat · Esc"
-          hidden
-        >
-          <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
-        </button>
-      </div>
-    </header>
     <main id="menu" class="menu minimal-menu">
-      <section class="garage" aria-label="Araç seçimi">
-        <div class="garage-cars">
-          <button class="garage-car" type="button" data-car="bkxhm-nissan-gtr-21-rb-kit" aria-pressed="true"><img src="/cars/bkxhm-nissan-gtr-21-rb-kit/preview.jpg" alt=""><span><small>NISSAN · 2021</small><strong>GT-R R35</strong><em>Rocket Bunny · T-Spec</em></span></button>
-        </div>
-        <label class="garage-skin" id="garage-skin-row" hidden><span>Kaplama</span><select id="car-skin" aria-label="Araç kaplaması"></select></label>
-        <label class="garage-skin" id="garage-spawn-row" hidden><span>Başlangıç</span><select id="spawn-point" aria-label="Başlangıç noktası"></select></label>
-        <nav class="minimal-actions" aria-label="Ana menü">
-          <button id="start" class="minimal-play" data-state="warming">Hazırlanıyor…</button>
-          <button id="settings-open" class="minimal-settings">Ayarlar</button>
-        </nav>
-      </section>
+      <div class="menu-layout">
+        <header class="menu-heading">
+          <h1>assetto<span>kavsa</span></h1>
+          <button type="button" id="settings-open">Ayarlar</button>
+        </header>
+        <section class="garage-car" aria-label="Seçili araç">
+          <img src="/cars/bkxhm-nissan-gtr-21-rb-kit/preview.jpg" alt="Nissan GT-R R35">
+          <h2>Nissan GT-R R35</h2>
+          <p>2021 · Rocket Bunny T-Spec</p>
+        </section>
+        <section class="drive-options" aria-label="Sürüş seçenekleri">
+          <div class="mp-toggle" role="group" aria-label="Oyun modu">
+            <button type="button" id="mp-mode-single" aria-pressed="true">Tek oyuncu</button>
+            <button type="button" id="mp-mode-multi" aria-pressed="false">Çok oyunculu</button>
+          </div>
+          <label id="garage-skin-row" hidden>Kaplama<select id="car-skin"></select></label>
+          <label id="garage-spawn-row" hidden>Başlangıç noktası<select id="spawn-point"></select></label>
+          <button id="start" data-state="warming">Hazırlanıyor…</button>
+          <div id="mp-panel" hidden>
+            <input id="mp-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Oyuncu adı" aria-label="Oyuncu adı">
+            <button type="button" id="mp-create">Oda kur</button>
+            <input id="mp-code" type="text" maxlength="4" autocomplete="off" spellcheck="false" placeholder="Oda kodu" aria-label="Oda kodu">
+            <button type="button" id="mp-join">Katıl</button>
+            <button type="button" id="mp-leave" hidden>Odadan ayrıl</button>
+            <div id="mp-status" role="status">Oyuncu adını girip oda kur veya kodla katıl</div>
+          </div>
+        </section>
+      </div>
     </main>
+    <dialog id="respawn" aria-labelledby="respawn-title">
+      <form>
+        <label id="respawn-title" for="respawn-point">Başlangıç noktası</label>
+        <select id="respawn-point"></select>
+        <p id="respawn-status" role="status"></p>
+        <div><button type="button" id="respawn-cancel">Vazgeç</button>
+          <button type="submit" id="respawn-go" autofocus>Onayla</button></div>
+      </form>
+    </dialog>
     <div id="hud" hidden>
+      <div id="mp-hud" hidden style="position:fixed;top:14px;left:50%;transform:translateX(-50%);padding:6px 12px;border-radius:8px;background:rgba(10,14,20,0.72);color:#e8eef6;font:600 12px/1.2 monospace;letter-spacing:.04em;z-index:20;pointer-events:none;"></div>
+      <div id="full-map" hidden aria-label="Tam yol haritası">
+        <span class="map-self" aria-label="Konumun"></span>
+      </div>
       <div class="route-hud">
         <canvas id="minimap" width="240" height="140" aria-label="Yaklaşan yolun haritası"></canvas>
       </div>
@@ -224,7 +226,7 @@
           ><span><kbd>A D / ← →</kbd> Direksiyon</span
           ><span><kbd>SPACE</kbd> El freni</span
           ><span><kbd>Q / E</kbd> Vites − / +</span
-          ><span><kbd>R</kbd> Yeniden başla</span><span><kbd>M</kbd> Ses</span
+          ><span><kbd>R</kbd> Yeniden başla</span><span><kbd>M</kbd> Tam harita</span
           ><span><kbd>F</kbd> Tam ekran</span><span><kbd>L</kbd> Farlar</span
           ><span><kbd>B / V</kbd> Silecek + / −</span><span><kbd>H</kbd> Korna</span
           ><span><kbd>F3</kbd> Performans ayrıntısı</span><span><kbd>Tab</kbd> Kamera değiştir</span>

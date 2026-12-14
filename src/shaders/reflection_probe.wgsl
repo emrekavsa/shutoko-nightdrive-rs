@@ -32,7 +32,7 @@ fn filter_probe(@builtin(global_invocation_id) id: vec3<u32>) {
     let roughness = 1.0 - sqrt(1.0 - level / 4.0);
     let alpha = roughness * roughness;
     let alpha2 = alpha * alpha;
-    const SAMPLES = 256u;
+    const SAMPLES = 48u;
     var sum = vec3<f32>(0.0);
     var weight = 0.0;
     for (var i = 0u; i < SAMPLES; i++) {

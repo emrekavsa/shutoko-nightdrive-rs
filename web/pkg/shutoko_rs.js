@@ -241,10 +241,12 @@ export class Engine {
      * @param {number} part_group
      * @param {Uint8Array | number[]} vertex_bytes
      * @param {Uint8Array | number[]} index_bytes
+     * @param {boolean} cockpit_hidden
      */
-    add_car_mesh(material_id, part_group, vertex_bytes, index_bytes) {
+    add_car_mesh(material_id, part_group, vertex_bytes, index_bytes, cockpit_hidden) {
         const val3 = +material_id;
         const val4 = +part_group;
+        const val5 = +cockpit_hidden;
         let ptr0, len0, ptr1, len1;
         try {
             ptr0 = passArray8ToWasm0(vertex_bytes, wasm.__wbindgen_malloc);
@@ -256,7 +258,7 @@ export class Engine {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.engine_add_car_mesh(this.__wbg_ptr, val3, val4, ptr0, len0, ptr1, len1);
+        wasm.engine_add_car_mesh(this.__wbg_ptr, val3, val4, ptr0, len0, ptr1, len1, val5);
     }
     /**
      * @param {number} tile_id
@@ -450,6 +452,9 @@ export class Engine {
     /**
      * drive-physics.js takeAudioFrame: [grip×4, 3×(var, closing, scrape, x, y, z)] — temas konumu araç yerelinde.
      * Temas verisi okunur okunmaz temizlenir (3 ms'lik çarpma kare arasında kaybolmaz).
+     * Aktif temas aynı karede sarsıntı tepmesini de kurar (road-audio.js
+     * `ContactAudio.update` darbe eşiği `closing >= 2/3.6` m/s → 1.0,
+     * altında kalan sürtme bordür kuralı → 0.15); `update_instruments` tüketir.
      * @returns {Float32Array}
      */
     audio_frame() {
@@ -729,6 +734,13 @@ export class Engine {
         wasm.engine_drop_render_tile(this.__wbg_ptr, ptr0, len0);
     }
     /**
+     * @param {number} tracking
+     * @param {number} force
+     */
+    enable_script_neck(tracking, force) {
+        wasm.engine_enable_script_neck(this.__wbg_ptr, tracking, force);
+    }
+    /**
      * [exposure, maximumExposure, staticMix, yebis, cbe, aeMax, screenAvg, hasScreen, cubeAvg, lo, hi, hasCube, ...]
      * @returns {Float32Array}
      */
@@ -744,6 +756,165 @@ export class Engine {
      */
     gamepad_script_dt(dt) {
         wasm.engine_gamepad_script_dt(this.__wbg_ptr, dt);
+    }
+    /**
+     * Tüketici durumu (tanı): kapı + yüklenen pane sayısı. Piksel iddiası yok.
+     * @returns {string}
+     */
+    glass_consumer_status() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_glass_consumer_status(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Bağlı su/iz/final çerçevesi (tanı): `Renderer::glass_frame_status`
+     * çıktısı — gölge başlığı + `bound` + `probeReady`. Piksel iddiası yok.
+     * @returns {string}
+     */
+    glass_frame_status() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_glass_frame_status(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Cam girdi/kapı durumu (tanı, saf veri): gerçek pane çerçeveleri +
+     * gerçek ıslaklık (`weather_fx[1]`) + gerçek pencere açıklığı ile
+     * `glass_rain::pane_overlay_visible` kapısı her yuva için çalışır;
+     * silecek açısı `glass_rain::wiper_angle` ile gerçek fazdan gelir.
+     * Silecek dilim uçları `car_loader::WiperBlade` ile bağlıdır (gerçek
+     * SUB1 bbox uçları + dinlenme mesh dünyası): animasyonlu uç
+     * `wipers[side].delta(faz) * mesh_world * local` ile bulunur, ön pane
+     * `glass_rain::project_blade_uv` ile izdüşer. Klip/pane eksikse
+     * `bladesBound=false` raporlanır, park pozu gösterilir, uydurma dilim yok.
+     * Önceki/şimdiki dilim geçmişi (`glass-water.js` `lastBlade` anlık
+     * görüntüsü) sim kadansında tutulur: ilk bağda `previous = current`
+     * (süpürme yok), klip yoksa dinlenme pozu izdüşer (hâlâ `old == cur`,
+     * süpürme yok). Pane ataleti gerçek hız farkından gelir
+     * (`glass-rain.js` `lastSpeed` izi + `lateralAcceleration`): ilk karede
+     * boyuna ivme 0, geçersiz `dt`/hızda durum değişmez. Piksel iddiası yok.
+     * @returns {string}
+     */
+    glass_inputs_status() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_glass_inputs_status(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Proxy optik geçidi (tanı): kapı + indis + eksik girdiler. Piksel iddiası yok.
+     * @returns {string}
+     */
+    glass_optics_status() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_glass_optics_status(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {number}
+     */
+    glass_rain_pane_count() {
+        const ret = wasm.engine_glass_rain_pane_count(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Bir panenin 128² kaplama maskesi (satır-öncelikli). Yoksa boş döner.
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    glass_rain_pane_mask(index) {
+        const ret = wasm.engine_glass_rain_pane_mask(this.__wbg_ptr, index);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Bir panenin `TANGENT.xy` geçişi (düz `[x0,y0,...]`).
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    glass_rain_pane_native_uv(index) {
+        const ret = wasm.engine_glass_rain_pane_native_uv(this.__wbg_ptr, index);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Bir panenin sınırlayıcı-kutu UV'si (`ids` sırasıyla, düz `[u0,v0,...]`).
+     * @param {number} index
+     * @returns {Float32Array}
+     */
+    glass_rain_pane_uv(index) {
+        const ret = wasm.engine_glass_rain_pane_uv(this.__wbg_ptr, index);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Altı pane özeti (tüketici: yağmur/GPU paketi). Sıra `glass-rain.js` ile aynı:
+     * front, rear_sides bileşenleri, driver, passenger. Maske/UV hamlesi ayrı
+     * erişimcilerde; bu JSON yalnız çerçeve + kaynak bilgisidir.
+     * @returns {string}
+     */
+    glass_rain_panes_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_glass_rain_panes_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Renderer tüketici çerçevesi (tanı/sözleşme, saf veri): `glass-water.js`
+     * `GlassWater.update` yazım sırasının Rust karşılığı — 3 dilim + 3 eski
+     * dilim (pane UV, parkta `-2`) ve 6 pane ataleti (pane düzlemi, ±25).
+     * Aynı çerçeve her kadans adımında `step_windscreen` içinden tipli
+     * arayüzle tampona yazılır (`Renderer::set_glass_water_frame` /
+     * `set_glass_trace_blades` / `set_glass_final_blades`); kapı kapalı
+     * olduğu için dispatch yok, tampon/gölge gerçektir. Piksel iddiası yok.
+     * @returns {string}
+     */
+    glass_water_frame_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_glass_water_frame_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * @param {boolean} on
@@ -1014,10 +1185,24 @@ export class Engine {
         wasm.engine_set_acoustic_zones(this.__wbg_ptr, ptr0, len0);
     }
     /**
+     * vehicle.js `clutchAssist` karşılığı (web/main.js sahibine API).
+     * @param {boolean} on
+     */
+    set_auto_clutch(on) {
+        wasm.engine_set_auto_clutch(this.__wbg_ptr, on);
+    }
+    /**
      * @param {number} v
      */
     set_cabin_debug(v) {
         wasm.engine_set_cabin_debug(this.__wbg_ptr, v);
+    }
+    /**
+     * Geçici tanı: 1 ise kabin lamba ızgarası baypas edilir (shader geri-dönüş yolu).
+     * @param {number} v
+     */
+    set_cabin_grid_bypass(v) {
+        wasm.engine_set_cabin_grid_bypass(this.__wbg_ptr, v);
     }
     /**
      * @param {number} mode
@@ -1147,6 +1332,23 @@ export class Engine {
         wasm.engine_set_fog(this.__wbg_ptr, r, g, b, density);
     }
     /**
+     * Gerçek damla detayı (`/presets/csp/drops-detail.png` RGBA; `glass-refraction.js`
+     * `NoColorSpace` karşılığı). Boyut tutmazsa `Err` (yer tutucu korunur).
+     * @param {number} w
+     * @param {number} h
+     * @param {Uint8Array | number[]} rgba
+     */
+    set_glass_drop_detail(w, h, rgba) {
+        const val2 = +w;
+        const val3 = +h;
+        const ptr0 = passArray8ToWasm0(rgba, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.engine_set_glass_drop_detail(this.__wbg_ptr, val2, val3, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * @param {Uint8Array | number[]} data
      */
     set_ground_fog_volume(data) {
@@ -1233,6 +1435,17 @@ export class Engine {
         wasm.engine_set_mirror_geometry(this.__wbg_ptr, idx, cx, cy, cz, nx, ny, nz);
     }
     /**
+     * @param {number} distance
+     * @param {number} forward
+     * @param {number} side
+     * @param {number} x
+     * @param {number} y
+     * @param {number} z
+     */
+    set_neck_road(distance, forward, side, x, y, z) {
+        wasm.engine_set_neck_road(this.__wbg_ptr, distance, forward, side, x, y, z);
+    }
+    /**
      * @param {number} kind
      * @param {number} x
      * @param {number} y
@@ -1312,6 +1525,15 @@ export class Engine {
         const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         wasm.engine_set_rain_haze_noise(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
+     * Multiplayer remote players: packed [x, y, z, yaw, r, g, b, brake, ...].
+     * @param {Float32Array | number[]} data
+     */
+    set_remote_players(data) {
+        const ptr0 = passArrayF32ToWasm0(data, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_set_remote_players(this.__wbg_ptr, ptr0, len0);
     }
     /**
      * road-water.js update(dt, {wet, water}): yol su deposu ve saati.
@@ -1475,6 +1697,14 @@ export class Engine {
         }
     }
     /**
+     * @param {Uint32Array | number[]} ids
+     */
+    set_traffic_closed_lanes(ids) {
+        const ptr0 = passArray32ToWasm0(ids, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_set_traffic_closed_lanes(this.__wbg_ptr, ptr0, len0);
+    }
+    /**
      * Fleet palettes in linear RGB (traffic-fleet.js modelColor).
      * @param {Float32Array | number[]} modern
      * @param {Float32Array | number[]} vintage
@@ -1492,6 +1722,14 @@ export class Engine {
             throw e;
         }
         wasm.engine_set_traffic_palettes(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+    }
+    /**
+     * vehicle.js `transmission` karşılığı (web/main.js sahibine API):
+     * otomatik vites çekirdek `auto_shifter` yardımını açar/kapatır.
+     * @param {boolean} auto
+     */
+    set_transmission_auto(auto) {
+        wasm.engine_set_transmission_auto(this.__wbg_ptr, auto);
     }
     /**
      * @param {number} index
@@ -1546,6 +1784,27 @@ export class Engine {
             throw e;
         }
         wasm.engine_set_wheel_node(this.__wbg_ptr, val3, ptr0, len0, ptr1, len1);
+    }
+    /**
+     * Gerçek pencere açıklığı (`car-model.js` `windows.{driver,passenger}` karşılığı,
+     * `windowTarget/travel` integrasyonu host tarafında; burada yalnız durum tutulur).
+     * `side`: 0 = driver, 1 = passenger. Aralık dışı yuva yok sayılır.
+     * İlk değer `0` (kapalı, referans ilk değeriyle aynı); uydurma açılma yok.
+     * @param {number} side
+     * @param {number} value
+     */
+    set_window_open(side, value) {
+        wasm.engine_set_window_open(this.__wbg_ptr, side, value);
+    }
+    /**
+     * Cam boncuk siminin kare yağmur beslemesi: `WorldEnv::apply_frame`
+     * gerçek `RainOut::{local_rain, rain_exposure}` değerlerini yazar.
+     * Beslenene kadar yağmur 0'dır (emisyon yok, uydurma girdi yok).
+     * @param {number} rain
+     * @param {number} exposure
+     */
+    set_windscreen_weather(rain, exposure) {
+        wasm.engine_set_windscreen_weather(this.__wbg_ptr, rain, exposure);
     }
     /**
      * @param {number} side
@@ -1892,6 +2151,23 @@ export class Engine {
         }
     }
     /**
+     * GPU pane tablosunu gerçek çerçevelerden kurar (tüketici kancası).
+     * Sıra `PANE_NAMES` yuvasıdır; kaynakta olmayan yuva etkisiz yazılır
+     * (uydurma rect yok). Kapı kapalı (`GLASS_WATER_LIVE = false`) iken
+     * yalnız tampon güncellenir, çizim/dispatch tetiklenmez. Döner: etkin
+     * giriş sayısı.
+     *
+     * Aynı çağrı gerçek proxy optik çorbasını da yükler
+     * (`car_loader::GlassRainPane::proxy_*` → `upload_glass_proxy`;
+     * `glass-refraction.js` `createEntries` karşılığı). Proxy boşsa optik
+     * çizim yok demektir (kapı gerekçesi).
+     * @returns {number}
+     */
+    upload_glass_panes() {
+        const ret = wasm.engine_upload_glass_panes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * @param {string} path
      * @param {number} width
      * @param {number} height
@@ -1914,6 +2190,50 @@ export class Engine {
             throw e;
         }
         wasm.engine_upload_map_rgba(this.__wbg_ptr, ptr0, len0, val3, val4, ptr1, len1, val5);
+    }
+    /**
+     * Boncuk simi durumu (tanı): canlı boncuk + sayaçlar + besleme. Kapı
+     * (`GLASS_WATER_LIVE`) kapalı kalır; piksel iddiası yok.
+     * @returns {string}
+     */
+    windscreen_status() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_windscreen_status(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Gerçek `wiperDirt` çıktısı (256 kir texeli, tanı/doğrulama için).
+     * @returns {Float32Array}
+     */
+    windscreen_wiper_dirt() {
+        const ret = wasm.engine_windscreen_wiper_dirt(this.__wbg_ptr);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Silecek lastik uçları (üretim verisi, tanı): her dilimde bağ
+     * pozundaki lokal/araç uzayı uçlar + eksen + kaynak/pane.
+     * @returns {string}
+     */
+    wiper_blades_json() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.engine_wiper_blades_json(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
     }
     /**
      * Fizik çekirdeği ışın sorgusu (map.physics.core.track_ray_distance): isabet yoksa sonsuz.
@@ -2049,6 +2369,32 @@ export class MapStream {
     prepare_status() {
         const ret = wasm.mapstream_prepare_status(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * shutoko-map.js `buildTunnelPortals` girdisi: `acoustics.json` içeriği.
+     * `set_acoustic_zones_json` ile beslenir; boşken `isOccluded` fail-open (false) — JS ile aynı.
+     * @param {string} json
+     * @returns {string}
+     */
+    set_acoustic_zones_json(json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.mapstream_set_acoustic_zones_json(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
     }
     /**
      * @returns {string}
@@ -3834,17 +4180,17 @@ function __wbg_get_imports() {
             arg0.writeTexture(arg1, arg2, arg3, arg4);
         }, arguments); },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 559, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 567, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h600cd36f015621bb);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 589, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 597, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h66b7bfee23e2e887);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [F64], shim_idx: 50, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [F64], shim_idx: 54, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h964a0841796975c7);
             return ret;
         },

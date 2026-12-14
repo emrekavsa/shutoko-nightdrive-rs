@@ -202,10 +202,14 @@ fn pure_curve_p(x_in: vec3<f32>, q: CurveParams) -> vec3<f32> {
     let low = min(x.r, min(x.g, x.b));
     let hsv_sat = select(0.0, (high - low) / high, high > 0.0);
     let luma = clamp(dot(x, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    var col = agx(x);
-    col = pow(max(vec3<f32>(0.0), col * q.agx_slope), vec3<f32>(q.agx_power));
-    col = agx_output(vec3<f32>(luma) + q.agx_sat * (col - vec3<f32>(luma)));
-    x = mix(x, col, q.agx_mix * pow(luma, q.agx_mix_exp) * sqrt(max(0.0, 1.0 - q.agx_sat_dep * clamp(hsv_sat, 0.0, 1.0))));
+    var col = x;
+    if (q.agx_mix != 0.0) {
+        col = agx(x);
+        col = pow(max(vec3<f32>(0.0), col * q.agx_slope), vec3<f32>(q.agx_power));
+        col = agx_output(vec3<f32>(luma) + q.agx_sat * (col - vec3<f32>(luma)));
+        col = mix(x, col, q.agx_mix * pow(luma, q.agx_mix_exp) * sqrt(max(0.0, 1.0 - q.agx_sat_dep * clamp(hsv_sat, 0.0, 1.0))));
+    }
+    x = col;
     x = x * q.gain;
     return vec3<f32>(uchimura_p(x.r, q), uchimura_p(x.g, q), uchimura_p(x.b, q));
 }
@@ -258,16 +262,27 @@ fn pp_filter(src_in: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     color = to_linear(max(color, vec3<f32>(0.0)));
     let luma2 = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     color = mix(vec3<f32>(luma2), color, saturation);
-    color = rotate_hue(color, hue) * tint;
-    let sepia_color = vec3<f32>(
-        dot(color, vec3<f32>(0.393, 0.769, 0.189)),
-        dot(color, vec3<f32>(0.349, 0.686, 0.168)),
-        dot(color, vec3<f32>(0.272, 0.534, 0.131)),
-    );
-    color = mix(color, sepia_color, clamp(sepia, 0.0, 1.0));
-    color = pow(max(color, vec3<f32>(0.0)), vec3<f32>(1.0 / transfer));
-    let edge = 1.0 - 16.0 * uv.x * (1.0 - uv.x) * uv.y * (1.0 - uv.y);
-    return max(vec3<f32>(0.0), color) * (1.0 - vignette * edge);
+    if (hue != 0.0) {
+        color = rotate_hue(color, hue);
+    }
+    color = color * tint;
+    if (sepia != 0.0) {
+        let sepia_color = vec3<f32>(
+            dot(color, vec3<f32>(0.393, 0.769, 0.189)),
+            dot(color, vec3<f32>(0.349, 0.686, 0.168)),
+            dot(color, vec3<f32>(0.272, 0.534, 0.131)),
+        );
+        color = mix(color, sepia_color, clamp(sepia, 0.0, 1.0));
+    }
+    if (transfer != 1.0) {
+        color = pow(max(color, vec3<f32>(0.0)), vec3<f32>(1.0 / transfer));
+    }
+    var out_color = max(vec3<f32>(0.0), color);
+    if (vignette != 0.0) {
+        let edge = 1.0 - 16.0 * uv.x * (1.0 - uv.x) * uv.y * (1.0 - uv.y);
+        out_color = out_color * (1.0 - vignette * edge);
+    }
+    return out_color;
 }
 
 fn reconstruct_world(uv: vec2<f32>, z: f32) -> vec3<f32> {
@@ -677,19 +692,27 @@ fn fs_haze_apply(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     var hdr = textureSample(t_src, s_lin, in.uv).rgb;
-    let bloom = textureSample(t_bloom, s_lin, in.uv).rgb;
-    let px = vec2<i32>(in.pos.xy);
-    let dims = vec2<i32>(textureDimensions(t_depth));
-    let z = textureLoad(t_depth, clamp(px, vec2<i32>(0), dims - vec2<i32>(1)), 0);
-
     if (post.p[7].z > 0.5) {
-        return vec4<f32>(pp_filter(hdr + bloom * post.p[7].x, in.uv), 1.0);
+        let bloom = select(vec3<f32>(0.0), vec3<f32>(1.0), post.p[7].x > 0.0001);
+        var hdr_bloom = hdr;
+        if (post.p[7].x > 0.0001) {
+            hdr_bloom = hdr + textureSample(t_bloom, s_lin, in.uv).rgb * (bloom * post.p[7].x);
+        }
+        return vec4<f32>(pp_filter(hdr_bloom, in.uv), 1.0);
+    }
+    var bloom = vec3<f32>(0.0);
+    if (post.texel_size.w > 0.0001) {
+        bloom = textureSample(t_bloom, s_lin, in.uv).rgb;
     }
     let combined = (hdr + bloom * post.texel_size.w) * post.texel_size.z;
     return vec4<f32>(aces_tonemap(combined), 1.0);
 }
 
-// 1-to-1 port of src/webgpu/lens-post.js (12-tap camera velocity motion blur, skips cockpit < 1.8m, 0 cost when stationary)
+// 1-to-1 port of src/webgpu/lens-post.js (12-tap camera velocity motion blur,
+// skips cockpit < 1.8m, 0 cost when stationary). scene.js L295: taps 12,
+// shutter .3, strength .45; lens-post.js: MAX_PIXELS 24, band .33–.67.
+// Wired between composite and FXAA (lens-stack.js order); the CPU gate skips
+// the pass when quality-disabled or stationary, the shader early-outs below.
 @fragment
 fn fs_motion_blur(in: VsOut) -> @location(0) vec4<f32> {
     let center = textureSampleLevel(t_src, s_lin, in.uv, 0.0);
@@ -700,6 +723,10 @@ fn fs_motion_blur(in: VsOut) -> @location(0) vec4<f32> {
     let dims = vec2<i32>(textureDimensions(t_depth));
     let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let z = textureLoad(t_depth, px, 0);
+    // lens-post.js: depth >= 1 (gökyüzü) → motion 0 → erken çıkış; gökyüzü keskin kalır.
+    if (z >= 1.0) {
+        return center;
+    }
     let lin_d = linear_depth_at(px);
     // Keep cockpit interior (steering wheel, gauges, mirrors) razor sharp
     if (lin_d < 1.8) {
@@ -712,8 +739,9 @@ fn fs_motion_blur(in: VsOut) -> @location(0) vec4<f32> {
     }
     let prev_ndc = prev_clip.xy / prev_clip.w;
     let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
-    var vel = (prev_uv - in.uv) * 0.30 * 0.45; // shutter 0.3, strength 0.45 (scene.js L295)
-    let max_uv = 24.0 / f32(max(dims.x, 1));
+    // Shutter yalnızca vektöre uygulanır (lens-post.js L129); güç son karışımda.
+    var vel = (prev_uv - in.uv) * 0.30; // shutter 0.3 (scene.js L295)
+    let max_uv = 24.0 / f32(max(dims.x, 1)); // LENS_MAX_PIXELS 24
     let vlen = length(vel);
     if (vlen < 0.0004) {
         return center;
@@ -721,22 +749,44 @@ fn fs_motion_blur(in: VsOut) -> @location(0) vec4<f32> {
     if (vlen > max_uv) {
         vel *= max_uv / vlen;
     }
+    let vlen_c = length(vel);
     var acc = center.rgb;
     var wsum = 1.0;
-    for (var i = 1; i < 12; i = i + 1) {
-        let t = (f32(i) / 11.0 - 0.5);
+    for (var i = 0; i < 12; i = i + 1) {
+        let t = (f32(i) + 0.5) / 12.0 - 0.5;
         let suv = clamp(in.uv + vel * t, vec2<f32>(0.001), vec2<f32>(0.999));
         let spx = clamp(vec2<i32>(suv * vec2<f32>(dims)), vec2<i32>(0), dims - vec2<i32>(1));
         let sd = linear_depth_at(spx);
-        // Reject cockpit foreground bleeding into background blur
-        if (sd >= 1.8) {
-            let ratio = sd / max(lin_d, 0.01);
-            let w = smoothstep(0.33, 0.67, ratio);
+        // accMotionBlur_ps göreli derinlik bandı: |zTap - zC| / max(zC, zTap),
+        // ağırlık = clamp(1 - (r - .33) / (.67 - .33)) (lens-post.js L42, L150-155)
+        let ratio = abs(sd - lin_d) / max(max(lin_d, sd), 0.00001);
+        var w = clamp(1.0 - (ratio - 0.33) / max(0.67 - 0.33, 0.00001), 0.0, 1.0);
+        if (w > 0.0) {
+            // Musluk hareket yönü merkezle uyuşmuyorsa düşür (lens-post.js L157-160)
+            let tzw = textureLoad(t_depth, spx, 0);
+            let twp = reconstruct_world(suv, tzw);
+            let tprev = post.prev_view_proj * vec4<f32>(twp, 1.0);
+            if (tprev.w > 1e-5) {
+                let tprev_uv = vec2<f32>(tprev.x / tprev.w * 0.5 + 0.5, 0.5 - tprev.y / tprev.w * 0.5);
+                let tm = (tprev_uv - suv) * 0.30;
+                let prod = max(vlen_c * length(tm), 0.000001);
+                w *= clamp(dot(vel, tm) / prod, 0.0, 1.0);
+            } else {
+                w = 0.0;
+            }
+        }
+        if (w > 0.0) {
             acc += textureSampleLevel(t_src, s_lin, suv, 0.0).rgb * w;
             wsum += w;
         }
     }
-    return vec4<f32>(acc / wsum, 1.0);
+    let blurred = acc / max(wsum, 0.000001);
+    // lens-post.js NaN koruması: bozuk kanal merkez değere düşer.
+    var bl = blurred;
+    if (!(bl.r == bl.r)) { bl.r = center.r; }
+    if (!(bl.g == bl.g)) { bl.g = center.g; }
+    if (!(bl.b == bl.b)) { bl.b = center.b; }
+    return vec4<f32>(mix(center.rgb, bl, 0.45), 1.0); // strength .45 (scene.js L295)
 }
 
 // webgpu/fxaa.js — FXAA 3.11 quality (high: 3 tap, 8 adım), 1080p lineer ara tampon -> ekran
@@ -867,10 +917,18 @@ fn easu_tap(acc: ptr<function, vec3<f32>>, wsum: ptr<function, f32>, off: vec2<f
 
 @fragment
 fn fs_easu(in: VsOut) -> @location(0) vec4<f32> {
-    if (post.out_size.w < 0.5) { return vec4<f32>(textureSampleLevel(t_src, s_lin, in.uv, 0.0).rgb, 1.0); }
-    let in_size = vec2<f32>(textureDimensions(t_src));
-    let in_max = in_size - vec2<f32>(1.0);
-    let scale = in_size / post.out_size.xy;
+    if (post.out_size.w < 0.5) { return vec4<f32>(sqrt(max(textureSampleLevel(t_src, s_lin, in.uv, 0.0).rgb, vec3<f32>(0.0))), 1.0); }
+    let in_size = vec2<u32>(textureDimensions(t_src));
+    // 1:1 kopya kısayolu (1920x1080 iç -> 1920x1080 canvas): EASU ölçeği 1
+    // olduğunda 12-tap Lanczos çekirdeği çalıştırılmaz; linear -> gamma 2.0 (sqrt)
+    // dönüşümü burada uygulanır (post-fxaa atlandığı için RCAS'ın e*e dönüşümüyle eşleşir).
+    if (in_size.x == u32(post.out_size.x) && in_size.y == u32(post.out_size.y)) {
+        let tc = clamp(vec2<i32>(floor(in.pos.xy)), vec2<i32>(0), vec2<i32>(in_size) - vec2<i32>(1));
+        return vec4<f32>(sqrt(max(textureLoad(t_src, tc, 0).rgb, vec3<f32>(0.0))), 1.0);
+    }
+    let in_size_f = vec2<f32>(in_size);
+    let in_max = in_size_f - vec2<f32>(1.0);
+    let scale = in_size_f / post.out_size.xy;
     let off = scale * 0.5 - 0.5;
     let ip = floor(in.pos.xy);
     let pp0 = ip * scale + off;
@@ -886,7 +944,7 @@ fn fs_easu(in: VsOut) -> @location(0) vec4<f32> {
     let max4 = max(max(max(cf, cg), cj), ck);
     let spread = max(max4.x - min4.x, max(max4.y - min4.y, max4.z - min4.z));
     if (spread < 0.02) {
-        return vec4<f32>(mix(mix(cf, cg, pp.x), mix(cj, ck, pp.x), pp.y), 1.0);
+        return vec4<f32>(sqrt(max(mix(mix(cf, cg, pp.x), mix(cj, ck, pp.x), pp.y), vec3<f32>(0.0))), 1.0);
     }
     let cb = easu_at(fp, 0.0, -1.0, in_max);
     let cc = easu_at(fp, 1.0, -1.0, in_max);
@@ -934,7 +992,7 @@ fn fs_easu(in: VsOut) -> @location(0) vec4<f32> {
     easu_tap(&acc, &wsum, vec2<f32>(1.0, 2.0) - pp, dn, len2, lob, clp, co);
     easu_tap(&acc, &wsum, vec2<f32>(0.0, 2.0) - pp, dn, len2, lob, clp, cn);
     let avg = acc / max(wsum, 1e-6);
-    return vec4<f32>(min(max4, max(min4, avg)), 1.0);
+    return vec4<f32>(sqrt(max(min(max4, max(min4, avg)), vec3<f32>(0.0))), 1.0);
 }
 
 fn rcas_at(ip: vec2<f32>, dx: f32, dy: f32, out_max: vec2<f32>) -> vec3<f32> {
@@ -954,6 +1012,12 @@ fn fs_rcas(in: VsOut) -> @location(0) vec4<f32> {
     let h = rcas_at(ip, 0.0, 1.0, out_max);
     let mn4 = min(min(min(b, d), f), h);
     let mx4 = max(max(max(b, d), f), h);
+    // Düz alan kısayolu: tekdüze gökyüzü/tünel/kokpit piksellerinde 5-tap
+    // çapraz aralık kuantanın altında kalır; keskinleştirme ALU'su atlanır.
+    let flat_spread = mx4 - mn4;
+    if (max(flat_spread.r, max(flat_spread.g, flat_spread.b)) < 0.0005) {
+        return vec4<f32>(e * e, 1.0);
+    }
     let hitMin = min(mn4, e) / max(mx4 * 4.0, vec3<f32>(1e-6));
     let hitMax = (vec3<f32>(1.0) - max(mx4, e)) / min(mn4 * 4.0 - 4.0, vec3<f32>(-1e-6));
     let lobeV = max(-hitMin, hitMax);

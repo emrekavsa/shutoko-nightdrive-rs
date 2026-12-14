@@ -15,6 +15,10 @@ pub struct Sample {
     pub boost: f64,
     pub gas: f64,
     pub crashes: u32,
+    /// drive-physics.js `takeAudioFrame` teması: darbe (kapanma >= 2/3.6 m/s,
+    /// road-audio.js `ContactAudio.update` eşiği) 1.0, kaldırım sürtmesi 0.15
+    /// (simulation.js bordür kuralı). Çarpışma karesinde en büyük değer taşınır.
+    pub shake: f64,
 }
 
 impl Instruments {
@@ -35,8 +39,12 @@ impl Instruments {
             self.flash = 1.0;
         }
         self.crashes = s.crashes;
-        self.flash = (self.flash - dt * 3.5).max(0.0);
+        // JS parity (simulation.js/drive-physics.js + road-audio.js): sarsıntı
+        // önce 2/sn söner, sonra temas karesi tabanı yükseltir (darbe 1.0,
+        // bordür 0.15); hasar opaklığı = sarsıntı*0.65.
+        self.flash = (self.flash - dt * 2.0).max(0.0).max(s.shake);
         let ring = |v: f64| ((v * 75.0).clamp(0.0, 75.0) * 10.0).round() as i64;
+        // JS parity (ui/hud.js + r35-spec.js): turbo ring = boost/displayMaxBoost, displayMaxBoost = 2.43.
         let next = [
             s.gear.max(-1) as i64,
             s.kmh.abs().round() as i64,
@@ -49,8 +57,8 @@ impl Instruments {
             (s.gas.clamp(0.0, 1.0) * 100.0).round() as i64,
             (s.rpm * 0.01).round() as i64,
             ring(s.rpm / 8100.0),
-            ring(s.boost / 2.2),
-            (self.flash * 1000.0).round() as i64,
+            ring(s.boost / 2.43),
+            (self.flash * 650.0).round() as i64,
         ];
         let mut changed = 0;
         for (i, value) in next.iter().enumerate() {
@@ -90,6 +98,7 @@ mod tests {
             boost: 1.1,
             gas: 1.5,
             crashes: 0,
+            shake: 0.0,
         }
     }
     #[test]
@@ -97,7 +106,7 @@ mod tests {
         let mut d = Instruments::default();
         assert_eq!(d.update(sample(), 0.0), 4095);
         for (i, expected) in [
-            "R", "13", "km/h", "4050", "9", "10.0", "110", "100", "41", "37.5 100", "37.5 100",
+            "R", "13", "km/h", "4050", "9", "10.0", "110", "100", "41", "37.5 100", "34.0 100",
             "0.000",
         ]
         .iter()
@@ -126,8 +135,25 @@ mod tests {
         assert_eq!(d.text(6), "-12");
         assert_eq!(d.text(9), "75.0 100");
         assert_eq!(d.text(10), "0.0 100");
-        assert_eq!(d.text(11), "0.930");
+        assert_eq!(d.text(11), "0.624");
         assert!(d.map_due(33.0));
         assert!(!d.map_due(65.0));
+    }
+    #[test]
+    fn contact_and_curb_shake() {
+        let mut d = Instruments::default();
+        // Darbe teması: sarsıntı 1.0 → opaklık 0.65 (simulation.js p.shake = 1).
+        assert_eq!(d.update(Sample { shake: 1.0, ..sample() }, 0.0), 4095);
+        assert_eq!(d.text(11), "0.650");
+        // 0.25 sn sönüm: 1.0 - 2*0.25 = 0.5 → 0.325.
+        d.update(Sample { shake: 0.0, ..sample() }, 0.25);
+        assert_eq!(d.text(11), "0.325");
+        // Kaldırım sürtmesi tabanı yükseltir (bordür 0.15), üstüne çıkmazken
+        // sönüm sürer: max(0.5 - 2*0.25, 0.15) = 0.15 → 0.098 (JS String(0.0975)).
+        d.update(Sample { shake: 0.15, ..sample() }, 0.25);
+        assert_eq!(d.text(11), "0.098");
+        // Trafik çarpışması sayacı da tam flaş verir (önceki davranış korunur).
+        d.update(Sample { crashes: 1, ..sample() }, 0.02);
+        assert_eq!(d.text(11), "0.624");
     }
 }

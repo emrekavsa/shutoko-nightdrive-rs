@@ -26,9 +26,10 @@ struct FrameUniform {
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
-fn world_irradiance(n: vec3<f32>) -> vec3<f32> {
+// moon_l çağıran tarafta 1 kez normalize edilir, burada tekrarlanmaz (bit-eşdeğer, 1 inverseSqrt kârı).
+fn world_irradiance(n: vec3<f32>, moon_l: vec3<f32>) -> vec3<f32> {
     let h = mix(frame.hemi_ground.rgb, frame.hemi_sky.rgb, n.y * 0.5 + 0.5);
-    let m = frame.moon_rgb.rgb * max(dot(n, normalize(frame.moon_dir.xyz)), 0.0);
+    let m = frame.moon_rgb.rgb * max(dot(n, moon_l), 0.0);
     let s = frame.sun_rgb.rgb * max(dot(n, frame.sun_dir.xyz), 0.0);
     return (h + m + s) / 3.14159265;
 }
@@ -43,6 +44,10 @@ struct MaterialUniform {
 
 // 0 opak/kesme (discard), 1 alpha-to-coverage (çit, bitki, yol boyası), 2 karışımlı (şeffaf harita malzemeleri), 3 eşikli kesme (1x aynalar)
 override MAP_MODE: u32 = 0u;
+// 1x ayna geçişleri (384x274 / 512x171): normal-map perturb, env_spec 5-tap
+// koni ve speküler BRDF (ay/güneş/far GGX) atlanır; difüz albedo, IBL difüz,
+// world_lamps, emissive tabela ve sis korunur.
+override MAP_CHEAP: bool = false;
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
 @group(0) @binding(6) var t_shadow: texture_depth_2d;
@@ -85,11 +90,16 @@ fn road_rain_calculate(scene_rain: f32, scene_wet: f32, scene_water: f32, ao: f3
     let line_offset = -clamp(racing_line, -1.0, 1.0);
     wet = clamp(wet + line_offset * mix(0.005, 1.0, road_remap(wet, 0.012, 1.2, 0.0, 1.0)), 0.0, 1.0);
     let puddle = clamp(puddle_value + line_offset * 0.03, 0.0, 1.0);
-    let threshold = mix(pow(1.0 - water, 8.0), pow(1.0 - water, 2.0), water);
+    // Tamsayı-üs pow'lar yerine çarpımlar (görsel eşdeğer, daha az ALU).
+    let omw = 1.0 - water;
+    let omw2 = omw * omw;
+    let omw4 = omw2 * omw2;
+    let threshold = mix(omw4 * omw4, omw2, water);
     let force = (puddle - threshold) * 2.5 - water * 0.1;
     let tiny = puddle * 40.0 / (puddle * 40.0 + 1.0);
     let gen = mix(tiny, 1.0, mix(0.3, 0.5, wet));
-    let failed = mix(tiny * 0.25, 1.0, pow(clamp(scene_rain, 0.0, 1.0), 2.0));
+    let rain_c = clamp(scene_rain, 0.0, 1.0);
+    let failed = mix(tiny * 0.25, 1.0, rain_c * rain_c);
     let thickness = (gen * 0.5 + failed * 0.4) * wet;
     var damp = mix(clamp(wet * 100.0, 0.0, 1.0) * mix(1.0, 1.2, tiny), 1.0, road_remap(thickness, 0.0, 0.1, 0.0, 1.0));
     var wetness = road_remap(thickness, 0.0, 0.5, 0.0, 1.0);
@@ -98,7 +108,10 @@ fn road_rain_calculate(scene_rain: f32, scene_wet: f32, scene_water: f32, ao: f3
     wetness = max(wetness, force * 20.0 + mix(0.0, -1.0, water));
     water_out = max(water_out, force);
     damp = clamp(damp, 0.0, 1.0) * road_lerp_inv_sat(ao, 0.1, 0.2);
-    wetness = clamp(wetness, 0.0, 1.0) * pow(road_lerp_inv_sat(ao, 0.2, 0.5), 8.0);
+    let ao_k = road_lerp_inv_sat(ao, 0.2, 0.5);
+    let ao_k2 = ao_k * ao_k;
+    let ao_k4 = ao_k2 * ao_k2;
+    wetness = clamp(wetness, 0.0, 1.0) * ao_k4 * ao_k4;
     water_out = clamp(water_out, 0.0, 1.0) * road_lerp_inv_sat(ao, 0.1, 0.5);
     return vec3<f32>(damp, wetness, water_out);
 }
@@ -172,10 +185,14 @@ fn env_diffuse(n: vec3<f32>) -> vec3<f32> {
 
 // Three.js BRDF_GGX: D_GGX · V_GGX_SmithCorrelated · F_Schlick (nl ile çarpım çağıran tarafta).
 fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, f0: f32, rough: f32) -> f32 {
+    let nl0 = clamp(dot(n, l), 0.0, 1.0);
+    // Arka-yüz/sıfır-katkı erken çıkışı: çağıranlar sonucu nl (veya nl içeren e) ile çarparak
+    // +0 toplardı; erken 0 dönüşü bit-eşdeğerdir, 2 sqrt + pow atlanır.
+    if (nl0 <= 0.0) { return 0.0; }
     let alpha = rough * rough;
     let a2 = alpha * alpha;
     let h = normalize(l + v);
-    let nl = clamp(dot(n, l), 0.0, 1.0);
+    let nl = nl0;
     let nv = clamp(abs(dot(n, v)), 1e-4, 1.0);
     let nh = clamp(dot(n, h), 0.0, 1.0);
     let vh = clamp(dot(v, h), 0.0, 1.0);
@@ -220,9 +237,14 @@ fn headlight_irradiance(world_pos: vec3<f32>, n: vec3<f32>, fwd: vec3<f32>, righ
             let ldir = -to_frag / dist;
             let spot = smoothstep(cone_cos, pen_cos, dot(-ldir, fwd));
             if (spot > 0.0) {
-                let falloff = 1.0 / max(pow(dist, 1.5), 0.01);
-                let r4 = pow(dist / 150.0, 4.0);
-                let window = pow(clamp(1.0 - r4, 0.0, 1.0), 2.0);
+                // pow(dist,1.5) = dist*sqrt(dist), (d/150)^4 = q²²: genel pow
+                // yerine dallanmasız çarpımlar (tonemap+LDR kuantada aynı).
+                let falloff = 1.0 / max(dist * sqrt(dist), 0.01);
+                let q = dist * (1.0 / 150.0);
+                let q2 = q * q;
+                let r4 = q2 * q2;
+                let w = clamp(1.0 - r4, 0.0, 1.0);
+                let window = w * w;
                 total += power * spot * falloff * window * max(dot(n, ldir), 0.0);
             }
         }
@@ -274,7 +296,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         if (!foliage && !is_front) { n = -n; }
     }
     let geo_n = n;
-    if (mat.params.w > 0.001) {
+    // MAP_CHEAP (1x aynalar): geometri normali yeterlidir; normal-map doku
+    // okuma + perturb (dpdu/dpdv) atlanır, difüz/ışık aynen korunur.
+    if (!MAP_CHEAP && mat.params.w > 0.001) {
         let nm_tex = textureSample(t_normal, s_diffuse, in.uv);
         var mn = nm_tex.xyz * 2.0 - 1.0;
         // Reconstruct Z for BC5 RG normal maps (where B channel is 0 -> mn.z == -1)
@@ -337,15 +361,40 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let ndotv = clamp(dot(n, v), 0.0, 1.0);
 
     let daylight = frame.sun_dir.w;
-    // Hemisfer + ay + güneş, artı scene.environment (IBL, environmentIntensity 0.55)
-    let ibl = env_diffuse(n) * 0.55;
-    var lit = albedo * (world_irradiance(n) + ibl);
-    // IBL speküler (Schlick, pürüzlülük payıyla) + doğrudan ay/güneş GGX (ksTree/foliage speküler kapalı)
-    let fres = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - ndotv, 5.0);
-    lit += env_spec(reflect(-v, n), rough) * 0.55 * fres * spec_on;
+    // Ay yönü fragment başına 1 kez normalize edilir; world_irradiance ile paylaşılır (bit-eşdeğer).
     let moon_l = normalize(frame.moon_dir.xyz);
-    lit += frame.moon_rgb.rgb * max(dot(n, moon_l), 0.0) * ggx_spec(n, v, moon_l, f0, rough) * spec_on;
-    lit += frame.sun_rgb.rgb * max(dot(n, frame.sun_dir.xyz), 0.0) * ggx_spec(n, v, frame.sun_dir.xyz, f0, rough) * spec_on;
+    // Hemisfer + ay + güneş, artı scene.environment (IBL, environmentIntensity 0.55).
+    // MAP_CHEAP (1x aynalar): tek-tap gökyüzü IBL; 7-tap env_diffuse (6 sin/cos + 7 tap) atlanır.
+    var ibl: vec3<f32>;
+    if (MAP_CHEAP) {
+        ibl = probe_sample(n) * 0.55;
+    } else {
+        ibl = env_diffuse(n) * 0.55;
+    }
+    var lit = albedo * (world_irradiance(n, moon_l) + ibl);
+    // IBL speküler (Schlick, pürüzlülük payıyla) + doğrudan ay/güneş GGX (ksTree/foliage speküler kapalı)
+    // Sıfır-katkı eleme (bit-eşdeğer): spec_on==0 / ışık sönük / arka-yüz
+    // terimleri zaten +0 toplardı; env_spec ve ggx_spec sonlu girdide
+    // sonludur (rough>=0.065), atlama sonucu değiştirmez.
+    // MAP_CHEAP (1x aynalar): speküler döngü (env_spec 5-tap koni + 2 GGX)
+    // atlanır; difüz albedo, world_lamps difüz, emissive ve sis aynen korunur
+    // (IBL difüz yukarıda tek-tap gökyüzü örneklemesine iner).
+    if (!MAP_CHEAP && spec_on > 0.5) {
+        // (1-ndotv)^5: genel pow yerine çarpımlar (Schlick fresneli; tonemap+LDR kuantada aynı).
+        let fres_vh = 1.0 - ndotv;
+        let fres_q = fres_vh * fres_vh;
+        let fres = f0 + (max(1.0 - rough, f0) - f0) * fres_q * fres_q * fres_vh;
+        lit += env_spec(reflect(-v, n), rough) * 0.55 * fres * spec_on;
+        // NDL bir kez hesaplanır; guard zaten >0 gerektirdiğinden max() bit-eşdeğerdir.
+        let moon_ndl = dot(n, moon_l);
+        if (dot(frame.moon_rgb.rgb, vec3<f32>(1.0)) > 0.0 && moon_ndl > 0.0) {
+            lit += frame.moon_rgb.rgb * moon_ndl * ggx_spec(n, v, moon_l, f0, rough) * spec_on;
+        }
+        let sun_ndl = dot(n, frame.sun_dir.xyz);
+        if (dot(frame.sun_rgb.rgb, vec3<f32>(1.0)) > 0.0 && sun_ndl > 0.0) {
+            lit += frame.sun_rgb.rgb * sun_ndl * ggx_spec(n, v, frame.sun_dir.xyz, f0, rough) * spec_on;
+        }
+    }
 
     // Oyuncu farları: scene.js SpotLight x2 (alignSourceHeadlights rengi beyaz, gölgesiz)
     if (frame.headlight_pos.w > 0.01) {
@@ -354,8 +403,12 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         let e = headlight_irradiance(in.world_pos, n, fwd, right, frame.headlight_pos.w);
         let hl_color = vec3<f32>(1.0);
         lit += albedo * hl_color * (e / 3.14159265);
-        let hl_l = normalize(frame.headlight_pos.xyz - in.world_pos);
-        lit += hl_color * e * ggx_spec(n, v, hl_l, f0, rough) * spec_on;
+        // MAP_CHEAP (1x aynalar): far difüzü korunur, GGX speküler atlanır.
+        // e==0 veya foliage (spec 0) iken terim zaten +0 olurdu (bit-eşdeğer); normalize+GGX atlanır.
+        if (!MAP_CHEAP && e > 0.0 && spec_on > 0.5) {
+            let hl_l = normalize(frame.headlight_pos.xyz - in.world_pos);
+            lit += hl_color * e * ggx_spec(n, v, hl_l, f0, rough) * spec_on;
+        }
     }
 
     lit += world_lamps(in.world_pos, n, v, albedo, vec3<f32>(f0), 1.0, rough, spec_on, false, vec3<f32>(0.0));

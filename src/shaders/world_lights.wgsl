@@ -46,6 +46,55 @@ fn grid_vis(base: u32, uvw: vec3<f32>, gdims: vec3<f32>) -> f32 {
     return mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
 }
 
+// Lamba döngüsü başına değişmeyen üçlü-doğrusal kurulum (düğüm indisleri +
+// ağırlıklar): alıcı pikselde guvw/gdims sabittir, yalnız taban (b) lambaya
+// göre değişir. grid_vis ile bit-eşdeğerdir (aynı sıra, aynı mix zinciri);
+// derleyicinin döngü-dışına taşımasını garantilemek için elle ayrıldı.
+struct GridInterp {
+    gx: u32,
+    gy: u32,
+    ix0: u32,
+    iy0: u32,
+    iz0: u32,
+    ix1: u32,
+    iy1: u32,
+    iz1: u32,
+    fx: f32,
+    fy: f32,
+    fz: f32,
+}
+
+fn grid_interp(uvw: vec3<f32>, gdims: vec3<f32>) -> GridInterp {
+    let gx = u32(gdims.x);
+    let gy = u32(gdims.y);
+    let gz = u32(gdims.z);
+    let p = clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)) * (gdims - vec3<f32>(1.0));
+    let ix0 = u32(floor(p.x));
+    let iy0 = u32(floor(p.y));
+    let iz0 = u32(floor(p.z));
+    var g: GridInterp;
+    g.gx = gx;
+    g.gy = gy;
+    g.ix0 = ix0;
+    g.iy0 = iy0;
+    g.iz0 = iz0;
+    g.fx = p.x - f32(ix0);
+    g.fy = p.y - f32(iy0);
+    g.fz = p.z - f32(iz0);
+    g.ix1 = min(ix0 + 1u, gx - 1u);
+    g.iy1 = min(iy0 + 1u, gy - 1u);
+    g.iz1 = min(iz0 + 1u, gz - 1u);
+    return g;
+}
+
+fn grid_vis_interp(base: u32, g: GridInterp) -> f32 {
+    let c00 = mix(grid_at(base, g.gx, g.gy, g.ix0, g.iy0, g.iz0), grid_at(base, g.gx, g.gy, g.ix1, g.iy0, g.iz0), g.fx);
+    let c10 = mix(grid_at(base, g.gx, g.gy, g.ix0, g.iy1, g.iz0), grid_at(base, g.gx, g.gy, g.ix1, g.iy1, g.iz0), g.fx);
+    let c01 = mix(grid_at(base, g.gx, g.gy, g.ix0, g.iy0, g.iz1), grid_at(base, g.gx, g.gy, g.ix1, g.iy0, g.iz1), g.fx);
+    let c11 = mix(grid_at(base, g.gx, g.gy, g.ix0, g.iy1, g.iz1), grid_at(base, g.gx, g.gy, g.ix1, g.iy1, g.iz1), g.fx);
+    return mix(mix(c00, c10, g.fy), mix(c01, c11, g.fy), g.fz);
+}
+
 fn grid_word(i: i32) -> i32 {
     return i32(grid_data[i / 4][i % 4]);
 }
@@ -90,17 +139,22 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
         let gmin = cabin_grid[1].xyz;
         let gsize = cabin_grid[2].xyz;
         let guvw = (cabin_pos - gmin) / max(gsize, vec3<f32>(1e-6));
+        // Döngü-değişmezi: indis/ağırlık kurulumu fragment başına 1 kez.
+        let gi = grid_interp(guvw, gdims);
         for (var k = 0u; k < grid_cnt; k = k + 1u) {
             let b = 4u + k * 124u;
             let pr = cabin_grid[b];
             let cp = cabin_grid[b + 1u];
             if (cp.w <= 0.0) { continue; }
+            // Siyah lamba: color (ve tüm katkılar) zaten +0 olurdu; d2/cutoff/oklüzyon öncesi ele (bit-eşdeğer).
+            if (dot(cp.rgb, weights) <= 0.0) { continue; }
             let delta = pr.xyz - native;
             let d2 = dot(delta, delta);
             let ratio = d2 * pr.w;
             if (ratio >= 1.0) { continue; }
             let dir = delta * inverseSqrt(max(d2, 0.000001));
-            var cutoff = (1.0 - ratio * ratio) * (1.0 - ratio * ratio);
+            let rr = 1.0 - ratio * ratio;
+            var cutoff = rr * rr;
             let cd = cabin_grid[b + 2u];
             let ca = cabin_grid[b + 3u];
             if (ca.x > -1.0) {
@@ -109,9 +163,13 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
                 cutoff *= smoothstep(ca.y, ca.x, angle);
             }
             let world_dir = dir * axes;
+            // Tam-sıfır oklüzyon: renk ölçeği kurulmadan önce ele; katkılar
+            // (irradiance/flux/direction) zaten +0/-0 olurdu, atlama bit-eşdeğerdir.
+            let cvis = grid_vis_interp(b + 4u, gi);
+            if (cvis == 0.0) { continue; }
             var color = cp.rgb * cutoff * cp.w / max(d2, 0.01);
             color /= 1.0 + dot(color, weights) / 8.0;
-            color *= grid_vis(b + 4u, guvw, gdims);
+            color *= cvis;
             irradiance += color * max(dot(n, world_dir), 0.0);
             flux += color;
             direction += world_dir * dot(color, weights);
@@ -123,9 +181,11 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
     let count = grid_word(base);
     var gaps: mat2x3<f32>;
     if (receiver) { gaps = cabin_gaps(cabin_pos); }
+    // Güneş filtresi lamba bağımsız: döngü dışına alındı (bit-eşdeğer).
+    let day_dim = clamp(1.0 - frame.sun_dir.w, 0.0, 1.0);
     for (var i = 0; i < count; i++) {
         let id = grid_word(base + 1 + i);
-        let power = select(clamp(1.0 - frame.sun_dir.w,0.0,1.0),1.0,id < 0);
+        let power = select(day_dim, 1.0, id < 0);
         if (power <= 0.0) { continue; }
         let source = grid_meta[1] + 3 * select(id,-id-1,id < 0);
         let lamp = grid_data[source];
@@ -134,8 +194,12 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
         let ratio = d2 * lamp.w;
         if (ratio >= 1.0) { continue; }
         let dir = delta * inverseSqrt(max(d2,0.000001));
-        var cutoff = (1.0 - ratio * ratio) * (1.0 - ratio * ratio);
+        let rr = 1.0 - ratio * ratio;
+        var cutoff = rr * rr;
         let light = grid_data[source+1];
+        // Sönük lamba rengi: color (ve tüm katkılar) zaten +0 olurdu;
+        // koni/smoothstep/tonemap öncesi ele (bit-eşdeğer).
+        if (dot(light.rgb, weights) <= 0.0) { continue; }
         if (light.w > -1.0) {
             let cone = grid_data[source+2];
             let angle = dot(cone.xyz,-dir);
@@ -143,9 +207,16 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
             cutoff *= smoothstep(cone.w,light.w,angle);
         }
         let world_dir = dir * axes;
+        // Tam-sıfır görünürlük: renk ölçeğiyle aynı sırada çarpılacağı için
+        // (önce tonemap böleni, sonra görünürlük) atlama bit-eşdeğerdir.
+        var vis = 1.0;
+        if (receiver) {
+            vis = cabin_lamp_visibility(cabin_pos, world_dir, sqrt(d2), gaps);
+            if (vis == 0.0) { continue; }
+        }
         var color = light.rgb * cutoff * power / max(d2,0.01);
         color /= 1.0 + dot(color,weights) / 8.0;
-        if (receiver) { color *= cabin_lamp_visibility(cabin_pos,world_dir,sqrt(d2),gaps); }
+        if (receiver) { color *= vis; }
         irradiance += color * max(dot(n,world_dir),0.0);
         flux += color;
         direction += world_dir * dot(color,weights);
@@ -158,12 +229,18 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
     let vh = clamp(dot(v,h),0.0,1.0);
     let f = mix(f0,vec3<f32>(f90),exp2((-5.55473 * vh - 6.98316) * vh));
     let nl = clamp(dot(n,l),0.0,1.0);
-    let nv = clamp(dot(n,v),0.0,1.0);
-    let nh = clamp(dot(n,h),0.0,1.0);
-    let a2 = rough * rough * rough * rough;
-    let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
-    let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
-    let vis = 0.5 / max(gv + gl,0.000001);
-    let d = nh * nh * (a2 - 1.0) + 1.0;
-    return (irradiance * diffuse * (1.0 - f) + flux * nl * spec_scale * f * vis * a2 / (d*d)) / 3.14159265;
+    // spec_scale==0 (foliage/ksTree): speküler terim zaten +0 olurdu; 2 sqrt + div
+    // zinciri (nv/nh/a2/gv/gl) atlanır. +0 toplama bit-eşdeğerdir (sonlu girdide).
+    var spec_term = vec3<f32>(0.0);
+    if (spec_scale > 0.0) {
+        let nv = clamp(dot(n,v),0.0,1.0);
+        let nh = clamp(dot(n,h),0.0,1.0);
+        let a2 = rough * rough * rough * rough;
+        let gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+        let gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+        let svis = 0.5 / max(gv + gl,0.000001);
+        let d = nh * nh * (a2 - 1.0) + 1.0;
+        spec_term = flux * nl * spec_scale * f * svis * a2 / (d*d);
+    }
+    return (irradiance * diffuse * (1.0 - f) + spec_term) / 3.14159265;
 }

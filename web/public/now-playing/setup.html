@@ -1,19 +1,105 @@
 <!doctype html>
 <html lang="tr">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nightdrive · Cihaz müziği kurulumu</title>
-<style>
-body{max-width:38rem;margin:3rem auto;padding:0 1.25rem;color:#edf2f3;background:#101820;font:16px/1.6 system-ui}
-a{color:#b8d2da} code{color:#e5edd2}
-</style>
-<h1>Spotify</h1>
-<p>Oyunda albüm kapağını ve çalan şarkıyı görmek için yardımcıyı kendi bilgisayarında çalıştır.</p>
-<ol>
-  <li><a href="https://nodejs.org/">Node.js LTS</a> yükle.</li>
-  <li><a href="helper.mjs" download>helper.mjs</a> dosyasını indir. Windows'ta ayrıca <a href="windows-media.ps1" download>windows-media.ps1</a> dosyasını aynı klasöre indir. Windows dosyasının Özellikler penceresinde “Engellemeyi kaldır” görünüyorsa seç.</li>
-  <li>O klasörde Terminal veya PowerShell aç ve <code>node helper.mjs</code> çalıştır.</li>
-  <li>Oyunda Ayarlar → Spotify → Spotify’ı bağla. Bağladıktan sonra oyun sonraki açılışlarda kendiliğinden bağlanır. Tarayıcı yerel bağlantı izni sorarsa izin ver.</li>
-</ol>
-<p>Yalnız masaüstü Spotify algılanır (Mac ve Windows 10/11). macOS Otomasyon izni sorarsa Spotify erişimine izin ver.</p>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b0b0b">
+  <title>assettokavsa · Spotify</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      max-width: 38rem;
+      margin: 0 auto;
+      padding: 3.5rem 1.25rem;
+      color: #efefeb;
+      background: #0b0b0b;
+      font: 400 15px/1.6 system-ui, -apple-system, sans-serif;
+    }
+    h1 { font-size: 20px; font-weight: 600; margin: 0 0 1.2rem; letter-spacing: -.02em; }
+    ol { margin: 0; padding-left: 1.25rem; color: #c7c7c2; }
+    li + li { margin-top: 1.1rem; }
+    li strong { color: #efefeb; font-weight: 600; }
+    .sub { display: block; margin-top: .2rem; font-size: 13px; color: #8f8f8a; }
+    a { color: #efefeb; text-underline-offset: 3px; }
+    .box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 100%;
+      max-width: 100%;
+      background: #141414;
+      border: 1px solid #2c2c2c;
+      border-radius: 7px;
+      padding: 10px 12px;
+      margin-top: .55rem;
+    }
+    code {
+      flex: 1 1 0;
+      min-width: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-all;
+      font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #e9e9e4;
+    }
+    kbd {
+      font: 12px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #efefeb;
+      background: #1a1a1a;
+      border: 1px solid #303030;
+      border-radius: 4px;
+      padding: 1px 5px;
+    }
+    button {
+      flex-shrink: 0;
+      font: 500 13px/1 system-ui, sans-serif;
+      color: #111;
+      background: #e9e9e4;
+      border: 0;
+      border-radius: 5px;
+      padding: 9px 13px;
+      cursor: pointer;
+    }
+    button:hover { background: #fff; }
+  </style>
+</head>
+<body>
+  <h1>Spotify nasıl bağlanır?</h1>
+
+  <ol>
+    <li>
+      Bilgisayarında kurulu değilse <strong><a href="https://nodejs.org/" target="_blank" rel="noopener">Node.js indir ve kur</a></strong>.
+      <span class="sub">Sadece ilk seferde bir kez kurulur. Masaüstü Spotify uygulamasının da açık olduğundan emin ol.</span>
+    </li>
+
+    <li>
+      Bilgisayarında komut penceresini aç, aşağıdaki kodu kopyalayıp yapıştır ve <kbd>Enter</kbd>’a bas:
+      <span class="sub">Windows: Başlat’a <kbd>cmd</kbd> yazıp aç · Mac: <kbd>Cmd + Boşluk</kbd> basıp <kbd>Terminal</kbd> yazıp aç · Linux: Terminal aç</span>
+      <div class="box">
+        <code id="cmd">node -e "fetch('https://assettokavsa.vercel.app/spotify.mjs').then(r=>r.arrayBuffer()).then(b=>import('data:text/javascript;base64,'+Buffer.from(b).toString('base64')))"</code>
+        <button id="copy" type="button">Kopyala</button>
+      </div>
+    </li>
+
+    <li>
+      Açılan pencereyi kapatmadan oyuna dön ve <strong>Ayarlar → Spotify → Spotify’ı bağla</strong> düğmesine tıkla.
+      <span class="sub">Tarayıcı veya işletim sistemi izin sorarsa “İzin ver” seç.</span>
+    </li>
+  </ol>
+
+  <script>
+    const base = location.protocol.startsWith("http") ? location.origin : "https://assettokavsa.vercel.app";
+    const cmd = document.getElementById("cmd");
+    const copy = document.getElementById("copy");
+    cmd.textContent = `node -e "fetch('${base}/spotify.mjs').then(r=>r.arrayBuffer()).then(b=>import('data:text/javascript;base64,'+Buffer.from(b).toString('base64')))"`;
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(cmd.textContent);
+        copy.textContent = "Kopyalandı";
+        setTimeout(() => { copy.textContent = "Kopyala"; }, 1500);
+      } catch {}
+    });
+  </script>
+</body>
 </html>

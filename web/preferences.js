@@ -13,8 +13,8 @@ const KEYS = {
   wipers: "nightdrive-wiper-mode",
 };
 const MIGRATION = "nightdrive-reference-import-2026-12";
-// Açılış talimatı: 19:10 ve açık hava; tarayıcıda kalmış saat/hava (timeOfDay, weather) bilerek okunmaz.
-export const STARTUP_TIME_OF_DAY = 19 * 60 + 10;
+// Açılış talimatı (2026-12-13): 21:40 ve BrokenClouds; tarayıcıda kalmış saat/hava (timeOfDay, weather) bilerek okunmaz.
+export const STARTUP_TIME_OF_DAY = 21 * 60 + 40;
 
 const raw = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 const stored = (key) => { try { return JSON.parse(raw(key)) ?? {}; } catch { return {}; } };

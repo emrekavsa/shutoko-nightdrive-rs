@@ -138,7 +138,7 @@ fn vs_main(in: VsIn) -> VsOut {
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let tex = textureSample(t_diffuse, s_diffuse, in.uv);
     let albedo = tex.rgb * mat.base_color.rgb;
     let normal_map = textureSample(t_normal, s_diffuse, in.uv).xyz * 2.0 - 1.0;
@@ -148,6 +148,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
     var n = normalize(in.world_nrm);
+    // Three.js normal_fragment_begin (çift yüzlü): arka yüz normali çevrilir (map.wgsl ile aynı).
+    if (!is_front) { n = -n; }
     if (mat.flags.x > 0.5) {
         let perpendicular_y = cross(position_dy, n);
         let perpendicular_x = cross(n, position_dx);

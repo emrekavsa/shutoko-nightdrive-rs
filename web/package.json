@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 8781 --strictPort",
-    "build": "vite build"
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 8781 --strictPort",
+    "relay": "node ../server/relay.mjs"
   },
   "dependencies": {},
   "devDependencies": {

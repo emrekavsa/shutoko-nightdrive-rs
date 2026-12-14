@@ -23,6 +23,12 @@ struct FrameUniform {
     shadow_view_proj: mat4x4<f32>,
 };
 
+// 1x mirror traffic pipeline sets this to true: skips the 7-tap env_diffuse +
+// 5-tap env_spec cone loops (12 cube taps). Analytic sun/moon GGX +
+// world_lamps + emissive/brake/headlights stay, so mirror silhouettes and
+// car lights are identical.
+override TRAFFIC_CHEAP: bool = false;
+
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
 fn world_irradiance(n: vec3<f32>) -> vec3<f32> {
     let h = mix(frame.hemi_ground.rgb, frame.hemi_sky.rgb, n.y * 0.5 + 0.5);
@@ -171,9 +177,10 @@ fn headlight_irradiance(world_pos: vec3<f32>, n: vec3<f32>, fwd: vec3<f32>, righ
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let tex = textureSample(t_diffuse, s_diffuse, in.uv);
-    let n = normalize(in.world_nrm);
+    // Three.js normal_fragment_begin (çift yüzlü): arka yüz normali çevrilir (map.wgsl ile aynı).
+    let n = normalize(in.world_nrm) * select(-1.0, 1.0, is_front);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let ndotv = max(dot(n, v), 0.0);
 
@@ -199,18 +206,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let rough = clamp(mat.emissive.w, 0.08, 1.0);
     let f0 = 0.04;
     let ndotv_c = clamp(dot(n, v), 0.0, 1.0);
-    var lit = albedo * (world_irradiance(n) + env_diffuse(n) * 0.55);
+    var lit = albedo * world_irradiance(n);
+    if (!TRAFFIC_CHEAP) {
+        lit += albedo * (env_diffuse(n) * 0.55);
+    }
     let fres = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - ndotv_c, 5.0);
-    lit += env_spec(reflect(-v, n), rough) * 0.55 * fres;
+    if (!TRAFFIC_CHEAP) {
+        lit += env_spec(reflect(-v, n), rough) * 0.55 * fres;
+    }
     let moon_l = normalize(frame.moon_dir.xyz);
-    lit += frame.moon_rgb.rgb * max(dot(n, moon_l), 0.0) * ggx_spec(n, v, moon_l, f0, rough);
-    lit += frame.sun_rgb.rgb * max(dot(n, frame.sun_dir.xyz), 0.0) * ggx_spec(n, v, frame.sun_dir.xyz, f0, rough);
+    // Sıfır-katkı eleme (bit-eşdeğer): sönük ışık / arka-yüz terimleri zaten
+    // +0 toplardı (rough>=0.08 → ggx_spec sonlu); atlama sonucu değiştirmez.
+    if (dot(frame.moon_rgb.rgb, vec3<f32>(1.0)) > 0.0 && dot(n, moon_l) > 0.0) {
+        lit += frame.moon_rgb.rgb * max(dot(n, moon_l), 0.0) * ggx_spec(n, v, moon_l, f0, rough);
+    }
+    if (dot(frame.sun_rgb.rgb, vec3<f32>(1.0)) > 0.0 && dot(n, frame.sun_dir.xyz) > 0.0) {
+        lit += frame.sun_rgb.rgb * max(dot(n, frame.sun_dir.xyz), 0.0) * ggx_spec(n, v, frame.sun_dir.xyz, f0, rough);
+    }
 
     // Oyuncu farları (map.wgsl ile aynı SpotLight modeli)
     if (frame.headlight_pos.w > 0.01) {
         let fwd = normalize(frame.headlight_dir.xyz);
         let right = normalize(cross(fwd, vec3<f32>(0.0, 1.0, 0.0)));
-        let e = headlight_irradiance(in.world_pos, n, fwd, right, frame.headlight_pos.w);
+        let e = min(headlight_irradiance(in.world_pos, n, fwd, right, frame.headlight_pos.w) * 0.55, 8.0);
         lit += albedo * (e / 3.14159265);
         let hl_l = normalize(frame.headlight_pos.xyz - in.world_pos);
         lit += e * ggx_spec(n, v, hl_l, f0, rough);

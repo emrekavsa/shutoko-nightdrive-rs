@@ -1,5 +1,8 @@
 # Rust derleme çıktıları
 /target/
+/physics/bridge/target/
+# Benchmark ve yerel test çıktıları
+/outputs/
 # Vite derleme çıktısı
 /web/dist/
 # wasm-pack çıktısı: Vercel build için repoda tutulur (sunucular Rust derleyemez)

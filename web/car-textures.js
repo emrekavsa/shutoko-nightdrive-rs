@@ -206,6 +206,8 @@ function drawDisplay(engine, display, value) {
     }
     const height = font.image.height * scale;
     const y = (canvas.height - height) / 2 - (spec.name === "EVC_BOOST" ? font.digitTop * scale : 0);
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = "high";
     for (const [left, width] of glyphs) {
       context.drawImage(font.image, left, 0, width, font.image.height, x, y, width * scale, height);
       x += width * scale;

@@ -1,0 +1,340 @@
+// Multiplayer WebSocket client + 90 ms smooth interpolation buffer.
+// Binary state packet (36 bytes):
+// [0] u8 type=1 | [1..3) u16 peerId | [3..7) f32 x | [7..11) f32 y | [11..15) f32 z
+// [15..19) f32 yaw | [19..23) f32 speed | [23..27) f32 brake | [27..31) f32 r
+// [31..35) f32 g | [35..39) f32 b  (total 39 bytes)
+
+const INTERP_DELAY_MS = 90;
+const STALE_TIMEOUT_MS = 3000;
+const SEND_INTERVAL_MS = 50; // 20 Hz
+const PACKET_BYTES = 39;
+const CONNECT_TIMEOUT_MS = 8000;
+const HANDSHAKE_TIMEOUT_MS = 8000;
+
+export function sanitizePlayerName(raw) {
+  const cleaned = String(raw ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return [...cleaned].slice(0, 16).join("");
+}
+
+export function sanitizeRoomCode(raw) {
+  return String(raw ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+}
+
+function wrapAngle(a) {
+  let x = a;
+  while (x > Math.PI) x -= Math.PI * 2;
+  while (x < -Math.PI) x += Math.PI * 2;
+  return x;
+}
+
+function lerpAngle(a, b, t) {
+  return a + wrapAngle(b - a) * t;
+}
+
+export class MultiplayerClient {
+  constructor() {
+    this.ws = null;
+    this.connected = false;
+    this.roomCode = null;
+    this.selfId = 0;
+    this.hostId = 0;
+    this.rttMs = 0;
+    this.peersMeta = new Map(); // id -> { id, name, color }
+    this.buffers = new Map(); // id -> Array<{ t, x, y, z, yaw, speed, brake, r, g, b }>
+    this.lastSendAt = 0;
+    this.pingTimer = null;
+    this.onRoomChange = null;
+    this.spawnRequest = 0;
+    this.onError = null;
+    this._sendBuf = new ArrayBuffer(PACKET_BYTES);
+    this._sendView = new DataView(this._sendBuf);
+    this._connectPromise = null;
+    this._url = null;
+  }
+
+  connect(url = "ws://127.0.0.1:8782") {
+    if (this.ws && this._url === url) {
+      if (this.ws.readyState === WebSocket.OPEN) return Promise.resolve();
+      if (this.ws.readyState === WebSocket.CONNECTING && this._connectPromise) return this._connectPromise;
+    }
+    if (this.ws) this.leave();
+    this._url = url;
+    this._connectPromise = new Promise((resolve, reject) => {
+      const ws = new WebSocket(url);
+      ws.binaryType = "arraybuffer";
+      this.ws = ws;
+      const timer = setTimeout(() => {
+        if (ws !== this.ws || ws.readyState === WebSocket.OPEN) return;
+        this.ws = null;
+        this._connectPromise = null;
+        try { ws.close(); } catch {}
+        reject(new Error("Sunucuya bağlanılamadı (zaman aşımı)."));
+      }, CONNECT_TIMEOUT_MS);
+      ws.onopen = () => {
+        clearTimeout(timer);
+        if (ws !== this.ws) { try { ws.close(); } catch {} return; }
+        this._connectPromise = null;
+        this.connected = true;
+        if (this.pingTimer) clearInterval(this.pingTimer);
+        this.pingTimer = setInterval(() => {
+          if (this.ws?.readyState === WebSocket.OPEN) {
+            this.ws.send(JSON.stringify({ type: "ping", t: performance.now() }));
+          }
+        }, 2000);
+        resolve();
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        if (ws !== this.ws) return;
+        this._connectPromise = null;
+        this.connected = false;
+        reject(new Error("Relay sunucusuna bağlanılamadı."));
+      };
+      ws.onclose = () => {
+        clearTimeout(timer);
+        if (ws !== this.ws) return;
+        const wasInRoom = this.roomCode != null;
+        this._connectPromise = null;
+        this.ws = null;
+        reject(new Error("Bağlantı kapandı."));
+        this._joinReject?.("Oda bağlantısı kesildi.");
+        this.connected = false;
+        this._cancelSpawn?.();
+        this.roomCode = null;
+        this.selfId = 0;
+        this.hostId = 0;
+        if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+        this.buffers.clear();
+        this.peersMeta.clear();
+        this.onRoomChange?.({ ...this.status(), disconnected: wasInRoom });
+      };
+      ws.onmessage = (ev) => { if (ws === this.ws) this._handleMessage(ev.data); };
+    });
+    return this._connectPromise;
+  }
+
+  async createRoom(rawName, settings, url) {
+    const name = sanitizePlayerName(rawName);
+    if (!name) throw new Error("Önce oyuncu adını gir.");
+    if ([...name].length < 2) throw new Error("Oyuncu adı en az 2 karakter olmalı.");
+    await this.connect(url);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        this.leave();
+        reject(new Error("Oda sunucusu yanıt vermedi."));
+      }, HANDSHAKE_TIMEOUT_MS);
+      const onJoined = (st) => { cleanup(); resolve(st); };
+      const onErr = (msg) => { cleanup(); if (!this.roomCode && this.ws) this.leave(); reject(new Error(msg)); };
+      const cleanup = () => {
+        clearTimeout(timer);
+        this._joinResolve = null;
+        this._joinReject = null;
+      };
+      this._joinResolve = onJoined;
+      this._joinReject = onErr;
+      this.ws.send(JSON.stringify({ type: "create", name, settings }));
+    });
+  }
+
+  async joinRoom(rawCode, rawName, url) {
+    const name = sanitizePlayerName(rawName);
+    if (!name) throw new Error("Önce oyuncu adını gir.");
+    if ([...name].length < 2) throw new Error("Oyuncu adı en az 2 karakter olmalı.");
+    const code = sanitizeRoomCode(rawCode);
+    if (code.length !== 4) throw new Error("4 haneli oda kodunu gir.");
+    await this.connect(url);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        cleanup();
+        this.leave();
+        reject(new Error("Oda sunucusu yanıt vermedi."));
+      }, HANDSHAKE_TIMEOUT_MS);
+      const onJoined = (st) => { cleanup(); resolve(st); };
+      const onErr = (msg) => { cleanup(); if (!this.roomCode && this.ws) this.leave(); reject(new Error(msg)); };
+      const cleanup = () => {
+        clearTimeout(timer);
+        this._joinResolve = null;
+        this._joinReject = null;
+      };
+      this._joinResolve = onJoined;
+      this._joinReject = onErr;
+      this.ws.send(JSON.stringify({ type: "join", code, name }));
+    });
+  }
+
+  requestSpawn(spots, region) {
+    if (!this.roomCode || this.ws?.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Oda bağlantısı kesildi."));
+    this._cancelSpawn?.();
+    const request = ++this.spawnRequest;
+    return new Promise((resolve, reject) => {
+      const finish = (spot, error) => {
+        clearTimeout(timer);
+        this._spawnResult = this._cancelSpawn = null;
+        if (error) reject(new Error(error));
+        else resolve(spot);
+      };
+      this._cancelSpawn = () => finish(null, "Başlangıç isteği iptal edildi.");
+      const timer = setTimeout(() => finish(null, "Oda sunucusu yanıt vermedi."), 5000);
+      this._spawnResult = msg => {
+        if (msg.request === request) finish(msg.spot);
+      };
+      this.ws.send(JSON.stringify({ type: "spawn", code: this.roomCode, request, region, spots }));
+    });
+  }
+
+  leave() {
+    this._cancelSpawn?.();
+    const joinReject = this._joinReject;
+    this._joinResolve = this._joinReject = null;
+    this._connectPromise = null;
+    if (this.pingTimer) { clearInterval(this.pingTimer); this.pingTimer = null; }
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      if (ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ type: "leave" })); } catch {}
+      }
+      try { ws.close(); } catch {}
+    }
+    this.connected = false;
+    this.roomCode = null;
+    this.selfId = 0;
+    this.hostId = 0;
+    this.buffers.clear();
+    this.peersMeta.clear();
+    joinReject?.("Odadan ayrıldın.");
+    this.onRoomChange?.(this.status());
+  }
+
+  status() {
+    return {
+      connected: this.connected,
+      roomCode: this.roomCode,
+      selfId: this.selfId,
+      hostId: this.hostId,
+      isHost: this.roomCode != null && this.selfId === this.hostId,
+      peerCount: this.peersMeta.size,
+      rttMs: Math.round(this.rttMs),
+      peers: [...this.peersMeta.values()],
+    };
+  }
+
+  sendPose(now, x, y, z, yaw, speed, brake, color = [0.9, 0.9, 0.95]) {
+    if (!this.roomCode || this.ws?.readyState !== WebSocket.OPEN) return;
+    if (now - this.lastSendAt < SEND_INTERVAL_MS) return;
+    this.lastSendAt = now;
+    const v = this._sendView;
+    v.setUint8(0, 1);
+    v.setUint16(1, this.selfId & 0xffff, true);
+    v.setFloat32(3, x, true);
+    v.setFloat32(7, y, true);
+    v.setFloat32(11, z, true);
+    v.setFloat32(15, yaw, true);
+    v.setFloat32(19, speed, true);
+    v.setFloat32(23, brake, true);
+    v.setFloat32(27, color[0], true);
+    v.setFloat32(31, color[1], true);
+    v.setFloat32(35, color[2], true);
+    this.ws.send(this._sendBuf);
+  }
+
+  // Returns packed Float32Array [x, y, z, yaw, r, g, b, brake, ...] for Engine::set_remote_players
+  sampleRemoteArray(now) {
+    if (!this.roomCode || this.buffers.size === 0) return new Float32Array(0);
+    const renderTime = now - INTERP_DELAY_MS;
+    const out = [];
+    for (const [id, buf] of this.buffers) {
+      if (id === this.selfId || buf.length === 0) continue;
+      const latest = buf[buf.length - 1];
+      if (now - latest.t > STALE_TIMEOUT_MS) {
+        this.buffers.delete(id);
+        continue;
+      }
+      while (buf.length >= 2 && buf[1].t <= renderTime) buf.shift();
+      let x, y, z, yaw, brake, r, g, b;
+      if (buf.length >= 2 && buf[0].t <= renderTime && buf[1].t >= renderTime) {
+        const a = buf[0], c = buf[1];
+        const span = Math.max(1, c.t - a.t);
+        const alpha = (renderTime - a.t) / span;
+        x = a.x + (c.x - a.x) * alpha;
+        y = a.y + (c.y - a.y) * alpha;
+        z = a.z + (c.z - a.z) * alpha;
+        yaw = lerpAngle(a.yaw, c.yaw, alpha);
+        brake = c.brake;
+        r = c.r; g = c.g; b = c.b;
+      } else {
+        // Slight dead-reckoning (max 200 ms)
+        const dt = Math.min(0.2, Math.max(0, (renderTime - latest.t) / 1000));
+        x = latest.x + Math.sin(latest.yaw) * latest.speed * dt;
+        y = latest.y;
+        z = latest.z + Math.cos(latest.yaw) * latest.speed * dt;
+        yaw = latest.yaw;
+        brake = latest.brake;
+        r = latest.r; g = latest.g; b = latest.b;
+      }
+      out.push(x, y, z, yaw, r, g, b, brake);
+    }
+    return Float32Array.from(out);
+  }
+
+  _handleMessage(data) {
+    if (data instanceof ArrayBuffer) {
+      if (data.byteLength < PACKET_BYTES) return;
+      const v = new DataView(data);
+      if (v.getUint8(0) !== 1) return;
+      const id = v.getUint16(1, true);
+      if (id === this.selfId) return;
+      const sample = {
+        t: performance.now(),
+        x: v.getFloat32(3, true),
+        y: v.getFloat32(7, true),
+        z: v.getFloat32(11, true),
+        yaw: v.getFloat32(15, true),
+        speed: v.getFloat32(19, true),
+        brake: v.getFloat32(23, true),
+        r: v.getFloat32(27, true),
+        g: v.getFloat32(31, true),
+        b: v.getFloat32(35, true),
+      };
+      let buf = this.buffers.get(id);
+      if (!buf) { buf = []; this.buffers.set(id, buf); }
+      buf.push(sample);
+      if (buf.length > 16) buf.shift();
+      return;
+    }
+    let msg;
+    try { msg = JSON.parse(data); } catch { return; }
+    if (msg.type === "spawn_result") { this._spawnResult?.(msg); return; }
+    if (msg.type === "pong") {
+      this.rttMs = performance.now() - msg.t;
+      this.onRoomChange?.(this.status());
+    } else if (msg.type === "joined") {
+      this.roomCode = msg.code;
+      this.selfId = msg.id;
+      this.hostId = msg.hostId;
+      this.peersMeta.clear();
+      for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
+      this.buffers.clear();
+      const st = { ...this.status(), settings: msg.settings };
+      this._joinResolve?.(st);
+      this.onRoomChange?.(st);
+    } else if (msg.type === "peer_joined") {
+      this.peersMeta.clear();
+      for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
+      this.onRoomChange?.(this.status());
+    } else if (msg.type === "peer_left") {
+      this.hostId = msg.hostId;
+      this.buffers.delete(msg.id);
+      this.peersMeta.clear();
+      for (const p of msg.peers || []) this.peersMeta.set(p.id, p);
+      this.onRoomChange?.(this.status());
+    } else if (msg.type === "error") {
+      this._joinReject?.(msg.message);
+      this.onError?.(msg.message);
+    }
+  }
+}

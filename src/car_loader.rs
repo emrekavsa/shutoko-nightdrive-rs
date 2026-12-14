@@ -2,14 +2,15 @@
 //! ayna/far/silecek/direksiyon/kadran bağlantılarını ve mesh kovalarını motora `CarSink` üzerinden verir.
 //! Tuval/görüntü çözme (WebP, AO, yazı atlası, halo atlası) tarayıcı API'si gerektirdiğinden `web/car-textures.js` içinde kalır.
 use crate::meshopt;
+use crate::glass_rain as glass_rain_math;
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const CAR_MIRROR_MAT_BASE_OFFSET: usize = 10;
 
 pub trait CarSink {
     fn add_car_material(&mut self, json: &str);
-    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertices: &[u8], indices: &[u8]);
+    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertices: &[u8], indices: &[u8], cockpit_hidden: bool);
     fn set_paddle_clip(&mut self, slot: usize, json: &str);
     fn set_wiper_clip(&mut self, side: usize, json: &str);
     fn set_wheel_node(&mut self, idx: usize, parent: &[f32], world: &[f32]);
@@ -362,9 +363,119 @@ pub struct CarResult {
     pub needs_halo: bool,
     pub nav_texture: Option<u32>,
     pub skin_overrides: Value,
+    /// Gerçek glTF cam geometrilerinden üretilen altı pane (`glass-rain.js` sırası:
+    /// front, rear_sides bileşenleri, driver, passenger). Render bağlantısı sonraki
+    /// pakette; burada yalnız korunur, uydurma veri yok (kaynak yoksa boş).
+    pub glass_panes: Vec<GlassRainPane>,
+    /// Gerçek R35 silecek lastikleri (`glass-rain.js` `bladeNames`):
+    /// `wipers_left_SUB1` / `wipers_right_SUB1` mesh'lerinin lokal
+    /// bounding-box uçları (`a`/`b`, en uzun eksen) + mesh düğümünün
+    /// araç-kök uzayındaki dünyası (dinlenme pozu). Üretimde animasyonlu
+    /// uç `wiper_clip_delta(side, faz) * mesh_world * local` ile bulunur
+    /// (SUB0/SUB1 lokalleri `car_wiper` klibinde sabittir, hareket pivot
+    /// `wipers_left/right` düğümündedir); izdüşüm
+    /// [`glass_rain_math::project_blade_uv`] ile ön pane yapılır.
+    /// Kaynak yoksa boştur, uydurma uç yok.
+    pub wiper_blades: Vec<WiperBlade>,
 }
 
-struct Bucket { mat_id: u32, part_group: u8, verts: Vec<f32>, idxs: Vec<u32>, v_total: u32 }
+/// Gerçek silecek lastiği ucu (`glass-rain.js` `blades` girdisinin
+/// render-öncesi karşılığı).
+///
+/// `a_local`/`b_local`: mesh-lokal uçlar (bounding-box, en uzun eksen;
+/// JS `box.getCenter` + eksen min/maks). `axis`: `b'x'`/`b'y'`/`b'z'`.
+/// `mesh_world`: mesh düğümünün araç-kök uzayındaki dünyası (dinlenme).
+/// `a_car`/`b_car`: dinlenme pozunda araç uzayındaki uçlar
+/// (`mesh_world * local`; park pozu izdüşümü için hazır).
+/// `side`: `set_wiper_clip` yuvasıyla aynı (`0` = sol, `1` = sağ).
+/// `pane`: her zaman `"front"` (JS birincil seçim; R35'te ön pane
+/// ayrık `windscreen_ok_ext` olduğu için yedek dal gerekmez).
+#[derive(Clone, Debug, Default)]
+pub struct WiperBlade {
+    pub name: String,
+    pub side: usize,
+    pub source_node: String,
+    pub pane: String,
+    pub axis: u8,
+    pub a_local: [f64; 3],
+    pub b_local: [f64; 3],
+    pub a_car: [f64; 3],
+    pub b_car: [f64; 3],
+    pub mesh_world: Mat,
+}
+
+/// `glass-rain.js` `add` çıktısının render-öncesi karşılığı: [`glass_rain_math::PaneFrame`]
+/// + pane UV / native splash UV / 128² kaplama maskesi. Tüketici (GPU/worker paketi)
+/// `center`/`normal`/`horizontal`/`vertical`/`physical_size`/`min` ile izdüşüm kurar,
+/// `mask` ile damla emisyonunu cam dışına taşırmaz.
+///
+/// `proxy_*` alanları gerçek proxy optik geometrisidir
+/// (`glass-refraction.js` `createEntries` + `glMaterials` vertex enjeksiyonu
+/// karşılığı): pane üçgenlerinin araç-kök uzayındaki çorbası + pane UV +
+/// atlas rect + pane niteliği. `proxy_positions`/`proxy_normals` araç-kök
+/// uzayındadır (kaynakta mesh `source` altında durur, geometri lokaldir;
+/// burada bake edilir çünkü optik pass tek `model` üniformuyla çizer).
+/// Üçgen seçimi gerçektir: yalnız üç köşesi de `ids` içinde olan kaynak
+/// üçgenler alınır (u cândan bounding-box tahmini yok).
+#[derive(Clone, Debug, Default)]
+pub struct GlassRainPane {
+    pub name: String,
+    pub side: Option<String>,
+    pub source_node: String,
+    pub ids: Vec<usize>,
+    pub center: [f64; 3],
+    pub normal: [f64; 3],
+    pub horizontal: [f64; 3],
+    pub vertical: [f64; 3],
+    pub physical_size: [f64; 2],
+    pub min: [f64; 2],
+    pub source_center: [f64; 3],
+    /// Pane içi sınırlayıcı-kutu UV'si (`ids` sırasıyla).
+    pub uv: Vec<[f64; 2]>,
+    /// `TANGENT.xy` geçişi (`rainNativeUV` karşılığı).
+    pub native_uv: Vec<[f64; 2]>,
+    /// Cam dış çizgisi (`rasterPaneMask`, `PANE_MASK_SIZE`²).
+    pub mask: Vec<f32>,
+    pub mask_size: usize,
+    /// Gerçek proxy üçgen çorbası (araç-kök uzayı konum, `f32`).
+    pub proxy_positions: Vec<[f32; 3]>,
+    /// Araç-kök uzayı normal (`normal_matrix` ile taşınmış, normalize).
+    pub proxy_normals: Vec<[f32; 3]>,
+    /// Pane sınırlayıcı-kutu UV'si (üçgen çorbası sırasıyla).
+    pub proxy_uv: Vec<[f32; 2]>,
+    /// Atlas dikdörtgeni (`WATER_RECTS`, üçgen çorbası sırasıyla).
+    pub proxy_rect: Vec<[f32; 4]>,
+    /// Pane niteliği (`[physical.x, physical.y, kind, slot]`; `kind`: front=1,
+    /// back=2, else 0 — kaynak `rainPane` yazımı; `slot`: `PANE_NAMES` sırası).
+    pub proxy_pane: Vec<[f32; 4]>,
+    /// Sıralı üçgen indisleri (`0..n`, çorba).
+    pub proxy_indices: Vec<u32>,
+}
+
+struct Bucket { mat_id: u32, part_group: u8, cockpit_hidden: bool, verts: Vec<f32>, idxs: Vec<u32>, v_total: u32 }
+
+/// Yağmur panesi üretimi için ham cam kaynağı: mesh düğümünün lokal
+/// POSITION/NORMAL/TANGENT verisi + düğümün araç-kök uzayındaki dünyası.
+/// (`glass-rain.js`: `source.geometry` + `matrix = inverse(root) * sourceWorld`;
+/// burada `world` zaten sahne köküne göreli olduğu için `matrix` ile aynıdır.)
+struct GlassSource {
+    node: String,
+    world: Mat,
+    positions: Vec<[f64; 3]>,
+    normals: Vec<[f64; 3]>,
+    tangent_xy: Vec<[f64; 2]>,
+    index: Vec<u32>,
+}
+
+/// Silecek lastiği ham kaynağı: `wipers_*_SUB1` mesh düğümünün lokal
+/// POSITION verisi + düğümün araç-kök uzayındaki dünyası (dinlenme pozu).
+/// (`glass-rain.js`: `firstMesh(...)` + `computeBoundingBox`; burada kova/
+/// malzeme yoluna dokunulmaz, yalnız uç çıkarımı için korunur.)
+struct WiperSource {
+    node: String,
+    world: Mat,
+    positions: Vec<[f64; 3]>,
+}
 
 struct MirrorBounds { min: [f64; 3], max: [f64; 3], n: [f64; 3], count: u32 }
 
@@ -386,7 +497,9 @@ struct Loader<'a, S: CarSink> {
     windscreen_materials: Vec<(i64, u32)>,
     lamp_nodes: HashMap<String, Lamp>,
     buckets: Vec<Bucket>,
-    bucket_index: HashMap<(u32, u8), usize>,
+    bucket_index: HashMap<(u32, u8, bool), usize>,
+    glass_sources: HashMap<String, GlassSource>,
+    wiper_sources: HashMap<String, WiperSource>,
     anchors: HashMap<&'static str, Mat>,
     mesh_count: usize,
     bulb_depth: i32,
@@ -439,11 +552,12 @@ impl<'a, S: CarSink> Loader<'a, S> {
         json!({ "parent": f(parent), "base": f(world), "frames": frames }).to_string()
     }
 
-    fn visit(&mut self, node_idx: usize, parent: &Mat, group_tag: u8, inherited_lamp: Option<Lamp>, inherited_cabin: &'static str) {
+    fn visit(&mut self, node_idx: usize, parent: &Mat, group_tag: u8, inherited_lamp: Option<Lamp>, inherited_cabin: &'static str, inherited_hidden: bool) {
         let n = self.gltf["nodes"][node_idx].clone();
         let name = n["name"].as_str().unwrap_or("").to_string();
         let name = name.as_str();
         let cabin_state: &'static str = if cabin_part(name) { "yes" } else if door_dummy(name) { "door" } else { inherited_cabin };
+        let cockpit_hidden = inherited_hidden || static_part_name(name);
         let world = mat4_mul(parent, &node_local_matrix(&n));
         let mut next_tag = group_tag;
         let disc = self.brake_discs.iter().position(|d| *d == name);
@@ -494,15 +608,15 @@ impl<'a, S: CarSink> Loader<'a, S> {
         if let Some(mesh_idx) = n["mesh"].as_u64() {
             if !ci_starts(name, "DRIVER") {
                 let prims = self.gltf["meshes"][mesh_idx as usize]["primitives"].as_array().cloned().unwrap_or_default();
-                for prim in &prims { self.visit_primitive(prim, name, &world, next_tag, &lamp, cabin_state, mirror_idx); }
+                for prim in &prims { self.visit_primitive(prim, name, &world, next_tag, &lamp, cabin_state, mirror_idx, cockpit_hidden); }
             }
         }
-        for c in n["children"].as_array().cloned().unwrap_or_default() { self.visit(c.as_u64().unwrap() as usize, &world, next_tag, lamp.clone(), cabin_state); }
+        for c in n["children"].as_array().cloned().unwrap_or_default() { self.visit(c.as_u64().unwrap() as usize, &world, next_tag, lamp.clone(), cabin_state, cockpit_hidden); }
         if entering_bulb { self.bulb_depth -= 1; }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn visit_primitive(&mut self, prim: &Value, name: &str, world: &Mat, next_tag: u8, lamp: &Option<Lamp>, cabin_state: &str, mirror_idx: i32) {
+    fn visit_primitive(&mut self, prim: &Value, name: &str, world: &Mat, next_tag: u8, lamp: &Option<Lamp>, cabin_state: &str, mirror_idx: i32, cockpit_hidden: bool) {
         let attrs = &prim["attributes"];
         let Some(pos_acc) = attrs["POSITION"].as_u64() else { return };
         let pos = self.read_f32(pos_acc as usize);
@@ -510,6 +624,37 @@ impl<'a, S: CarSink> Loader<'a, S> {
         let uv = attrs["TEXCOORD_0"].as_u64().map(|a| self.read_f32(a as usize));
         let idx = prim["indices"].as_u64().map(|a| self.read_u32(a as usize));
         let v_count = pos.len() / 3;
+        // `glass-rain.js` altı pane girdisi: dört gerçek cam düğümünün ham
+        // geometrisi (lokal + dünya). Mevcut kov/malzeme yoluna dokunmaz.
+        if matches!(name, "windscreen_ok_ext" | "windscreen_ok_ext_rear_sides" | "glass_lf_ok_ext" | "glass_rf_ok_ext") {
+            let tan = prim["attributes"]["TANGENT"].as_u64().map(|a| self.read_f32(a as usize)).unwrap_or_default();
+            let entry = self.glass_sources.entry(name.to_string()).or_insert_with(|| GlassSource {
+                node: name.to_string(), world: *world, positions: Vec::new(), normals: Vec::new(), tangent_xy: Vec::new(), index: Vec::new(),
+            });
+            let base = entry.positions.len() as u32;
+            for v in 0..v_count {
+                entry.positions.push([pos[v * 3] as f64, pos[v * 3 + 1] as f64, pos[v * 3 + 2] as f64]);
+                entry.normals.push(match &nrm {
+                    Some(n) => [n[v * 3] as f64, n[v * 3 + 1] as f64, n[v * 3 + 2] as f64],
+                    None => [0.0, 1.0, 0.0],
+                });
+                entry.tangent_xy.push(if tan.len() >= (v + 1) * 4 { [tan[v * 4] as f64, tan[v * 4 + 1] as f64] } else { [0.0, 0.0] });
+            }
+            match &idx {
+                Some(ix) => entry.index.extend(ix.iter().map(|i| i + base)),
+                None => entry.index.extend((0..v_count as u32).map(|k| k + base)),
+            }
+        }
+        // `glass-rain.js` silecek lastikleri: `wipers_*_SUB1` mesh'lerinin ham
+        // lokal konumu + düğüm dünyası (dinlenme). Kova/malzeme yoluna dokunmaz.
+        if matches!(name, "wipers_left_SUB1" | "wipers_right_SUB1") {
+            let entry = self.wiper_sources.entry(name.to_string()).or_insert_with(|| WiperSource {
+                node: name.to_string(), world: *world, positions: Vec::new(),
+            });
+            for v in 0..v_count {
+                entry.positions.push([pos[v * 3] as f64, pos[v * 3 + 1] as f64, pos[v * 3 + 2] as f64]);
+            }
+        }
         let prim_mat = prim["material"].as_u64().unwrap_or(0) as usize;
         let mut mat_id = prim_mat as u32;
         if mirror_idx >= 0 {
@@ -570,9 +715,9 @@ impl<'a, S: CarSink> Loader<'a, S> {
             self.cabin_windows.push((wp, idx.clone().unwrap_or_default()));
         }
         let part_group = next_tag;
-        let b_index = match self.bucket_index.get(&(mat_id, part_group)) {
+        let b_index = match self.bucket_index.get(&(mat_id, part_group, cockpit_hidden)) {
             Some(i) => *i,
-            None => { self.buckets.push(Bucket { mat_id, part_group, verts: vec![], idxs: vec![], v_total: 0 }); self.bucket_index.insert((mat_id, part_group), self.buckets.len() - 1); self.buckets.len() - 1 }
+            None => { self.buckets.push(Bucket { mat_id, part_group, cockpit_hidden, verts: vec![], idxs: vec![], v_total: 0 }); self.bucket_index.insert((mat_id, part_group, cockpit_hidden), self.buckets.len() - 1); self.buckets.len() - 1 }
         };
         let base_v = self.buckets[b_index].v_total;
         let mut v_arr = vec![0f32; v_count * 8];
@@ -685,12 +830,12 @@ struct DisplaySpec { name: &'static str, anchor: &'static str, x: f64, y: f64, z
 fn display_specs() -> Vec<DisplaySpec> {
     let s = |name, anchor, x, y, z, size, align, initial, layout, color, intensity| DisplaySpec { name, anchor, x, y, z, size, align, initial, layout, color, intensity };
     let mut v = vec![
-        s("GEAR", "DISPLAY_GEAR", 0.0, -0.001, 0.0, 0.023, "CENTER", "N", "N", CLUSTER_COLOR, 6.0),
-        s("SPEED", "DISPLAY_GEAR", 0.054, -0.0495, -0.005, 0.014, "RIGHT", "0", "000", CLUSTER_COLOR, 6.0),
-        s("SPEED_UNIT", "DISPLAY_GEAR", 0.047, -0.047, -0.005, 0.003, "RIGHT", "km/h", "km/h", CLUSTER_COLOR, 6.0),
+        s("GEAR", "DISPLAY_GEAR", 0.0, -0.001, 0.0, 0.023, "CENTER", "N", "N", CLUSTER_COLOR, 2.6),
+        s("SPEED", "DISPLAY_GEAR", 0.056, -0.0515, -0.005, 0.014, "RIGHT", "0", "000", CLUSTER_COLOR, 2.6),
+        s("SPEED_UNIT", "DISPLAY_GEAR", 0.049, -0.0525, -0.005, 0.003, "RIGHT", "km/h", "km/h", CLUSTER_COLOR, 2.6),
         s("WHEEL_RPM", "STEER_13", 0.0004, 0.1769, -0.087, 0.007, "CENTER", "0000", "0000", [200.0, 200.0, 300.0], 2.7),
-        s("ODO_MAIN", "DISPLAY_GEAR", 0.035, -0.0355, -0.005, 0.007, "RIGHT", "0", "000", CLUSTER_COLOR, 6.0),
-        s("ODO_TRIP", "DISPLAY_GEAR", 0.035, -0.042, -0.005, 0.007, "RIGHT", "0.0", "000.0", CLUSTER_COLOR, 6.0),
+        s("ODO_MAIN", "DISPLAY_GEAR", 0.041, -0.0375, -0.005, 0.007, "RIGHT", "0", "000", CLUSTER_COLOR, 2.6),
+        s("ODO_TRIP", "DISPLAY_GEAR", 0.041, -0.0435, -0.005, 0.007, "RIGHT", "0.0", "000.0", CLUSTER_COLOR, 2.6),
     ];
     for (name, y, size) in [("EVC_BOOST", -0.0105, 0.013), ("EVC_GAS", 0.001, 0.007), ("EVC_RPM", 0.007, 0.007)] {
         v.push(s(name, "DISPLAY_EVC", -0.021, y, 0.0, size, "RIGHT", "0", "000", EVC_COLOR, 0.5));
@@ -823,6 +968,215 @@ pub fn display_refs() -> Vec<DisplayRef> {
     }).collect()
 }
 
+fn mat_to_rain_mat(m: &Mat) -> glass_rain_math::Mat4 {
+    glass_rain_math::Mat4::from_elements(std::array::from_fn(|i| m[i] as f64))
+}
+
+/// `glass-rain.js` `GlassRain` kurulumunun `bladeNames` karşılığı:
+/// toplanan `wipers_*_SUB1` kaynaklarından lastik uçları üretir.
+/// Sıra `set_wiper_clip` yuvasıyla aynıdır (sol `0`, sağ `1`).
+/// Uçlar JS ile aynı kuraldır (lokal bounding-box, en uzun eksen;
+/// [`glass_rain_math::blade_endpoints_from_bbox`]). Kaynak yoksa boş
+/// döner; uydurma uç üretilmez.
+fn build_wiper_blades(sources: &HashMap<String, WiperSource>) -> Vec<WiperBlade> {
+    // İthal R35 adlandırma (`isImportedCar == true`); JS `bladeNames` sırası
+    // `[sağ, sol]` iken burada `set_wiper_clip` sırası `[sol, sağ]` kullanılır
+    // (JS `i=0` sağ → Rust yuva `1`, JS `i=1` sol → Rust yuva `0`).
+    let mut out = Vec::new();
+    for (node, side) in [("wipers_left_SUB1", 0usize), ("wipers_right_SUB1", 1usize)] {
+        let Some(src) = sources.get(node) else { continue };
+        if src.positions.is_empty() { continue; }
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for p in &src.positions {
+            for k in 0..3 {
+                if p[k] < min[k] { min[k] = p[k]; }
+                if p[k] > max[k] { max[k] = p[k]; }
+            }
+        }
+        if !min.iter().zip(max.iter()).all(|(a, b)| a.is_finite() && b.is_finite() && b >= a) { continue; }
+        let ends = glass_rain_math::blade_endpoints_from_bbox(min, max);
+        let world = mat_to_rain_mat(&src.world);
+        let a_car = world.apply_to_point(ends.a);
+        let b_car = world.apply_to_point(ends.b);
+        out.push(WiperBlade {
+            name: node.to_string(),
+            side,
+            source_node: src.node.clone(),
+            pane: "front".to_string(),
+            axis: ends.axis,
+            a_local: ends.a,
+            b_local: ends.b,
+            a_car,
+            b_car,
+            mesh_world: src.world,
+        });
+    }
+    out
+}
+
+/// `glass-rain.js` `GlassRain` kurulumunun `add` + `fixedGroup` karşılığı:
+/// toplanan dört cam kaynağından altı pane çerçevesi üretir. Sıra referansla
+/// aynıdır (front, rear_sides bileşenleri, driver, passenger). Kaynak yoksa
+/// boş döner; uydurma pane üretilmez.
+fn build_glass_rain_panes(sources: &HashMap<String, GlassSource>) -> Vec<GlassRainPane> {
+    // İthal R35 adlandırma (`isImportedCar == true`); bu adlar yoksa port
+    // edilecek gerçek veri yok demektir.
+    let fixed_front = sources.get("windscreen_ok_ext");
+    let fixed_rear = sources.get("windscreen_ok_ext_rear_sides");
+    if fixed_front.is_none() && fixed_rear.is_none() && !sources.contains_key("glass_lf_ok_ext") && !sources.contains_key("glass_rf_ok_ext") {
+        return Vec::new();
+    }
+    // `axes = inverse(root) * fixed.matrixWorld`; burada world zaten köke
+    // göreli. `direction` = üst 3x3 + normalize (`transformDirection`).
+    let axes_world = fixed_front.or(fixed_rear).map(|s| mat_to_rain_mat(&s.world)).unwrap_or_else(glass_rain_math::Mat4::identity);
+    let across = axes_world.transform_direction([1.0, 0.0, 0.0]);
+    let vertical_front = axes_world.transform_direction([0.0, 0.46, -0.89]);
+    let vertical_back = axes_world.transform_direction([0.0, 0.33, 0.94]);
+    const SIDE_H: [f64; 3] = [0.0, 0.0, -1.0];
+    const SIDE_V: [f64; 3] = [0.0, 1.0, 0.0];
+
+    struct Job<'a> { src: &'a GlassSource, ids: Vec<usize>, name: &'static str, side: Option<&'static str>, side_pane: bool, h: [f64; 3], v: [f64; 3] }
+    let mut jobs: Vec<Job> = Vec::new();
+    if let Some(src) = fixed_front {
+        jobs.push(Job { src, ids: (0..src.positions.len()).collect(), name: "front", side: None, side_pane: false, h: across, v: vertical_front });
+    }
+    if let Some(src) = fixed_rear {
+        // `fixedGroup`: bileşenleri bul, LOCAL merkezle sınıfla.
+        for group in glass_rain_math::mesh_components(&src.positions, Some(&src.index)) {
+            let mut c = [0.0f64; 3];
+            for &id in &group { c[0] += src.positions[id][0]; c[1] += src.positions[id][1]; c[2] += src.positions[id][2]; }
+            let n = group.len().max(1) as f64;
+            let (name, h, v, side_pane) = match glass_rain_math::classify_fixed_component([c[0] / n, c[1] / n, c[2] / n], true) {
+                "front" => ("front", across, vertical_front, false),
+                "back" => ("back", across, vertical_back, false),
+                "driver-quarter" => ("driver-quarter", SIDE_H, SIDE_V, true),
+                _ => ("passenger-quarter", SIDE_H, SIDE_V, true),
+            };
+            jobs.push(Job { src, ids: group, name, side: None, side_pane, h, v });
+        }
+    }
+    for (node, name, side) in [("glass_lf_ok_ext", "driver", Some("driver")), ("glass_rf_ok_ext", "passenger", Some("passenger"))] {
+        if let Some(src) = sources.get(node) {
+            jobs.push(Job { src, ids: (0..src.positions.len()).collect(), name, side, side_pane: true, h: SIDE_H, v: SIDE_V });
+        }
+    }
+
+    let mut out = Vec::with_capacity(jobs.len());
+    for job in &jobs {
+        let world = mat_to_rain_mat(&job.src.world);
+        let normal_matrix = world.normal_matrix();
+        let points: Vec<[f64; 3]> = job.src.positions.iter().map(|p| world.apply_to_point(*p)).collect();
+        let frame = glass_rain_math::make_pane_frame(
+            &points, &job.ids, job.name, job.side, job.side_pane,
+            job.h, job.v, Some(&job.src.normals), &normal_matrix,
+        );
+        let uv: Vec<[f64; 2]> = job.ids.iter().map(|&id| glass_rain_math::pane_uv(points[id], &frame)).collect();
+        let native: Vec<[f64; 2]> = glass_rain_math::native_uv_from_tangent(
+            &job.ids.iter().map(|&id| job.src.tangent_xy[id]).collect::<Vec<_>>(),
+        );
+        // Tam ağ UV'si (pane dışı sıfır) + gerçek dış çizgi maskesi.
+        let mut flat = vec![0f32; job.src.positions.len() * 2];
+        for (k, &id) in job.ids.iter().enumerate() {
+            flat[id * 2] = uv[k][0] as f32;
+            flat[id * 2 + 1] = uv[k][1] as f32;
+        }
+        let idset: HashSet<usize> = job.ids.iter().copied().collect();
+        let mask = glass_rain_math::raster_pane_mask(
+            Some(&job.src.index), &flat, job.src.positions.len(), Some(&idset),
+            glass_rain_math::PANE_MASK_SIZE,
+        );
+        let from_car = world.invert();
+        // Gerçek proxy üçgen çorbası: yalnız üç köşesi de pane `ids`
+        // kümesinde olan kaynak üçgenler (bounding-box tahmini yok).
+        // Konum/normal araç-kök uzayında bake edilir (optik pass tek `model`
+        // üniformuyla çizer); UV/rect/pane pane başına gerçek değerlerdir.
+        let kind: f32 = if frame.name == "front" {
+            1.0
+        } else if frame.name == "back" {
+            2.0
+        } else {
+            0.0
+        };
+        // `glass_consumer::pane_index_for` ile aynı sıra (`PANE_NAMES`);
+        // `car_loader` testleri `crate::glass_consumer` modülünü taşımadığı
+        // için burada `glass_rain_math::PANE_NAMES` üzerinden çözülür
+        // (test kasasında `mod glass_rain` mevcuttur).
+        let slot = glass_rain_math::PANE_NAMES
+            .iter()
+            .position(|n| *n == frame.name)
+            .map(|s| s as f32)
+            .unwrap_or(-1.0);
+        let rect = glass_rain_math::WATER_RECTS
+            .iter()
+            .find(|(n, _)| *n == frame.name)
+            .map(|(_, r)| [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        let mut proxy_positions: Vec<[f32; 3]> = Vec::new();
+        let mut proxy_normals: Vec<[f32; 3]> = Vec::new();
+        let mut proxy_uv: Vec<[f32; 2]> = Vec::new();
+        let mut proxy_rect: Vec<[f32; 4]> = Vec::new();
+        let mut proxy_pane: Vec<[f32; 4]> = Vec::new();
+        let mut proxy_indices: Vec<u32> = Vec::new();
+        // world üst 3x3 ile taşınmış normal (rigid araç: normalize yeterli;
+        // referans `normalMatrix * normal` karşılığı).
+        let xform_normal = |n: [f64; 3]| {
+            let t = glass_rain_math::apply_normal_matrix(&normal_matrix, n);
+            let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            let s = if l > 1e-12 { 1.0 / l } else { 1.0 };
+            [(t[0] * s) as f32, (t[1] * s) as f32, (t[2] * s) as f32]
+        };
+        let mut k = 0;
+        while k + 2 < job.src.index.len() {
+            let (a, b, c) = (
+                job.src.index[k] as usize,
+                job.src.index[k + 1] as usize,
+                job.src.index[k + 2] as usize,
+            );
+            k += 3;
+            if !(idset.contains(&a) && idset.contains(&b) && idset.contains(&c)) {
+                continue;
+            }
+            for vi in [a, b, c] {
+                let p = points[vi];
+                proxy_positions.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+                proxy_normals.push(xform_normal(job.src.normals[vi]));
+                let t = glass_rain_math::pane_uv(points[vi], &frame);
+                proxy_uv.push([t[0] as f32, t[1] as f32]);
+                proxy_rect.push(rect);
+                proxy_pane.push([
+                    frame.physical_size[0] as f32,
+                    frame.physical_size[1] as f32,
+                    kind,
+                    slot,
+                ]);
+                proxy_indices.push(proxy_positions.len() as u32 - 1);
+            }
+        }
+        out.push(GlassRainPane {
+            name: frame.name.clone(),
+            side: frame.side.clone(),
+            source_node: job.src.node.clone(),
+            ids: job.ids.clone(),
+            center: frame.center,
+            normal: frame.normal,
+            horizontal: frame.horizontal,
+            vertical: frame.vertical,
+            physical_size: frame.physical_size,
+            min: frame.min,
+            source_center: glass_rain_math::pane_source_center(&frame, &from_car),
+            uv, native_uv: native, mask: mask.data, mask_size: mask.size,
+            proxy_positions,
+            proxy_normals,
+            proxy_uv,
+            proxy_rect,
+            proxy_pane,
+            proxy_indices,
+        });
+    }
+    out
+}
+
 pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Result<CarResult, String> {
     // ---- cam verisi
     let mut glass: Vec<(String, GlassSpec)> = parse_material_glass(inp.glass_ext);
@@ -869,7 +1223,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
     let mut ld = Loader {
         sink, gltf: gltf.clone(), views, animations: inp.animations, mirror_base, registered: HashMap::new(),
         cabin_variants: vec![], cabin_windows: vec![], halo_ready: false, source_materials: vec![], lamp_materials: vec![],
-        windscreen_materials: vec![], lamp_nodes, buckets: vec![], bucket_index: HashMap::new(), anchors: HashMap::new(),
+        windscreen_materials: vec![], lamp_nodes, buckets: vec![], bucket_index: HashMap::new(), glass_sources: HashMap::new(), wiper_sources: HashMap::new(), anchors: HashMap::new(),
         mesh_count: 0, bulb_depth: 0, bulb_sum: [[0.0; 4]; 2],
         mirror_bounds: std::array::from_fn(|_| MirrorBounds { min: [f64::INFINITY; 3], max: [f64::NEG_INFINITY; 3], n: [0.0; 3], count: 0 }),
         brake_discs: ["GEO_DISC_LF", "GEO_DISC_LF001", "GEO_DISC_LF002", "GEO_DISC_LF003"], mat_names: mat_names.clone(),
@@ -942,7 +1296,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
         let img_name = |t: i64| gltf["images"].get(t as usize).and_then(|im| im["name"].as_str()).unwrap_or("");
         if (name == "Material #40" && img_name(tex_id) == "blue.png") || (name == "Material #41" && img_name(tex_id) == "1_700a.png") {
             unlit = true;
-            emissive = [0.066; 3];
+            emissive = [0.30, 0.55, 1.80];
         }
         let mut spec = Map::new();
         spec.insert("id".into(), json!(i));
@@ -976,11 +1330,17 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
     // ---- sahne
     let scene = &gltf["scenes"][gltf["scene"].as_u64().unwrap_or(0) as usize];
     let identity: Mat = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-    for r in scene["nodes"].as_array().cloned().unwrap_or_default() { ld.visit(r.as_u64().unwrap() as usize, &identity, 0, None, ""); }
+    for r in scene["nodes"].as_array().cloned().unwrap_or_default() { ld.visit(r.as_u64().unwrap() as usize, &identity, 0, None, "", false); }
 
     let windows = std::mem::take(&mut ld.cabin_windows);
     for (p, i) in &windows { ld.sink.cabin_add_window(p, i); }
     let _ready = ld.sink.cabin_build();
+
+    // Altı pane: kabin yolundan bağımsız, aynı ham geometriden.
+    result.glass_panes = build_glass_rain_panes(&ld.glass_sources);
+
+    // Silecek lastikleri: aynı gezintide toplanan SUB1 ham geometrisinden.
+    result.wiper_blades = build_wiper_blades(&ld.wiper_sources);
 
     if ld.bulb_sum[0][3] > 0.0 && ld.bulb_sum[1][3] > 0.0 {
         let avg = |a: [f64; 4]| [(a[0] / a[3]) as f32, (a[1] / a[3]) as f32, (a[2] / a[3]) as f32];
@@ -1000,7 +1360,12 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
         }
     }
 
-    // egzoz alevi
+    // egzoz alevi (R35 çift çıkış; JS `exhaust-flames.js` 3 şerit/çıkış + eksen
+    // kapağı tasarımına karşılık 3 çapraz quad/çıkış; zamanlama/zarf/kare
+    // seçimi `exhaust_flame.rs` + `car.wgsl` flame_anim ile 1:1).
+    // DDS kareleri (`x0,x1,x5,x7,x8.dds`, R35 paketi `source/texture/flames/`)
+    // + SpotLight (`0xffa54b`, 1.25 m, 60°, .65, decay 2, şiddet 6) bağlanana
+    // kadar prosedürel çekirdek; gereken tarayıcı/lib çağrıları rapordadır.
     {
         let id = mirror_base + 98;
         let mut spec = Map::new();
@@ -1031,11 +1396,11 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
                 f_base += 4;
             }
         }
-        ld.sink.add_car_mesh(id, 0, &pack_f32(&fv), &pack_u32(&fi));
+        ld.sink.add_car_mesh(id, 0, &pack_f32(&fv), &pack_u32(&fi), false);
     }
 
     let buckets = std::mem::take(&mut ld.buckets);
-    for b in &buckets { ld.sink.add_car_mesh(b.mat_id, b.part_group, &pack_f32(&b.verts), &pack_u32(&b.idxs)); }
+    for b in &buckets { ld.sink.add_car_mesh(b.mat_id, b.part_group, &pack_f32(&b.verts), &pack_u32(&b.idxs), b.cockpit_hidden); }
 
     // ---- kadran ekranları (tuval çizimi tarayıcı tarafında)
     ld.sink.invalidate_instruments();
@@ -1051,7 +1416,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
         mat.insert("id".into(), json!(id));
         mat.insert("base_color".into(), json!([1, 1, 1, 1]));
         mat.insert("emissive".into(), json!(spec.color.iter().map(|v| srgb_to_linear(v / 255.0) * spec.intensity).collect::<Vec<_>>()));
-        mat.insert("alpha_test".into(), json!(0.04));
+        mat.insert("alpha_test".into(), json!(0.08));
         mat.insert("polygon_offset".into(), json!(true));
         mat.insert("transparent".into(), json!(true));
         mat.insert("is_interior".into(), json!(true));
@@ -1072,7 +1437,7 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
             verts.extend(normal.iter().map(|c| (c * facing) as f32));
             verts.push(u as f32); verts.push(v as f32);
         }
-        ld.sink.add_car_mesh(id, if spec.anchor == "STEER_13" { 1 } else { 0 }, &pack_f32(&verts), &pack_u32(&[0, 3, 2, 0, 2, 1]));
+        ld.sink.add_car_mesh(id, if spec.anchor == "STEER_13" { 1 } else { 0 }, &pack_f32(&verts), &pack_u32(&[0, 3, 2, 0, 2, 1]), false);
         result.displays.push(DisplayRef { index, texture_id, name: spec.name, anchor: spec.anchor, align: spec.align, initial: spec.initial, width_px: canvas_w, height_px: 256 });
     }
 

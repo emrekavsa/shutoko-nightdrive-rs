@@ -49,7 +49,7 @@ export class Engine {
      */
     acoustic_environment(x: number, y: number, z: number): Float64Array;
     add_car_material(json: string): void;
-    add_car_mesh(material_id: number, part_group: number, vertex_bytes: Uint8Array | number[], index_bytes: Uint8Array | number[]): void;
+    add_car_mesh(material_id: number, part_group: number, vertex_bytes: Uint8Array | number[], index_bytes: Uint8Array | number[], cockpit_hidden: boolean): void;
     add_collision_group(tile_id: number, vertices: Float32Array | number[], indices: Uint32Array | number[], category: number): void;
     add_driver_mesh(material_id: number, vertex_bytes: Uint8Array | number[], index_bytes: Uint8Array | number[]): void;
     add_render_tile(id: string, bounds: Float32Array | number[], vertex_bytes: Uint8Array | number[], index_bytes: Uint8Array | number[], groups_json: string): void;
@@ -67,6 +67,9 @@ export class Engine {
     /**
      * drive-physics.js takeAudioFrame: [grip×4, 3×(var, closing, scrape, x, y, z)] — temas konumu araç yerelinde.
      * Temas verisi okunur okunmaz temizlenir (3 ms'lik çarpma kare arasında kaybolmaz).
+     * Aktif temas aynı karede sarsıntı tepmesini de kurar (road-audio.js
+     * `ContactAudio.update` darbe eşiği `closing >= 2/3.6` m/s → 1.0,
+     * altında kalan sürtme bordür kuralı → 0.15); `update_instruments` tüketir.
      */
     audio_frame(): Float32Array;
     /**
@@ -115,6 +118,7 @@ export class Engine {
     drop_collision_tile(tile: number): void;
     drop_map_texture(path: string, srgb: boolean): void;
     drop_render_tile(id: string): void;
+    enable_script_neck(tracking: number, force: number): void;
     /**
      * [exposure, maximumExposure, staticMix, yebis, cbe, aeMax, screenAvg, hasScreen, cubeAvg, lo, hi, hasCube, ...]
      */
@@ -123,6 +127,66 @@ export class Engine {
      * drive-physics.js setScriptFrame: CSP betiği kare süresini her kare ister.
      */
     gamepad_script_dt(dt: number): void;
+    /**
+     * Tüketici durumu (tanı): kapı + yüklenen pane sayısı. Piksel iddiası yok.
+     */
+    glass_consumer_status(): string;
+    /**
+     * Bağlı su/iz/final çerçevesi (tanı): `Renderer::glass_frame_status`
+     * çıktısı — gölge başlığı + `bound` + `probeReady`. Piksel iddiası yok.
+     */
+    glass_frame_status(): string;
+    /**
+     * Cam girdi/kapı durumu (tanı, saf veri): gerçek pane çerçeveleri +
+     * gerçek ıslaklık (`weather_fx[1]`) + gerçek pencere açıklığı ile
+     * `glass_rain::pane_overlay_visible` kapısı her yuva için çalışır;
+     * silecek açısı `glass_rain::wiper_angle` ile gerçek fazdan gelir.
+     * Silecek dilim uçları `car_loader::WiperBlade` ile bağlıdır (gerçek
+     * SUB1 bbox uçları + dinlenme mesh dünyası): animasyonlu uç
+     * `wipers[side].delta(faz) * mesh_world * local` ile bulunur, ön pane
+     * `glass_rain::project_blade_uv` ile izdüşer. Klip/pane eksikse
+     * `bladesBound=false` raporlanır, park pozu gösterilir, uydurma dilim yok.
+     * Önceki/şimdiki dilim geçmişi (`glass-water.js` `lastBlade` anlık
+     * görüntüsü) sim kadansında tutulur: ilk bağda `previous = current`
+     * (süpürme yok), klip yoksa dinlenme pozu izdüşer (hâlâ `old == cur`,
+     * süpürme yok). Pane ataleti gerçek hız farkından gelir
+     * (`glass-rain.js` `lastSpeed` izi + `lateralAcceleration`): ilk karede
+     * boyuna ivme 0, geçersiz `dt`/hızda durum değişmez. Piksel iddiası yok.
+     */
+    glass_inputs_status(): string;
+    /**
+     * Proxy optik geçidi (tanı): kapı + indis + eksik girdiler. Piksel iddiası yok.
+     */
+    glass_optics_status(): string;
+    glass_rain_pane_count(): number;
+    /**
+     * Bir panenin 128² kaplama maskesi (satır-öncelikli). Yoksa boş döner.
+     */
+    glass_rain_pane_mask(index: number): Float32Array;
+    /**
+     * Bir panenin `TANGENT.xy` geçişi (düz `[x0,y0,...]`).
+     */
+    glass_rain_pane_native_uv(index: number): Float32Array;
+    /**
+     * Bir panenin sınırlayıcı-kutu UV'si (`ids` sırasıyla, düz `[u0,v0,...]`).
+     */
+    glass_rain_pane_uv(index: number): Float32Array;
+    /**
+     * Altı pane özeti (tüketici: yağmur/GPU paketi). Sıra `glass-rain.js` ile aynı:
+     * front, rear_sides bileşenleri, driver, passenger. Maske/UV hamlesi ayrı
+     * erişimcilerde; bu JSON yalnız çerçeve + kaynak bilgisidir.
+     */
+    glass_rain_panes_json(): string;
+    /**
+     * Renderer tüketici çerçevesi (tanı/sözleşme, saf veri): `glass-water.js`
+     * `GlassWater.update` yazım sırasının Rust karşılığı — 3 dilim + 3 eski
+     * dilim (pane UV, parkta `-2`) ve 6 pane ataleti (pane düzlemi, ±25).
+     * Aynı çerçeve her kadans adımında `step_windscreen` içinden tipli
+     * arayüzle tampona yazılır (`Renderer::set_glass_water_frame` /
+     * `set_glass_trace_blades` / `set_glass_final_blades`); kapı kapalı
+     * olduğu için dispatch yok, tampon/gölge gerçektir. Piksel iddiası yok.
+     */
+    glass_water_frame_json(): string;
     gpu_profile(on: boolean): void;
     gpu_profile_json(): string;
     /**
@@ -168,7 +232,15 @@ export class Engine {
      * acoustics.json içeriği (SFXSpace kutuları).
      */
     set_acoustic_zones(json: string): void;
+    /**
+     * vehicle.js `clutchAssist` karşılığı (web/main.js sahibine API).
+     */
+    set_auto_clutch(on: boolean): void;
     set_cabin_debug(v: number): void;
+    /**
+     * Geçici tanı: 1 ise kabin lamba ızgarası baypas edilir (shader geri-dönüş yolu).
+     */
+    set_cabin_grid_bypass(v: number): void;
     set_camera_mode(mode: number): void;
     set_camera_settings(fov: number, ox: number, oy: number, oz: number, pitch_deg: number, neck_on: boolean): void;
     set_camera_yaw(yaw_deg: number): void;
@@ -186,6 +258,11 @@ export class Engine {
      * world-environment.js: HemisphereLight/Moonlight/Sunlight, her biri renk × şiddet (doğrusal RGB).
      */
     set_fog(r: number, g: number, b: number, density: number): void;
+    /**
+     * Gerçek damla detayı (`/presets/csp/drops-detail.png` RGBA; `glass-refraction.js`
+     * `NoColorSpace` karşılığı). Boyut tutmazsa `Err` (yer tutucu korunur).
+     */
+    set_glass_drop_detail(w: number, h: number, rgba: Uint8Array | number[]): void;
     set_ground_fog_volume(data: Uint8Array | number[]): void;
     /**
      * kinds: ground-fog.js `[pure.id, sourceProfile.id, name, weather]` adayları (virgülle).
@@ -200,6 +277,7 @@ export class Engine {
     set_look(yaw: number, pitch: number): void;
     set_mirror_bounds(idx: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void;
     set_mirror_geometry(idx: number, cx: number, cy: number, cz: number, nx: number, ny: number, nz: number): void;
+    set_neck_road(distance: number, forward: number, side: number, x: number, y: number, z: number): void;
     set_needle_axis(kind: number, x: number, y: number, z: number): void;
     set_needle_pivot(kind: number, x: number, y: number, z: number): void;
     set_paddle_clip(direction: number, json: string): void;
@@ -218,6 +296,10 @@ export class Engine {
      */
     set_rain_haze(intensity: number, distance: number, wind_x: number, wind_y: number, wind_z: number): void;
     set_rain_haze_noise(bytes: Uint8Array | number[]): void;
+    /**
+     * Multiplayer remote players: packed [x, y, z, yaw, r, g, b, brake, ...].
+     */
+    set_remote_players(data: Float32Array | number[]): void;
     /**
      * road-water.js update(dt, {wet, water}): yol su deposu ve saati.
      */
@@ -254,10 +336,16 @@ export class Engine {
     set_steer_axis(x: number, y: number, z: number): void;
     set_steer_pivot(x: number, y: number, z: number): void;
     set_time_of_day(minute: number, daylight: number, moon_visibility: number, sun: Float32Array | number[], moon: Float32Array | number[], top: Float32Array | number[], bottom: Float32Array | number[], pollution: Float32Array | number[], sun_color: Float32Array | number[], sun_visibility: number): void;
+    set_traffic_closed_lanes(ids: Uint32Array | number[]): void;
     /**
      * Fleet palettes in linear RGB (traffic-fleet.js modelColor).
      */
     set_traffic_palettes(modern: Float32Array | number[], vintage: Float32Array | number[]): void;
+    /**
+     * vehicle.js `transmission` karşılığı (web/main.js sahibine API):
+     * otomatik vites çekirdek `auto_shifter` yardımını açar/kapatır.
+     */
+    set_transmission_auto(auto: boolean): void;
     set_tyre_compound(index: number): boolean;
     set_weather_fx(rain: number, wet: number, water: number, wiper_phase: number): void;
     /**
@@ -268,6 +356,19 @@ export class Engine {
      * car-model.js wheels: düğümün ata ve dinlenme dünya matrisleri (hub matrisi düğümün yerel konum/dönüşünü değiştirir).
      */
     set_wheel_node(idx: number, parent: Float32Array | number[], world: Float32Array | number[]): void;
+    /**
+     * Gerçek pencere açıklığı (`car-model.js` `windows.{driver,passenger}` karşılığı,
+     * `windowTarget/travel` integrasyonu host tarafında; burada yalnız durum tutulur).
+     * `side`: 0 = driver, 1 = passenger. Aralık dışı yuva yok sayılır.
+     * İlk değer `0` (kapalı, referans ilk değeriyle aynı); uydurma açılma yok.
+     */
+    set_window_open(side: number, value: number): void;
+    /**
+     * Cam boncuk siminin kare yağmur beslemesi: `WorldEnv::apply_frame`
+     * gerçek `RainOut::{local_rain, rain_exposure}` değerlerini yazar.
+     * Beslenene kadar yağmur 0'dır (emisyon yok, uydurma girdi yok).
+     */
+    set_windscreen_weather(rain: number, exposure: number): void;
     set_wiper_clip(side: number, json: string): void;
     set_world_lights(hemi_sky: Float32Array | number[], hemi_ground: Float32Array | number[], moon_rgb: Float32Array | number[], sun_rgb: Float32Array | number[]): void;
     spawn_traffic(count: number): void;
@@ -302,7 +403,34 @@ export class Engine {
     upload_car_rgba_texture(id: number, width: number, height: number, rgba: Uint8Array | number[]): void;
     upload_dds_linear(path: string, bytes: Uint8Array | number[]): void;
     upload_dds_texture(path: string, bytes: Uint8Array | number[]): void;
+    /**
+     * GPU pane tablosunu gerçek çerçevelerden kurar (tüketici kancası).
+     * Sıra `PANE_NAMES` yuvasıdır; kaynakta olmayan yuva etkisiz yazılır
+     * (uydurma rect yok). Kapı kapalı (`GLASS_WATER_LIVE = false`) iken
+     * yalnız tampon güncellenir, çizim/dispatch tetiklenmez. Döner: etkin
+     * giriş sayısı.
+     *
+     * Aynı çağrı gerçek proxy optik çorbasını da yükler
+     * (`car_loader::GlassRainPane::proxy_*` → `upload_glass_proxy`;
+     * `glass-refraction.js` `createEntries` karşılığı). Proxy boşsa optik
+     * çizim yok demektir (kapı gerekçesi).
+     */
+    upload_glass_panes(): number;
     upload_map_rgba(path: string, width: number, height: number, rgba: Uint8Array | number[], srgb: boolean): void;
+    /**
+     * Boncuk simi durumu (tanı): canlı boncuk + sayaçlar + besleme. Kapı
+     * (`GLASS_WATER_LIVE`) kapalı kalır; piksel iddiası yok.
+     */
+    windscreen_status(): string;
+    /**
+     * Gerçek `wiperDirt` çıktısı (256 kir texeli, tanı/doğrulama için).
+     */
+    windscreen_wiper_dirt(): Float32Array;
+    /**
+     * Silecek lastik uçları (üretim verisi, tanı): her dilimde bağ
+     * pozundaki lokal/araç uzayı uçlar + eksen + kaynak/pane.
+     */
+    wiper_blades_json(): string;
     /**
      * Fizik çekirdeği ışın sorgusu (map.physics.core.track_ray_distance): isabet yoksa sonsuz.
      */
@@ -341,6 +469,11 @@ export class MapStream {
      * 0 = sürüyor, 1 = bitti, 2 = hata (`last_error`).
      */
     prepare_status(): number;
+    /**
+     * shutoko-map.js `buildTunnelPortals` girdisi: `acoustics.json` içeriği.
+     * `set_acoustic_zones_json` ile beslenir; boşken `isOccluded` fail-open (false) — JS ile aynı.
+     */
+    set_acoustic_zones_json(json: string): string;
     stats_json(): string;
     /**
      * Her kare çağrılır: biten indirmeleri motora yükler, canlı akışı (`stream`) ve ön yüklemeyi yürütür.
@@ -499,7 +632,7 @@ export interface InitOutput {
     readonly driverparsed_images_json: (a: number) => [number, number];
     readonly engine_acoustic_environment: (a: number, b: number, c: number, d: number) => [number, number];
     readonly engine_add_car_material: (a: number, b: number, c: number) => [number, number];
-    readonly engine_add_car_mesh: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly engine_add_car_mesh: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly engine_add_collision_group: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly engine_add_driver_mesh: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_add_render_tile: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
@@ -530,8 +663,19 @@ export interface InitOutput {
     readonly engine_drop_collision_tile: (a: number, b: number) => void;
     readonly engine_drop_map_texture: (a: number, b: number, c: number, d: number) => void;
     readonly engine_drop_render_tile: (a: number, b: number, c: number) => void;
+    readonly engine_enable_script_neck: (a: number, b: number, c: number) => void;
     readonly engine_exposure_debug: (a: number) => [number, number];
     readonly engine_gamepad_script_dt: (a: number, b: number) => void;
+    readonly engine_glass_consumer_status: (a: number) => [number, number];
+    readonly engine_glass_frame_status: (a: number) => [number, number];
+    readonly engine_glass_inputs_status: (a: number) => [number, number];
+    readonly engine_glass_optics_status: (a: number) => [number, number];
+    readonly engine_glass_rain_pane_count: (a: number) => number;
+    readonly engine_glass_rain_pane_mask: (a: number, b: number) => [number, number];
+    readonly engine_glass_rain_pane_native_uv: (a: number, b: number) => [number, number];
+    readonly engine_glass_rain_pane_uv: (a: number, b: number) => [number, number];
+    readonly engine_glass_rain_panes_json: (a: number) => [number, number];
+    readonly engine_glass_water_frame_json: (a: number) => [number, number];
     readonly engine_gpu_profile: (a: number, b: number) => void;
     readonly engine_gpu_profile_json: (a: number) => [number, number];
     readonly engine_ground_fog_wants_volume: (a: number) => number;
@@ -556,7 +700,9 @@ export interface InitOutput {
     readonly engine_resize: (a: number, b: number, c: number) => void;
     readonly engine_roof_probe: (a: number) => [number, number];
     readonly engine_set_acoustic_zones: (a: number, b: number, c: number) => void;
+    readonly engine_set_auto_clutch: (a: number, b: number) => void;
     readonly engine_set_cabin_debug: (a: number, b: number) => void;
+    readonly engine_set_cabin_grid_bypass: (a: number, b: number) => void;
     readonly engine_set_camera_mode: (a: number, b: number) => void;
     readonly engine_set_camera_settings: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly engine_set_camera_yaw: (a: number, b: number) => void;
@@ -568,6 +714,7 @@ export interface InitOutput {
     readonly engine_set_exposure_debug: (a: number, b: number) => void;
     readonly engine_set_exposure_env: (a: number, b: number, c: number) => void;
     readonly engine_set_fog: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly engine_set_glass_drop_detail: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly engine_set_ground_fog_volume: (a: number, b: number, c: number) => void;
     readonly engine_set_ground_fog_weather: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly engine_set_hazards: (a: number, b: number) => void;
@@ -576,6 +723,7 @@ export interface InitOutput {
     readonly engine_set_look: (a: number, b: number, c: number) => void;
     readonly engine_set_mirror_bounds: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly engine_set_mirror_geometry: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly engine_set_neck_road: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly engine_set_needle_axis: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_set_needle_pivot: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_set_paddle_clip: (a: number, b: number, c: number, d: number) => [number, number];
@@ -585,6 +733,7 @@ export interface InitOutput {
     readonly engine_set_rain3d_input: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_rain_haze: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_set_rain_haze_noise: (a: number, b: number, c: number) => void;
+    readonly engine_set_remote_players: (a: number, b: number, c: number) => void;
     readonly engine_set_road_water: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_signal: (a: number, b: number) => void;
     readonly engine_set_signals: (a: number, b: number, c: number) => void;
@@ -597,11 +746,15 @@ export interface InitOutput {
     readonly engine_set_steer_axis: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_steer_pivot: (a: number, b: number, c: number, d: number) => void;
     readonly engine_set_time_of_day: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number];
+    readonly engine_set_traffic_closed_lanes: (a: number, b: number, c: number) => void;
     readonly engine_set_traffic_palettes: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly engine_set_transmission_auto: (a: number, b: number) => void;
     readonly engine_set_tyre_compound: (a: number, b: number) => number;
     readonly engine_set_weather_fx: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_set_weather_particles: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly engine_set_wheel_node: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly engine_set_window_open: (a: number, b: number, c: number) => void;
+    readonly engine_set_windscreen_weather: (a: number, b: number, c: number) => void;
     readonly engine_set_wiper_clip: (a: number, b: number, c: number, d: number) => [number, number];
     readonly engine_set_world_lights: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly engine_spawn_traffic: (a: number, b: number) => void;
@@ -626,7 +779,11 @@ export interface InitOutput {
     readonly engine_upload_car_rgba_texture: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_upload_dds_linear: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly engine_upload_dds_texture: (a: number, b: number, c: number, d: number, e: number) => [number, number];
+    readonly engine_upload_glass_panes: (a: number) => number;
     readonly engine_upload_map_rgba: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly engine_windscreen_status: (a: number) => [number, number];
+    readonly engine_windscreen_wiper_dirt: (a: number) => [number, number];
+    readonly engine_wiper_blades_json: (a: number) => [number, number];
     readonly engine_world_ray: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly engine_zoom_exterior: (a: number, b: number) => void;
     readonly frame_history: () => [number, number];
@@ -640,6 +797,7 @@ export interface InitOutput {
     readonly mapstream_prepare_begin: (a: number, b: number, c: number) => void;
     readonly mapstream_prepare_cancel: (a: number) => void;
     readonly mapstream_prepare_status: (a: number) => number;
+    readonly mapstream_set_acoustic_zones_json: (a: number, b: number, c: number) => [number, number, number, number];
     readonly mapstream_stats_json: (a: number) => [number, number];
     readonly mapstream_update: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly set_frame_limit: (a: number) => void;

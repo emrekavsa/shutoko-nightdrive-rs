@@ -49,6 +49,28 @@ pub struct CabinGrid {
     masks: Vec<u8>,
     has_cabin: bool,
     buf: Vec<f32>,
+    /// Geçici tanı anahtarı: true ise ızgara sayısı 0 yazılır, shader
+    /// pencere-başına ışın geri-dönüş yolunu kullanır (JS ile aynı matematik).
+    pub force_fallback: bool,
+    /// Önceki karede seçili lamba indisleri (db sırası). lighting.js
+    /// WorldLighting.candidates() ile aynı ×1.15 incumbency bonusu için.
+    sel: Vec<usize>,
+}
+
+fn xform_point(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + m[3][0],
+        m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + m[3][1],
+        m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + m[3][2],
+    ]
+}
+
+fn xform_dir(m: &[[f32; 4]; 4], d: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * d[0] + m[1][0] * d[1] + m[2][0] * d[2],
+        m[0][1] * d[0] + m[1][1] * d[1] + m[2][1] * d[2],
+        m[0][2] * d[0] + m[1][2] * d[1] + m[2][2] * d[2],
+    ]
 }
 
 impl CabinGrid {
@@ -60,12 +82,16 @@ impl CabinGrid {
             masks: Vec::new(),
             has_cabin: false,
             buf: vec![0.0; BUF_VEC4S * 4],
+            force_fallback: false,
+            sel: Vec::new(),
         }
     }
 
     /// Manifest ışıklarından statik tablo (bir kez; paketleyici kuralları).
+    /// İndisler değiştiğinden bekleyen incumbency bonusu sıfırlanır.
     pub fn set_db(&mut self, lights: &[ManifestLight]) {
         self.db.clear();
+        self.sel.clear();
         for l in lights {
             if l.brightness <= 0.0 || l.range <= 0.0 {
                 continue;
@@ -110,7 +136,11 @@ impl CabinGrid {
 
     /// Bir karelik kayıt+ızgara tamponu. `anchor_*`: shader ankrajıyla aynı
     /// (frame.native_pos.xz, y=0). `night_frac`: 1-daylight. `sun_moon`: [(dir, rgb)]
-    /// ay ve güneş için (rgb toplamı 0 ise ızgara sıfırlanır). Döner: yazılan lamba sayısı.
+    /// ay ve güneş için (rgb toplamı 0 ise ızgara sıfırlanır). `w2c`: dünya→kabin
+    /// (araç-kök uzayı) dönüşümü, sütun-ana (glam to_cols_array_2d) — GPU'daki
+    /// cabin.world_to_cabin ile aynı matris. Lamba/ay-güneş yönleri bu matrisle
+    /// kabin uzayına taşınır; pencere testleri aksi halde yanlış uzayda yapılır
+    /// (dönmüş araçta oklüzyon bozulur). Döner: yazılan lamba sayısı.
     pub fn update(
         &mut self,
         anchor_x: f32,
@@ -122,6 +152,7 @@ impl CabinGrid {
         amb_min: [f32; 3],
         amb_size: [f32; 3],
         sun_moon: [([f32; 3], [f32; 3]); 2],
+        w2c: [[f32; 4]; 4],
     ) -> usize {
         // Başlık: (sayı, GX, GY, GZ) + min + size. Sayı sonda yazılır.
         self.buf[0] = 0.0;
@@ -134,7 +165,36 @@ impl CabinGrid {
         if !self.has_cabin || self.db.is_empty() {
             return 0;
         }
-        // Top-K: arabada en güçlüler (izotropik skor; koni fragmentte).
+        // Izgara düğüm noktaları + pencere gap'leri lamba/güneş/ay yönünden
+        // bağımsızdır (yalnız origin): kare başına bir kez pişir, tüm lamba +
+        // ay/güneş oklüzyonunda yeniden kullan. gaps_of f32 işlem sırası
+        // korunur → bit-exact; yalnızca tekrarlı hesap kalkar.
+        let mut origins = [[0.0f32; 3]; GRID_PTS];
+        let mut gap_cache = [[0.0f32; 6]; GRID_PTS];
+        {
+            let mut n = 0usize;
+            for lz in 0..GZ {
+                for ly in 0..GY {
+                    for lx in 0..GX {
+                        let o = [
+                            amb_min[0] + amb_size[0] * (lx as f32 / (GX - 1) as f32),
+                            amb_min[1] + amb_size[1] * (ly as f32 / (GY - 1) as f32),
+                            amb_min[2] + amb_size[2] * (lz as f32 / (GZ - 1) as f32),
+                        ];
+                        origins[n] = o;
+                        gap_cache[n] = gaps_of(&self.planes, o);
+                        n += 1;
+                    }
+                }
+            }
+        }
+        // Top-K: arabada en güçlüler. Skor, referans lighting.js
+        // WorldLighting.score ile aynı şekildir: menzil düşüşü
+        // (falloff+.002)/(1+d2); falloff shader kesme formülüyle birebir
+        // ((1-(d/r)^4)^2), menzil-dışı lamba katkısı 0 olduğundan seçimi
+        // kirletmez. Koni skorda yoktur (JS'de de yok); shader her fragmentte
+        // kesin uygular. Seçili lambaya ×1.15 incumbency bonusu (JS candidates):
+        // marjinal skor geçişleri üyelik devirmez, açık ara güçlü rakip devreder.
         let mut top: [(f32, usize); GRID_K] = [(-1.0, usize::MAX); GRID_K];
         for (i, l) in self.db.iter().enumerate() {
             let power = if l.always_on { 1.0 } else { night_frac };
@@ -145,8 +205,14 @@ impl CabinGrid {
             let dy = l.pos[1] - car_y;
             let dz = l.pos[2] - car_z;
             let d2 = dx * dx + dy * dy + dz * dz;
+            let r2 = d2 * l.inv_r2;
+            let f = (1.0 - r2 * r2).max(0.0);
+            let falloff = f * f;
             let lum = 0.2126 * l.color[0] + 0.7152 * l.color[1] + 0.0722 * l.color[2];
-            let score = l.factor * lum * power / (1.0 + d2);
+            let mut score = l.factor * lum * power * (falloff + 0.002) / (1.0 + d2);
+            if self.sel.contains(&i) {
+                score *= 1.15;
+            }
             if score > top[GRID_K - 1].0 {
                 top[GRID_K - 1] = (score, i);
                 let mut j = GRID_K - 1;
@@ -157,10 +223,12 @@ impl CabinGrid {
             }
         }
         let mut count = 0usize;
+        let mut next_sel = Vec::with_capacity(GRID_K);
         for (score, i) in top {
             if i == usize::MAX || score <= 0.0 {
                 break;
             }
+            next_sel.push(i);
             let l = self.db[i];
             let power = if l.always_on { 1.0 } else { night_frac };
             let base = (4 + count * LAMP_BLOCK) * 4;
@@ -190,13 +258,21 @@ impl CabinGrid {
                 l,
                 anchor_x,
                 anchor_z,
-                amb_min,
-                amb_size,
+                &origins,
+                &gap_cache,
+                &w2c,
                 &mut self.buf[base + 16..base + 16 + GRID_PTS],
             );
             count += 1;
         }
-        self.buf[0] = count as f32;
+        self.sel = next_sel;
+        if self.force_fallback {
+            // Tanı: ay/güneş ızgaraları pişer, yalnız lamba sayısı 0 yazılır;
+            // shader lamba katkısında pencere-başına ışın geri-dönüş yolunu kullanır.
+            self.buf[0] = 0.0;
+        } else {
+            self.buf[0] = count as f32;
+        }
         // Ay/güneş oklüzyonu: düğüm başına yön sabit (uzak ışık).
         let sun_base = (4 + GRID_K * LAMP_BLOCK) * 4;
         for (s, (dir, rgb)) in sun_moon.iter().enumerate() {
@@ -206,25 +282,25 @@ impl CabinGrid {
                 continue;
             }
             let il = 1.0 / (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).max(1e-12).sqrt();
-            let d = [dir[0] * il, dir[1] * il, dir[2] * il];
+            let dw = [dir[0] * il, dir[1] * il, dir[2] * il];
+            // Uzak ışık yönü dünya uzayındadır; pencere testleri kabin uzayında yapılır.
+            let dc = xform_dir(&w2c, dw);
+            let ilc = 1.0 / (dc[0] * dc[0] + dc[1] * dc[1] + dc[2] * dc[2]).max(1e-12).sqrt();
+            let d = [dc[0] * ilc, dc[1] * ilc, dc[2] * ilc];
             let mut n = 0usize;
-            for lz in 0..GZ {
-                for ly in 0..GY {
-                    for lx in 0..GX {
-                        let gx = amb_min[0] + amb_size[0] * (lx as f32 / (GX - 1) as f32);
-                        let gy = amb_min[1] + amb_size[1] * (ly as f32 / (GY - 1) as f32);
-                        let gz = amb_min[2] + amb_size[2] * (lz as f32 / (GZ - 1) as f32);
-                        self.buf[base + n] =
-                            windows(&self.planes, &self.rects, &self.masks, [gx, gy, gz], d, 100000.0);
-                        n += 1;
-                    }
-                }
+            for o in origins.iter() {
+                self.buf[base + n] =
+                    windows_with_gaps(&self.planes, &self.rects, &self.masks, *o, d, gap_cache[n], 100000.0);
+                n += 1;
             }
         }
         count
     }
 
-    /// Güçten bağımsız salt oklüzyon ızgarası (0..1).
+    /// Güçten bağımsız salt oklüzyon ızgarası (0..1). Shader geri-dönüş
+    /// yoluyla aynı matematik: lamba dünya konumu kabin uzayına taşınır,
+    /// yön/uzaklık kabin uzayında hesaplanır (world_lights.wgsl `receiver &&
+    /// grid_cnt == 0` dalı ve cabin_visibility.wgsl ile birebir).
     fn eval_grid(
         planes: &[f32],
         rects: &[f32],
@@ -232,31 +308,28 @@ impl CabinGrid {
         l: LampStatic,
         anchor_x: f32,
         anchor_z: f32,
-        amb_min: [f32; 3],
-        amb_size: [f32; 3],
+        origins: &[[f32; 3]; GRID_PTS],
+        gap_cache: &[[f32; 6]; GRID_PTS],
+        w2c: &[[f32; 4]; 4],
         out: &mut [f32],
     ) {
-        let mut n = 0usize;
-        for lz in 0..GZ {
-            for ly in 0..GY {
-                for lx in 0..GX {
-                    let gx = amb_min[0] + amb_size[0] * (lx as f32 / (GX - 1) as f32);
-                    let gy = amb_min[1] + amb_size[1] * (ly as f32 / (GY - 1) as f32);
-                    let gz = amb_min[2] + amb_size[2] * (lz as f32 / (GZ - 1) as f32);
-                    // Shader ile aynı: native = ankraj + G*axes, axes=(-1,1,-1).
-                    let nx = anchor_x - gx;
-                    let ny = gy;
-                    let nz = anchor_z - gz;
-                    let dx = l.pos[0] - nx;
-                    let dy = l.pos[1] - ny;
-                    let dz = l.pos[2] - nz;
-                    let d2 = dx * dx + dy * dy + dz * dz;
-                    let dist = d2.max(0.000001).sqrt();
-                    let dir = [dx / dist, dy / dist, dz / dist];
-                    out[n] = windows(planes, rects, masks, [gx, gy, gz], dir, dist);
-                    n += 1;
-                }
-            }
+        // Lamba manifest konumu native uzaydadır; önce dünyaya çevir
+        // (shader: native = ankraj + dünya*axes, axes=(-1,1,-1)), sonra kabine taşı.
+        let lw = [
+            (l.pos[0] - anchor_x) * -1.0,
+            l.pos[1],
+            (l.pos[2] - anchor_z) * -1.0,
+        ];
+        let lc = xform_point(w2c, lw);
+        for n in 0..GRID_PTS {
+            let o = origins[n];
+            let dx = lc[0] - o[0];
+            let dy = lc[1] - o[1];
+            let dz = lc[2] - o[2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            let dist = d2.max(0.000001).sqrt();
+            let dir = [dx / dist, dy / dist, dz / dist];
+            out[n] = windows_with_gaps(planes, rects, masks, o, dir, gap_cache[n], dist);
         }
     }
 
@@ -320,11 +393,25 @@ fn window(planes: &[f32], rects: &[f32], masks: &[u8], i: usize, o: [f32; 3], di
     mask_at(masks, i, u, v)
 }
 
+#[allow(dead_code)] // yalnız test/prob yolunda doğrudan çağrılır; üretim yolu windows_with_gaps kullanır.
 fn windows(planes: &[f32], rects: &[f32], masks: &[u8], o: [f32; 3], dir: [f32; 3], dist: f32) -> f32 {
-    let g = gaps_of(planes, o);
+    windows_with_gaps(planes, rects, masks, o, dir, gaps_of(planes, o), dist)
+}
+
+/// Önceden pişmiş gap ile pencere görünürlüğü. `windows` ile bit-exact:
+/// gap f32 bitleri aynen taşınır, `window` çağrı sırası ve işlemler aynıdır.
+fn windows_with_gaps(
+    planes: &[f32],
+    rects: &[f32],
+    masks: &[u8],
+    o: [f32; 3],
+    dir: [f32; 3],
+    gaps: [f32; 6],
+    dist: f32,
+) -> f32 {
     let mut vis = 0.0f32;
     for i in 0..6 {
-        let v = window(planes, rects, masks, i, o, dir, g[i], dist);
+        let v = window(planes, rects, masks, i, o, dir, gaps[i], dist);
         if v > vis {
             vis = v;
         }
@@ -401,7 +488,8 @@ mod tests {
                 cone_dir: [0.0, 0.0, 0.0], cos_inner: 0.0, cos_outer: 0.0, has_cone: false, always_on: true },
         ];
         let n = g.update(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, [-2.0, -2.0, -2.0], [4.0, 4.0, 4.0],
-            [([1.0, 0.0, 0.0], [1.0, 1.0, 1.0]), ([0.0, 1.0, 0.0], [0.0, 0.0, 0.0])]);
+            [([1.0, 0.0, 0.0], [1.0, 1.0, 1.0]), ([0.0, 1.0, 0.0], [0.0, 0.0, 0.0])],
+            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]);
         assert_eq!(n, 2);
         assert_eq!(g.buf[0] as usize, 2);
         // İlk kayıt en yakın (kırmızı) lamba olmalı.
@@ -412,5 +500,285 @@ mod tests {
         assert!((g.buf[12] as usize) == sun_base / 4);
         assert!(g.buf[sun_base..sun_base + SUN_PTS].iter().any(|&v| v > 0.0));
         assert!(g.buf[sun_base + SUN_PTS..sun_base + 2 * SUN_PTS].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn update_transforms_lamp_into_cabin_space() {
+        // Pencere +X'e bakar (merkez (1,0,0)); lamba native [10,0,0], ankraj (0,0):
+        // dünya konumu [-10,0,0] olur. Kimlik dönüşümünde pencerenin arkasında
+        // kalır (oklüzyon 0); 180° Y dönüşümünde pencereye döner (oklüzyon ~1).
+        // Dönüşümsüz eski pişirme iki durumda da aynı (yanlış) değeri üretirdi.
+        let lamp = || LampStatic { pos: [10.0, 0.0, 0.0], color: [1.0, 1.0, 1.0], factor: 100.0, inv_r2: 1.0 / 2500.0,
+            cone_dir: [0.0, 0.0, 0.0], cos_inner: 0.0, cos_outer: 0.0, has_cone: false, always_on: true };
+        let max_occ = |w2c: [[f32; 4]; 4]| {
+            let mut g = one_window();
+            g.db = vec![lamp()];
+            let n = g.update(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, [-2.0, -2.0, -2.0], [4.0, 4.0, 4.0],
+                [([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])], w2c);
+            assert_eq!(n, 1);
+            g.buf[16 + 16..16 + 16 + GRID_PTS].iter().cloned().fold(0.0f32, f32::max)
+        };
+        let ident = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let rot_y180 = [[-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        assert_eq!(max_occ(ident), 0.0, "arka lambanın oklüzyonu 0 olmalı");
+        let max_rot = max_occ(rot_y180);
+        assert!(max_rot > 0.9, "pencereye dönen lamba açık olmalı, max={max_rot}");
+    }
+
+    use crate::map::ManifestLight;
+
+    fn ident() -> [[f32; 4]; 4] {
+        [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+         [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    }
+
+    fn no_sun() -> [([f32; 3], [f32; 3]); 2] {
+        [([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])]
+    }
+
+    /// Seçili lambaların manifest x konumları (kayıt sırasıyla).
+    fn selected_xs(g: &CabinGrid) -> Vec<f32> {
+        let n = g.buf[0] as usize;
+        (0..n).map(|k| g.buf[(4 + k * LAMP_BLOCK) * 4]).collect()
+    }
+
+    #[test]
+    fn range_gates_selection() {
+        // Uzak parlak lamba menzil dışında (shader katkısı birebir 0:
+        // ratio=d2*inv_r2=4>=1 → continue); yakın sönük lamba menzilde.
+        // Menzil-ağırlıklı skor (lighting.js WorldLighting.score) yakını seçmeli.
+        let mut g = one_window();
+        g.db = vec![
+            LampStatic { pos: [40.0, 0.0, 0.0], color: [1.0, 1.0, 1.0], factor: 180.0, inv_r2: 1.0 / 400.0,
+                cone_dir: [0.0, 0.0, 0.0], cos_inner: 0.0, cos_outer: 0.0, has_cone: false, always_on: true },
+            LampStatic { pos: [3.0, 0.0, 0.0], color: [1.0, 1.0, 1.0], factor: 1.0, inv_r2: 1.0 / 400.0,
+                cone_dir: [0.0, 0.0, 0.0], cos_inner: 0.0, cos_outer: 0.0, has_cone: false, always_on: true },
+        ];
+        let n = g.update(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, [-2.0, -2.0, -2.0], [4.0, 4.0, 4.0],
+            no_sun(), ident());
+        assert_eq!(n, 2, "boş yuva varken menzil-dışı lamba da tutulur (JS .002 kalıntısı)");
+        let xs = selected_xs(&g);
+        assert_eq!(xs[0], 3.0, "menzildeki yakın lamba birinci olmalı, xs={xs:?}");
+    }
+
+    #[test]
+    fn incumbency_hysteresis() {
+        // lighting.js: aktif lamba skoruna ×1.15. %7 daha güçlü rakip
+        // yerinden etmemeli; açık ara güçlü rakip etmeli. Bonus yalnız
+        // sınırda anlamlıdır: 15 çıpa + A/B 16. yuva için dövüşür.
+        let mk = |x: f32| LampStatic { pos: [x, 0.0, 0.0], color: [1.0, 1.0, 1.0], factor: 100.0,
+            inv_r2: 1.0 / 2500.0, cone_dir: [0.0, 0.0, 0.0], cos_inner: 0.0, cos_outer: 0.0,
+            has_cone: false, always_on: true };
+        let mut g = one_window();
+        let mut db = vec![mk(5.0), mk(-6.0)];
+        db.extend(std::iter::repeat_with(|| mk(5.5)).take(15));
+        g.db = db;
+        let amb_min = [-2.0, -2.0, -2.0];
+        let amb_size = [4.0, 4.0, 4.0];
+        g.update(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, amb_min, amb_size, no_sun(), ident());
+        assert_eq!(selected_xs(&g)[0], 5.0);
+        // Araba -0.6'ya kayar: B ham skorda %7 önde ama seçili değil;
+        // bonuslu A kalmalı (B bir çıpanın yuvasını alsa da birinci A).
+        g.update(0.0, 0.0, -0.6, 0.0, 0.0, 1.0, amb_min, amb_size, no_sun(), ident());
+        let xs = selected_xs(&g);
+        assert_eq!(xs.len(), 16);
+        assert_eq!(xs[0], 5.0, "marjinal rakip birinciyi yerinden etmemeli");
+        // Araba -3'e kayar: B açık ara önde, devir olmalı.
+        g.update(0.0, 0.0, -3.0, 0.0, 0.0, 1.0, amb_min, amb_size, no_sun(), ident());
+        assert_eq!(selected_xs(&g)[0], -6.0, "açık ara güçlü rakip devralmalı");
+    }
+
+    /// Kabin merkezindeki (kabin uzayı origin) kesin shader katkısı:
+    /// kayıtlı lamba başına cutoff/d2 zayıflaması × tam pencere görünürlüğü.
+    fn probe_total(g: &CabinGrid, anchor_x: f32, anchor_z: f32) -> f32 {
+        let n = g.buf[0] as usize;
+        let mut tot = 0.0f32;
+        for k in 0..n {
+            let base = (4 + k * LAMP_BLOCK) * 4;
+            let (px, py, pz) = (g.buf[base], g.buf[base + 1], g.buf[base + 2]);
+            let inv = g.buf[base + 3];
+            let (r, gg, b) = (g.buf[base + 4], g.buf[base + 5], g.buf[base + 6]);
+            let power = g.buf[base + 7];
+            let lw = [(px - anchor_x) * -1.0, py, (pz - anchor_z) * -1.0];
+            let d2 = lw[0] * lw[0] + lw[1] * lw[1] + lw[2] * lw[2];
+            let ratio = d2 * inv;
+            if ratio >= 1.0 || power <= 0.0 {
+                continue;
+            }
+            let cutoff = (1.0 - ratio * ratio) * (1.0 - ratio * ratio);
+            let dist = d2.max(0.000001).sqrt();
+            let dir = [lw[0] / dist, lw[1] / dist, lw[2] / dist];
+            let lum = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+            let tone = 1.0 / (1.0 + lum * cutoff * power / dist.max(0.01f32).powi(2) / 8.0);
+            let vis = windows(&g.planes, &g.rects, &g.masks, [0.0, 0.0, 0.0], dir, dist);
+            tot += lum * cutoff * power / dist.max(0.01f32).powi(2) * tone * vis;
+        }
+        tot
+    }
+
+    #[test]
+    fn oscillation_churn_and_shock() {
+        // 15 çıpa lamba (hep seçilir) + sınırda berabere A/B (biri görünür,
+        // biri pencere arkasında). Araba ±0.5 m salınır: ham skorlar her
+        // sıfır geçişinde el değiştirir. Histerezis sıfır devir + süreklilik vermeli.
+        let mut g = one_window();
+        let mut lights = Vec::new();
+        for i in 0..15 {
+            lights.push(ManifestLight {
+                position: [2.0 + i as f32, 1.0, 0.0], color: [1.0, 1.0, 1.0],
+                brightness: 1.2, range: 25.0, condition: "ALWAYS_ON".to_string(),
+                direction: None, outer_angle: None, inner_angle: None,
+            });
+        }
+        for x in [26.0, -26.0] {
+            lights.push(ManifestLight {
+                position: [x, 1.0, 0.0], color: [1.0, 1.0, 1.0],
+                brightness: 1.44, range: 60.0, condition: "ALWAYS_ON".to_string(),
+                direction: None, outer_angle: None, inner_angle: None,
+            });
+        }
+        g.set_db(&lights);
+        let amb_min = [-2.0, -2.0, -2.0];
+        let amb_size = [4.0, 4.0, 4.0];
+        let frames = 120usize;
+        let mut swaps = 0usize;
+        let mut prev: Vec<f32> = Vec::new();
+        let mut max_delta = 0.0f32;
+        let mut prev_tot = 0.0f32;
+        for k in 0..frames {
+            let car_x = 0.5 * (2.0 * std::f32::consts::PI * 3.0 * k as f32 / frames as f32).sin();
+            g.update(0.0, 0.0, car_x, 0.0, 0.0, 1.0, amb_min, amb_size, no_sun(), ident());
+            let xs = selected_xs(&g);
+            assert_eq!(xs.len(), 16, "17 adaydan 16'sı seçilmeli");
+            if k > 0 && xs != prev {
+                swaps += 1;
+            }
+            prev = xs;
+            let tot = probe_total(&g, 0.0, 0.0);
+            if k > 0 {
+                max_delta = max_delta.max((tot - prev_tot).abs());
+            }
+            prev_tot = tot;
+        }
+        eprintln!("churn: {swaps} devir / {frames} kare, maks kare-arası prob sıçraması: {max_delta:.4}");
+        assert_eq!(swaps, 0, "salınım sınırda devir üretmemeli");
+        assert!(max_delta < 0.02, "prob sürekliliği bozulmamalı, max_delta={max_delta}");
+    }
+
+    #[test]
+    fn update_stays_cheap() {
+        // 300 lambalı gerçekçi DB ile kare maliyeti: FPS fedası yok.
+        let mut g = one_window();
+        let lights: Vec<ManifestLight> = (0..300)
+            .map(|i| ManifestLight {
+                position: [-150.0 + i as f32, 6.0, (i % 7) as f32 * 3.0],
+                color: [1.0, 0.9, 0.8], brightness: 1.0, range: 30.0,
+                condition: String::new(), direction: None, outer_angle: None, inner_angle: None,
+            })
+            .collect();
+        g.set_db(&lights);
+        let amb_min = [-2.0, -2.0, -2.0];
+        let amb_size = [4.0, 4.0, 4.0];
+        let t0 = std::time::Instant::now();
+        let iters = 60u32;
+        for k in 0..iters {
+            g.update(0.0, 0.0, k as f32 * 0.5, 0.0, 0.0, 1.0, amb_min, amb_size, no_sun(), ident());
+        }
+        let avg_us = t0.elapsed().as_micros() as f64 / iters as f64;
+        eprintln!("cabin_grid.update ort: {avg_us:.1} µs/kare (300 lamba, 16×480 pişirme)");
+        assert!(avg_us < 2000.0, "kare bütçesi aşılmamalı: {avg_us:.1} µs");
+    }
+
+    #[test]
+    fn hoisted_gaps_bit_exact() {
+        // Hoist kanıtı: update() içindeki ön-pişmiş gap önbelleği, eski
+        // desendeki lamba/güneş başına gaps_of tekrarıyla bit-bit aynı
+        // çıktıyı üretmeli. Referans: aynı formüllerle doğrudan windows().
+        let mut g = one_window();
+        let lights: Vec<ManifestLight> = (0..40)
+            .map(|i| ManifestLight {
+                position: [-20.0 + i as f32, 6.0, (i % 7) as f32 * 3.0],
+                color: [1.0, 0.9, 0.8], brightness: 1.0, range: 30.0,
+                condition: String::new(), direction: None, outer_angle: None, inner_angle: None,
+            })
+            .collect();
+        g.set_db(&lights);
+        let amb_min = [-2.0, -2.0, -2.0];
+        let amb_size = [4.0, 4.0, 4.0];
+        let anchor = (3.0f32, -7.0f32);
+        let sun: [([f32; 3], [f32; 3]); 2] = [
+            ([0.3, -1.0, 0.2], [0.8, 0.9, 1.0]),
+            ([-0.5, -0.4, 0.7], [1.0, 0.6, 0.3]),
+        ];
+        // Dönmüş araç: kabin uzayı kimlik değil.
+        let w2c = [
+            [0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0], [5.0, 0.0, -2.0, 1.0],
+        ];
+        let n = g.update(anchor.0, anchor.1, 1.0, 0.5, -2.0, 0.9,
+            amb_min, amb_size, sun, w2c);
+        assert!(n > 0);
+        let cnt = g.buf[0] as usize;
+        assert_eq!(cnt, n);
+        // Eski desen: düğüm başına gaps_of + windows, lamba başına yeniden.
+        let mut m = 0usize;
+        for lz in 0..GZ {
+            for ly in 0..GY {
+                for lx in 0..GX {
+                    let o = [
+                        amb_min[0] + amb_size[0] * (lx as f32 / (GX - 1) as f32),
+                        amb_min[1] + amb_size[1] * (ly as f32 / (GY - 1) as f32),
+                        amb_min[2] + amb_size[2] * (lz as f32 / (GZ - 1) as f32),
+                    ];
+                    // Önbellek gap'i doğrudan hesapla aynı olmalı (bit-bit).
+                    let direct = gaps_of(&g.planes, o);
+                    for k in 0..cnt {
+                        let base = (4 + k * LAMP_BLOCK) * 4;
+                        let (px, py, pz) = (g.buf[base], g.buf[base + 1], g.buf[base + 2]);
+                        let lw = [(px - anchor.0) * -1.0, py, (pz - anchor.1) * -1.0];
+                        let lc = xform_point(&w2c, lw);
+                        let (dx, dy, dz) = (lc[0] - o[0], lc[1] - o[1], lc[2] - o[2]);
+                        let d2 = dx * dx + dy * dy + dz * dz;
+                        let dist = d2.max(0.000001).sqrt();
+                        let dir = [dx / dist, dy / dist, dz / dist];
+                        let expect = windows(&g.planes, &g.rects, &g.masks, o, dir, dist);
+                        let got = g.buf[base + 16 + m];
+                        assert_eq!(got.to_bits(), expect.to_bits(),
+                            "lamba {k} düğüm {m}: hoist bit-exact olmalı");
+                        // Önbellek varyantı da aynı kapıyı vermeli.
+                        let cached = windows_with_gaps(
+                            &g.planes, &g.rects, &g.masks, o, dir, direct, dist);
+                        assert_eq!(cached.to_bits(), expect.to_bits());
+                    }
+                    m += 1;
+                }
+            }
+        }
+        // Ay/güneş bölgesi: uzak yön + aynı düğüm gap'leri.
+        let sun_base = (4 + GRID_K * LAMP_BLOCK) * 4;
+        for (s, (dir, _)) in sun.iter().enumerate() {
+            let base = sun_base + s * SUN_PTS;
+            let il = 1.0 / (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).max(1e-12).sqrt();
+            let dw = [dir[0] * il, dir[1] * il, dir[2] * il];
+            let dc = xform_dir(&w2c, dw);
+            let ilc = 1.0 / (dc[0] * dc[0] + dc[1] * dc[1] + dc[2] * dc[2]).max(1e-12).sqrt();
+            let d = [dc[0] * ilc, dc[1] * ilc, dc[2] * ilc];
+            let mut mm = 0usize;
+            for lz in 0..GZ {
+                for ly in 0..GY {
+                    for lx in 0..GX {
+                        let o = [
+                            amb_min[0] + amb_size[0] * (lx as f32 / (GX - 1) as f32),
+                            amb_min[1] + amb_size[1] * (ly as f32 / (GY - 1) as f32),
+                            amb_min[2] + amb_size[2] * (lz as f32 / (GZ - 1) as f32),
+                        ];
+                        let expect = windows(&g.planes, &g.rects, &g.masks, o, d, 100000.0);
+                        assert_eq!(g.buf[base + mm].to_bits(), expect.to_bits(),
+                            "güneş/ay {s} düğüm {mm}: hoist bit-exact olmalı");
+                        mm += 1;
+                    }
+                }
+            }
+        }
     }
 }

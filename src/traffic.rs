@@ -1,6 +1,10 @@
 use crate::map::Frustum;
 use crate::traffic_wreck::{TrafficImpact, Wreck};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec3};
@@ -66,6 +70,7 @@ pub struct TrafficLane {
     edges: Vec<TrafficEdge>,
     pub total_len: f32,
     priority: i32,
+    role: u32,
     next: Vec<usize>,
     turns: Vec<NetworkTurn>,
     changes: Vec<LaneChangeRoute>,
@@ -462,6 +467,13 @@ const CELL_SIZE: f32 = 128.0;
 const SPAWN_ATTEMPTS: usize = 40;
 const SPAWN_RADIUS: f32 = 8.0;
 const ONCOMING_DOT: f32 = -0.35;
+const FORWARD_CONE_DOT: f32 = 0.75;
+const FORWARD_BIAS: f32 = 0.68;
+const REAR_MIRROR_DOT: f32 = 0.85;
+const REAR_MIRROR_RANGE: f32 = 150.0;
+const CHAIN_RESERVE_SLOTS: usize = 4;
+const CHAIN_MIN_AHEAD: f32 = 150.0;
+const CHAIN_MAX_AHEAD: f32 = 450.0;
 const LANE_CHANGE_SPAN: f32 = 24.0;
 const CAR_LENGTH: f32 = 4.6;
 
@@ -481,6 +493,45 @@ fn world_position(native: Vec3, player: Vec3) -> Vec3 {
 
 fn horizontal_distance_squared(a: Vec3, b: Vec3) -> f32 {
     (a.x - b.x).powi(2) + (a.z - b.z).powi(2)
+}
+
+/// İleri koni (±40°): aday oyuncunun önündeyse `true` (`dot > 0.75`).
+fn is_forward_cone(position: Vec3, player: Vec3, forward: Vec3) -> bool {
+    let offset = position - player;
+    let flat = offset.x.hypot(offset.z);
+    if flat <= 0.001 {
+        return false;
+    }
+    (offset.x * forward.x + offset.z * forward.z) / flat > FORWARD_CONE_DOT
+}
+
+/// Ayna/arka patlama koruması: 150 m içinde, |Δy| < 5 m ve arka konideyse `true` (`dot > 0.85`).
+fn is_rear_mirror(position: Vec3, player: Vec3, forward: Vec3) -> bool {
+    let offset = position - player;
+    let flat = offset.x.hypot(offset.z);
+    if flat >= REAR_MIRROR_RANGE || flat <= 0.001 || offset.y.abs() >= 5.0 {
+        return false;
+    }
+    -(offset.x * forward.x + offset.z * forward.z) / flat > REAR_MIRROR_DOT
+}
+
+/// Şerit doğum ağırlığı: rampa kütüğü (rol 2 / negatif öncelik) düşük,
+/// otoyol (rol 4 / yüksek öncelik) yüksek.
+fn lane_role_weight(role: u32, priority: i32) -> f32 {
+    let mut weight = 1.0;
+    if role == 2 {
+        weight *= 0.25;
+    }
+    if priority < 0 {
+        weight *= 0.3;
+    }
+    if role == 4 {
+        weight *= 1.8;
+    }
+    if priority > 0 {
+        weight *= 1.0 + (priority.min(6) as f32) * 0.08;
+    }
+    weight
 }
 
 fn in_junction(point: Vec3, polygon: &[[f32; 3]]) -> bool {
@@ -534,8 +585,14 @@ pub struct TrafficWorld {
     spawn_delay: f32,
     spawn_grid: HashMap<(i32, i32), Vec<SpawnPoint>>,
     spawn_candidates: Vec<SpawnPoint>,
+    matched_lane: Option<(usize, f32)>,
+    matched_clock: f32,
+    matched_pos: Vec3,
     snapshots: Vec<CarSnapshot>,
     pub completed_lane_changes: u32,
+    /// JS `closedLanes`: id'si kapalı şeritlere doğum/turn/şerit değişimi yok,
+    /// plansız araç orada tutulmaz. Şerit `id` ile eşleşir (part değil).
+    closed_lanes: HashSet<u32>,
 }
 
 impl TrafficWorld {
@@ -563,9 +620,29 @@ impl TrafficWorld {
             spawn_delay: 0.0,
             spawn_grid: HashMap::new(),
             spawn_candidates: Vec::new(),
+            matched_lane: None,
+            matched_clock: -10.0,
+            matched_pos: Vec3::ZERO,
             snapshots: Vec::with_capacity(MAX_TRAFFIC_INSTANCES),
             completed_lane_changes: 0,
+            closed_lanes: HashSet::new(),
         }
+    }
+
+    /// JS `traffic.closedLanes` karşılığı (şerit `id` kümesi).
+    /// Köprü notu: `lib.rs`/`web/main.js` burayı beslemeli (şu an planner adaptörü no-op).
+    pub fn set_closed_lanes(&mut self, ids: &[u32]) {
+        self.closed_lanes = ids.iter().copied().collect();
+    }
+
+    pub fn clear_closed_lanes(&mut self) {
+        self.closed_lanes.clear();
+    }
+
+    fn lane_id_closed(&self, lane_idx: usize) -> bool {
+        self.lanes
+            .get(lane_idx)
+            .is_some_and(|lane| self.closed_lanes.contains(&lane.id))
     }
 
     fn next_rand(&mut self) -> f32 {
@@ -579,13 +656,22 @@ impl TrafficWorld {
         self.vintage_palette = decode(vintage);
     }
 
-    fn slot_color(&self, slot: usize, profile: &TrafficProfile) -> [f32; 3] {
-        let palette = if profile.vintage { &self.vintage_palette } else { &self.modern_palette };
-        if palette.is_empty() {
-            [1.0; 3]
+    fn palette_pick(&mut self, vintage: bool) -> [f32; 3] {
+        let len = if vintage {
+            self.vintage_palette.len()
         } else {
-            palette[(slot * 13 + 7) % palette.len()]
+            self.modern_palette.len()
+        };
+        if len == 0 {
+            return [1.0; 3];
         }
+        let index = (self.next_rand() * len as f32) as usize % len;
+        let palette = if vintage {
+            &self.vintage_palette
+        } else {
+            &self.modern_palette
+        };
+        palette[index]
     }
 
     pub fn load_roads(&mut self, json: &str, routes: &str) -> Result<usize, String> {
@@ -630,6 +716,7 @@ impl TrafficWorld {
                     edges: Vec::new(),
                     total_len: acc,
                     priority: l.priority,
+                    role: l.role,
                     next: Vec::new(),
                     turns: Vec::new(),
                     changes: Vec::new(),
@@ -701,7 +788,7 @@ impl TrafficWorld {
                 if offset.length() <= 2.5 && offset.y.abs() <= 0.6 && dot >= 0.82 {
                     next.push(index);
                 }
-                let gap = offset.x.hypot(offset.z);
+                let gap = offset.length();
                 if index != lane_idx
                     && gap < best_gap
                     && offset.y.abs() <= 3.0
@@ -932,12 +1019,21 @@ impl TrafficWorld {
             (65.0, INITIAL_SPAWN_RANGE)
         };
         let forward = Vec3::new(context.heading.sin(), 0.0, context.heading.cos());
+        let runtime = context.camera.is_some();
+        if runtime {
+            self.refresh_player_match(player, forward);
+        }
         self.spawn_candidates.clear();
         for x in cell(player.x - max_range)..=cell(player.x + max_range) {
             for z in cell(player.z - max_range)..=cell(player.z + max_range) {
                 if let Some(points) = self.spawn_grid.get(&(x, z)) {
                     self.spawn_candidates
                         .extend(points.iter().copied().filter(|point| {
+                            // JS spawn(): kapalı şerit + kavşak üstü adaya doğum yok.
+                            // Kavşak/60-150 filtresi grid kuruluşunda var; kapalı şerit dinamik, burada elenir.
+                            if self.lanes.get(point.lane_idx).is_some_and(|lane| self.closed_lanes.contains(&lane.id)) {
+                                return false;
+                            }
                             let distance = horizontal_distance_squared(point.position, player);
                             distance >= min_range * min_range
                                 && distance <= max_range * max_range
@@ -953,59 +1049,355 @@ impl TrafficWorld {
             horizontal_distance_squared(a.position, player)
                 .total_cmp(&horizontal_distance_squared(b.position, player))
         });
-        let near_pool = (self.spawn_candidates.len() / 3).max(1);
-        for attempt in 0..SPAWN_ATTEMPTS.min(self.spawn_candidates.len()) {
-            let pool = if attempt < 3 { near_pool } else { self.spawn_candidates.len() };
-            let candidate = (self.next_rand() * pool as f32) as usize;
-            let point = self.spawn_candidates.swap_remove(candidate);
-            if point.direction.with_y(0.0).normalize_or_zero().dot(forward) < ONCOMING_DOT {
-                continue;
-            }
-            if context.camera.is_some_and(|frustum| {
-                horizontal_distance_squared(point.position, player)
-                    <= (DRAW_RANGE + SPAWN_RADIUS).powi(2)
-                    && frustum.intersects_sphere(
-                        world_position(point.position, player) + Vec3::Y * 0.8,
-                        SPAWN_RADIUS,
-                    )
-            }) {
-                continue;
-            }
-            if self.cars.iter().any(|car| {
-                let (position, _) = car.pose(&self.lanes, 0.0);
-                (position.y - point.position.y).abs() < 3.0
-                    && (horizontal_distance_squared(position, point.position) < 13.0_f32.powi(2)
-                        || (car.lane_idx == point.lane_idx && (car.s - point.at).abs() < 40.0))
-            }) {
-                continue;
-            }
-            let limit = self.lanes[point.lane_idx].edge(point.at).speed;
-            let model_idx = *self.slot_models[slot].get_or_insert(slot % self.profiles.len());
+
+        // Model seçimi adaydan önce: ağır/yavaş kamyon kuralı (hızlı/sol şeritten kaçınma)
+        // aday eleme aşamasında model sınıfını bilmek ister.
+        let model_idx =
+            (self.next_rand() * self.profiles.len() as f32) as usize % self.profiles.len();
+        let truck = {
             let profile = &self.profiles[model_idx];
-            self.slot_spawns[slot] = self.slot_spawns[slot].wrapping_add(1);
-            let color = self.slot_color(slot, profile);
-            self.cars.push(TrafficCar {
-                last_gap: f32::INFINITY,
-                lane_idx: point.lane_idx,
-                s: point.at,
-                speed: profile.max_speed.min(limit * 0.70 * self.speed_scale),
-                speed_factor: 0.65 + (slot as f32 * 0.618).fract() * 0.30,
-                model_idx,
-                color,
-                braking: false,
-                slot,
-                unseen_for: 0.0,
-                stopped_for: 0.0,
-                planned: None,
-                changing: None,
-                change_cooldown: 0.0,
-                wreck: None,
-                last_turn_entry: point.at - 0.01,
-                spawn: self.slot_spawns[slot],
-            });
+            profile.max_speed <= 30.0 || profile.mass >= 2500.0
+        };
+
+        // Oyuncu şeridi ileri-zincir rezervi: count >= 8 iken ilk slotlar, oyuncunun
+        // şeridinin `next` zinciri boyunca 150-450 m ileriye doğar (frustum vetosu +
+        // 13 m / 40 m aralık aynen uygulanır, pop-in yok).
+        if runtime && self.count >= 8 && slot < CHAIN_RESERVE_SLOTS {
+            if let Some(matched) = self.matched_lane {
+                let chain = self.forward_chain_points(player, matched);
+                for point in chain {
+                    if self.candidate_blocked(&point, player, forward, context.camera, truck) {
+                        continue;
+                    }
+                    self.push_car(slot, point, model_idx);
+                    return true;
+                }
+            }
+        }
+
+        if !runtime {
+            let near_pool = (self.spawn_candidates.len() / 3).max(1);
+            for attempt in 0..SPAWN_ATTEMPTS.min(self.spawn_candidates.len()) {
+                let pool = if attempt < 3 { near_pool } else { self.spawn_candidates.len() };
+                let candidate = (self.next_rand() * pool as f32) as usize;
+                let point = self.spawn_candidates.swap_remove(candidate);
+                if self.candidate_blocked(&point, player, forward, context.camera, truck) {
+                    continue;
+                }
+                self.push_car(slot, point, model_idx);
+                return true;
+            }
+            return false;
+        }
+
+        // Runtime: denemelerin ~%68'i ileri koniden (±40°, dot > 0.75);
+        // birleşen/kesişen kollar için çok yönlü havuza düşülür.
+        let mut full = std::mem::take(&mut self.spawn_candidates);
+        let mut forward_pool = Vec::new();
+        full.retain(|point| {
+            if is_forward_cone(point.position, player, forward) {
+                forward_pool.push(*point);
+                false
+            } else {
+                true
+            }
+        });
+        let attempts = SPAWN_ATTEMPTS.min(full.len() + forward_pool.len());
+        for _ in 0..attempts {
+            if full.is_empty() && forward_pool.is_empty() {
+                break;
+            }
+            let use_forward =
+                !forward_pool.is_empty() && (full.is_empty() || self.next_rand() < FORWARD_BIAS);
+            let point = if use_forward {
+                let index =
+                    (self.next_rand() * forward_pool.len() as f32) as usize % forward_pool.len();
+                let point = forward_pool.swap_remove(index);
+                if let Some(other) = full
+                    .iter()
+                    .position(|other| other.lane_idx == point.lane_idx && other.at == point.at)
+                {
+                    full.swap_remove(other);
+                }
+                point
+            } else {
+                if full.is_empty() {
+                    continue;
+                }
+                let index = (self.next_rand() * full.len() as f32) as usize % full.len();
+                let point = full.swap_remove(index);
+                if let Some(other) = forward_pool
+                    .iter()
+                    .position(|other| other.lane_idx == point.lane_idx && other.at == point.at)
+                {
+                    forward_pool.swap_remove(other);
+                }
+                point
+            };
+            if self.candidate_blocked(&point, player, forward, context.camera, truck) {
+                continue;
+            }
+            self.push_car(slot, point, model_idx);
             return true;
         }
         false
+    }
+
+    /// Yeni doğum: model/renk/sürücü mizacı her seferinde PRNG ile çeşitlenir
+    /// (slot'a yapışık `slot % N` yok; `slot_models` güncel tutulur).
+    fn push_car(&mut self, slot: usize, point: SpawnPoint, model_idx: usize) {
+        let limit = self.lanes[point.lane_idx].edge(point.at).speed;
+        let (max_speed, vintage) = {
+            let profile = &self.profiles[model_idx];
+            (profile.max_speed, profile.vintage)
+        };
+        self.slot_spawns[slot] = self.slot_spawns[slot].wrapping_add(1);
+        let spawn_id = self.slot_spawns[slot];
+        let color = self.palette_pick(vintage);
+        let speed_factor = 0.65 + self.next_rand() * 0.30;
+        self.slot_models[slot] = Some(model_idx);
+        self.cars.push(TrafficCar {
+            last_gap: f32::INFINITY,
+            lane_idx: point.lane_idx,
+            s: point.at,
+            speed: max_speed.min(limit * 0.70 * self.speed_scale),
+            speed_factor,
+            model_idx,
+            color,
+            braking: false,
+            slot,
+            unseen_for: 0.0,
+            stopped_for: 0.0,
+            planned: None,
+            changing: None,
+            change_cooldown: 0.0,
+            wreck: None,
+            last_turn_entry: point.at - 0.01,
+            spawn: spawn_id,
+        });
+    }
+
+    /// Aday eleme: `true` = veto. Sıra: ters-yön, frustum (≤508 m),
+    /// ayna-arka, 13 m / 40 m aralık, rol/öncelik ağırlığı, paralel şerit dengesi, kamyon kuralı.
+    fn candidate_blocked(
+        &mut self,
+        point: &SpawnPoint,
+        player: Vec3,
+        forward: Vec3,
+        camera: Option<&Frustum>,
+        truck: bool,
+    ) -> bool {
+        if point.direction.with_y(0.0).normalize_or_zero().dot(forward) < ONCOMING_DOT {
+            return true;
+        }
+        if camera.is_some_and(|frustum| {
+            horizontal_distance_squared(point.position, player)
+                <= (DRAW_RANGE + SPAWN_RADIUS).powi(2)
+                && frustum.intersects_sphere(
+                    world_position(point.position, player) + Vec3::Y * 0.8,
+                    SPAWN_RADIUS,
+                )
+        }) {
+            return true;
+        }
+        if camera.is_some() && is_rear_mirror(point.position, player, forward) {
+            return true;
+        }
+        if self.cars.iter().any(|car| {
+            let (position, _) = car.pose(&self.lanes, 0.0);
+            (position.y - point.position.y).abs() < 3.0
+                && (horizontal_distance_squared(position, point.position) < 13.0_f32.powi(2)
+                    || (car.lane_idx == point.lane_idx && (car.s - point.at).abs() < 40.0))
+        }) {
+            return true;
+        }
+        // Rol/öncelik ağırlığı: rampa kütüğü (rol 2 / negatif öncelik) çoğunlukla elenir,
+        // otoyol (rol 4 / yüksek öncelik) her zaman geçer.
+        let weight = self.lane_spawn_weight(point.lane_idx);
+        if weight < 1.0 && self.next_rand() > weight {
+            return true;
+        }
+        // Paralel şerit dengeleme: `laneChanges` komşuluğunda daha boş şerit varken
+        // kalabalık şeride yığılma çoğunlukla engellenir.
+        let siblings = self.sibling_lanes_at(point.lane_idx, point.at);
+        let occupancy = self.lane_occupancy(point.lane_idx);
+        if !siblings.is_empty()
+            && siblings
+                .iter()
+                .any(|&sibling| self.lane_occupancy(sibling) < occupancy)
+            && self.next_rand() < 0.6
+        {
+            return true;
+        }
+        // Kamyon kuralı: yavaş/ağır araç, daha yavaş komşu şerit boşken hızlı şeride doğmaz.
+        if truck {
+            if let Some(lane) = self.lanes.get(point.lane_idx) {
+                if lane.speed_mps >= 25.0
+                    && !self.closed_lanes.contains(&lane.id)
+                    && siblings.iter().any(|&sibling| {
+                        self.lanes.get(sibling).is_some_and(|other| {
+                            other.speed_mps < lane.speed_mps
+                                && !self.closed_lanes.contains(&other.id)
+                                && self.lane_occupancy(sibling) <= occupancy
+                        })
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn lane_spawn_weight(&self, lane_idx: usize) -> f32 {
+        let (role, priority) = self
+            .lanes
+            .get(lane_idx)
+            .map_or((0, 0), |lane| (lane.role, lane.priority));
+        lane_role_weight(role, priority)
+    }
+
+    fn lane_occupancy(&self, lane_idx: usize) -> usize {
+        self.cars.iter().filter(|car| car.lane_idx == lane_idx).count()
+    }
+
+    /// `laneChanges` komşuluğu: aynı bölgede (`at` çakışması) paralel şeritler.
+    fn sibling_lanes_at(&self, lane_idx: usize, at: f32) -> Vec<usize> {
+        const OVERLAP: f32 = 80.0;
+        let mut siblings = Vec::new();
+        if let Some(lane) = self.lanes.get(lane_idx) {
+            for route in &lane.changes {
+                if (route.at - at).abs() < OVERLAP
+                    && !siblings.contains(&route.end)
+                    && self
+                        .lanes
+                        .get(route.end)
+                        .is_none_or(|other| !self.closed_lanes.contains(&other.id))
+                {
+                    siblings.push(route.end);
+                }
+            }
+        }
+        for (index, lane) in self.lanes.iter().enumerate() {
+            if index == lane_idx || siblings.contains(&index) {
+                continue;
+            }
+            let overlaps = lane
+                .changes
+                .iter()
+                .any(|route| route.end == lane_idx && (route.end_at - at).abs() < OVERLAP);
+            if overlaps
+                && self
+                    .lanes
+                    .get(index)
+                    .is_none_or(|other| !self.closed_lanes.contains(&other.id))
+            {
+                siblings.push(index);
+            }
+        }
+        siblings
+    }
+
+    /// Oyuncu harita eşleştirme: ~1 sn'de bir (ya da oyuncu 15 m'den çok oynadıysa)
+    /// en yakın şeridi bulur (yatay < 6 m, |Δy| < 3 m, şerit yönü · ileri > 0.7).
+    fn refresh_player_match(&mut self, player: Vec3, forward: Vec3) {
+        let stale = self.matched_lane.is_none()
+            || self.clock - self.matched_clock > 1.0
+            || horizontal_distance_squared(self.matched_pos, player) > 225.0;
+        if !stale {
+            return;
+        }
+        self.matched_lane = self.find_player_lane(player, forward);
+        self.matched_clock = self.clock;
+        self.matched_pos = player;
+    }
+
+    fn find_player_lane(&self, player: Vec3, forward: Vec3) -> Option<(usize, f32)> {
+        let mut best: Option<(usize, f32, f32)> = None;
+        for (index, lane) in self.lanes.iter().enumerate() {
+            if self.closed_lanes.contains(&lane.id) {
+                continue;
+            }
+            for (edge, window) in lane.points.windows(2).enumerate() {
+                let (a, b) = (window[0], window[1]);
+                let delta = b - a;
+                let len_sq = delta.length_squared();
+                if len_sq <= 1e-8 {
+                    continue;
+                }
+                let t = ((player - a).dot(delta) / len_sq).clamp(0.0, 1.0);
+                let closest = a + delta * t;
+                let gap = horizontal_distance_squared(closest, player);
+                if gap >= 36.0 || (closest.y - player.y).abs() >= 3.0 {
+                    continue;
+                }
+                if horizontal(delta).dot(forward) <= 0.7 {
+                    continue;
+                }
+                let at = lane.cum_dist[edge] + len_sq.sqrt() * t;
+                if best.is_none_or(|(_, _, known)| gap < known) {
+                    best = Some((index, at, gap));
+                }
+            }
+        }
+        best.map(|(index, at, _)| (index, at))
+    }
+
+    /// Eşleşen şeridin `next` zinciri boyunca oyuncunun 150-450 m ilerisindeki adaylar.
+    fn forward_chain_points(&self, player: Vec3, matched: (usize, f32)) -> Vec<SpawnPoint> {
+        let mut out = Vec::new();
+        let mut lane_idx = matched.0;
+        let mut seg_start = matched.1;
+        let mut base = 0.0;
+        let mut guard = 0;
+        while guard < 16 {
+            guard += 1;
+            let Some(lane) = self.lanes.get(lane_idx) else {
+                break;
+            };
+            if self.closed_lanes.contains(&lane.id) {
+                break;
+            }
+            let mut s = seg_start + 8.0;
+            while s < lane.total_len {
+                let along = base + (s - seg_start);
+                if along > CHAIN_MAX_AHEAD {
+                    break;
+                }
+                if along >= CHAIN_MIN_AHEAD {
+                    let (position, direction) = lane.sample(s);
+                    if (position.y - player.y).abs() <= 5.0
+                        && lane.edge(s).junction.is_none()
+                        && lane.total_len - s >= 30.0
+                    {
+                        out.push(SpawnPoint {
+                            lane_idx,
+                            at: s,
+                            position,
+                            direction,
+                        });
+                    }
+                }
+                s += 16.0;
+            }
+            base += lane.total_len - seg_start;
+            if base > CHAIN_MAX_AHEAD {
+                break;
+            }
+            let next = lane.next.iter().copied().find(|&candidate| {
+                self.lanes
+                    .get(candidate)
+                    .is_none_or(|other| !self.closed_lanes.contains(&other.id))
+            });
+            match next {
+                Some(target) => {
+                    lane_idx = target;
+                    seg_start = 0.0;
+                }
+                None => break,
+            }
+        }
+        out
     }
 
     pub fn step(&mut self, dt: f32, player_pos: Vec3, heading: f32, speed: f32, camera: &Frustum) {
@@ -1070,17 +1462,32 @@ impl TrafficWorld {
             let profile = &self.profiles[car.model_idx];
             let lane = car.lane(&self.lanes);
             let lane_len = lane.total_len;
-            let next_lane = lane.next.first().copied();
+            // JS: devam şeridi kapalıysa yok sayılır (biten şerit gibi davranır).
+            let next_lane = lane.next.iter().copied().find(|&next| {
+                self.lanes
+                    .get(next)
+                    .is_none_or(|lane| !self.closed_lanes.contains(&lane.id))
+            });
             let here = lane.edge(car.s);
             let ahead_at = car.s + (car.speed * 1.4).max(4.0);
             let upcoming = lane.edge(ahead_at);
             let speed_limit = here.speed.min(upcoming.speed);
+            // Toll-plaza kapsamı: aynı kavşaktaki araç, yalnız aynı yaklaşım
+            // şeridindeyse ya da dönüş girişine 8 m'den yakınsa bloklar.
+            // Farklı gişe şeritleri birbirini 33 m öteden donduramaz.
+            let junction_ahead_pos = lane.sample(ahead_at).0;
             let junction_stop = upcoming
                 .junction
                 .filter(|junction| {
                     here.junction != Some(*junction)
                         && self.snapshots.iter().any(|other| {
-                            other.slot != car.slot && other.junction == Some(*junction)
+                            other.slot != car.slot
+                                && other.junction == Some(*junction)
+                                && (other.lane_idx == car.lane_idx
+                                    || horizontal_distance_squared(
+                                        other.position,
+                                        junction_ahead_pos,
+                                    ) < 8.0_f32.powi(2))
                         })
                 })
                 .map(|_| (lane.cum_dist[lane.edge_index(ahead_at)] - car.s - 2.0).max(0.0));
@@ -1125,8 +1532,17 @@ impl TrafficWorld {
             }
 
             car.change_cooldown = (car.change_cooldown - dt).max(0.0);
+            // JS step: planın hedefi kapandıysa plan düşer.
+            if car.planned.as_ref().is_some_and(|plan| {
+                self.lanes
+                    .get(plan.route.end)
+                    .is_some_and(|end| self.closed_lanes.contains(&end.id))
+            }) {
+                car.planned = None;
+            }
             if car.planned.is_none() && car.changing.is_none() {
-                car.planned = choose_turn(&self.lanes[car.lane_idx], car);
+                let lane_idx = car.lane_idx;
+                car.planned = choose_turn(&self.lanes, lane_idx, car, &self.closed_lanes);
             }
             if car.planned.is_none()
                 && car.changing.is_none()
@@ -1141,6 +1557,7 @@ impl TrafficWorld {
                     player_pos,
                     speed,
                     &self.snapshots,
+                    &self.closed_lanes,
                 );
             }
             let planned = car.planned.as_ref();
@@ -1191,15 +1608,25 @@ impl TrafficWorld {
                     ahead_speed = 0.0;
                 }
             }
-            let next_open = next_lane.filter(|next| {
-                !self.snapshots.iter().any(|other| {
+            // Devamı olan kola öncelik: önce kendisi süren (next/turn) adaya
+            // ak, çıkmaz kola yalnız yedek olarak düş.
+            let next_blocked = |next: &usize| {
+                self.snapshots.iter().any(|other| {
                     other.slot != car.slot
                         && !other.wrecked
                         && !other.committed
                         && other.lane_idx == *next
                         && other.at < 15.0
                 })
-            });
+            };
+            let next_open = next_lane
+                .filter(|next| {
+                    !next_blocked(next)
+                        && self.lanes.get(*next).is_some_and(|lane| {
+                            !lane.next.is_empty() || !lane.turns.is_empty()
+                        })
+                })
+                .or_else(|| next_lane.filter(|next| !next_blocked(next)));
             let end_speed = if plan_at.is_some() || exit_open || next_open.is_some() {
                 f32::INFINITY
             } else {
@@ -1216,11 +1643,12 @@ impl TrafficWorld {
                 .min(end_speed)
                 .min((ahead_speed + (gap - standstill - car.speed * headway) * 0.65).max(0.0));
             // Görünür kilitlenme kurtarma: önü boş ama 8 sn+ duruyorsa (bayat blok),
-            // güvenli emekleme (1.5 m/s). movement gap-1 ile, s lane_len ile kısıldığından
-            // çarpma/taşma yok; şerit değişimleri exit_has_space'te kalır.
+            // güvenli emekleme (1.5 m/s). Yan şerit geçişi de 12 sn+ açık alanda
+            // emekleyebilir (yol ortası donma yerine yavaş toparlanma).
+            let lateral = car.changing.as_ref().is_some_and(|change| change.lateral);
             if car.stopped_for > 8.0
                 && gap > 20.0
-                && !car.changing.as_ref().is_some_and(|change| change.lateral)
+                && (!lateral || car.stopped_for > 12.0)
             {
                 let (cpos, _) = car.lane(&self.lanes).sample(car.s);
                 let caway = horizontal_distance_squared(cpos, player_pos);
@@ -1253,7 +1681,14 @@ impl TrafficWorld {
             } else if exit_open && car.s >= lane_len - 0.02 {
                 if let Some(change) = car.changing.take() {
                     car.lane_idx = change.route.end;
-                    car.s = change.route.end_at;
+                    let target_len = self
+                        .lanes
+                        .get(change.route.end)
+                        .map_or(change.route.end_at + 2.0, |lane| lane.total_len);
+                    car.s = change
+                        .route
+                        .end_at
+                        .min((target_len - 2.0).max(0.0));
                     car.last_turn_entry = car.s - 0.01;
                     if change.lateral {
                         car.change_cooldown = 15.0;
@@ -1289,6 +1724,11 @@ impl TrafficWorld {
 
         let heading_sin = heading.sin();
         let heading_cos = heading.cos();
+        // retain kapanışı `&self` ödünç alırken `&mut self.cars` ister; kapalı kümesini kopyala.
+        let closed: HashSet<u32> = self.closed_lanes.clone();
+        let lane_ids: Vec<u32> = self.lanes.iter().map(|lane| lane.id).collect();
+        let lane_next: Vec<Vec<usize>> = self.lanes.iter().map(|lane| lane.next.clone()).collect();
+        let count = self.count;
         self.cars.retain(|car| {
             if car.wreck.is_some() {
                 return true;
@@ -1301,7 +1741,26 @@ impl TrafficWorld {
             );
             let lane = car.lane(&self.lanes);
             let remaining = lane.total_len - car.s;
-            let no_continuation = lane.next.is_empty() && car.changing.is_none();
+            // JS: kapalı şeritte plansız (turn'e girmemiş) araç tutulmaz; devam da kapalıya göre hesaplanır.
+            let lane_closed = car.changing.is_none()
+                && lane_ids.get(car.lane_idx).is_some_and(|id| closed.contains(id));
+            // Değişimde olmayan araçta yol ana şerittir; kapalı devam = devam yok.
+            let open_continuation = lane_next.get(car.lane_idx).is_some_and(|next| {
+                next.iter()
+                    .any(|&n| lane_ids.get(n).is_none_or(|id| !closed.contains(id)))
+            });
+            let no_continuation = !open_continuation && car.changing.is_none();
+            // Gore/kavşak ağzında kitlenen onaylı geçiş (hem lateral hem turn): exit kapalı + 6 sn+ durma.
+            // Görüş dışı ya da 25 m öteden sonra temizlenir, 12 sn+ her yerde düşer.
+            let changing_stuck = car.changing.is_some() && car.stopped_for > 6.0;
+            // Turn girişinde stop_gap'te (last_gap ~ 1 m) beklerken 8 sn+ donan planlı araç.
+            let turn_wait_stuck = car.planned.is_some() && car.stopped_for > 8.0;
+            // Çıkmaz şerit tuzağı: 2 m kala fren + plansız + 3.5 m kaldı.
+            // Görüş dışındaysa 4 sn+, görüş içindeyse bile 6 sn+ sonra düşer.
+            let dead_end_trap = no_continuation
+                && car.planned.is_none()
+                && remaining < 3.5
+                && car.stopped_for > 4.0;
             let lateral = car.changing.as_ref().is_some_and(|change| change.lateral);
             // traffic.js: kilitlenme = 8 sn'den uzun duruyor, önü boş (gap > 20) ve yan şerit geçişinde değil
             let deadlock = car.stopped_for > 8.0 && car.last_gap > 20.0 && !lateral;
@@ -1310,14 +1769,29 @@ impl TrafficWorld {
                 && away > 60.0_f32.powi(2)
                 && flow.x * heading_sin + flow.z * heading_cos < ONCOMING_DOT - 0.25;
             !(away > HIDE_RANGE.powi(2)
+                // JS: kapalı şeritteki araç (turn'e girmediyse) anında düşer, yenisi açık şeritte doğar.
+                || lane_closed
                 // Yoğunluk düşen fazla araçlar yalnız RETIRE_RANGE (300 m) ötesinde kaldırılır (görsel şart yok)
-                || (car.slot >= self.count && away > 300.0_f32.powi(2))
+                || (car.slot >= count && away > 300.0_f32.powi(2))
                 || car.unseen_for > 6.0
                 || (deadlock && hidden && away > 12.0_f32.powi(2))
                 || (deadlock && car.stopped_for > 20.0 && away > 25.0_f32.powi(2))
                 // Çıkmaz şerit sonu: devamı/planı yok, 3 m kaldı, uzakta -> sil
                 || (no_continuation && car.planned.is_none() && remaining < 3.0 && away > 70.0_f32.powi(2))
                 || (car.stopped_for > 12.0 && away > 160.0_f32.powi(2))
+                // Kilitli geçiş (lateral veya turn, gore/kavşak ağzı): görüş dışı/uzaktaysa 6 sn+, her yerde 12 sn+ düşer.
+                || (changing_stuck && (hidden || away > 25.0_f32.powi(2)))
+                || (car.changing.is_some() && car.stopped_for > 12.0)
+                // Turn girişinde takılı kalan araç: görüş dışı/uzaktaysa 8 sn+, her yerde 14 sn+ düşer.
+                || (turn_wait_stuck && (hidden || away > 25.0_f32.powi(2)))
+                || (car.planned.is_some() && car.stopped_for > 14.0)
+                // Çıkmaz tuzak: görüş dışı 4 sn+, görüş içi dahil 6 sn+ düşer (mesafeden bağımsız).
+                || (dead_end_trap && (hidden || car.stopped_for > 6.0))
+                // Takılı GC (görüşten bağımsız): yolu açık ama 15 sn+ kıpırdamayan
+                // ya da 20 sn+ tamamen donmuş hiçbir sağlıklı araç ölümsüz kalmaz.
+                || (car.stopped_for > 15.0 && car.last_gap > 8.0)
+                || car.stopped_for > 20.0
+                || (car.stopped_for > 12.0 && hidden)
                 // Şerit sonunda yan şeride geçemeyip bekleyen araç: görüş dışında ya da 25 m'den uzaksa sil
                 || (car.stopped_for > 10.0
                     && no_continuation
@@ -1405,6 +1879,42 @@ impl TrafficWorld {
             out_ranges.push((model_idx, start, count));
         }
     }
+
+    /// Appends multiplayer remote players (8 floats each: x, y, z, yaw, r, g, b, brake)
+    /// into the existing traffic instance/range buffers using the first sporty passenger car model.
+    pub fn append_remote_instances(
+        &self,
+        player_native_pos: Vec3,
+        remote_data: &[f32],
+        out_instances: &mut Vec<TrafficInstance>,
+        out_ranges: &mut Vec<(usize, u32, u32)>,
+    ) {
+        if remote_data.len() < 8 || self.profiles.is_empty() {
+            return;
+        }
+        let model_idx = self.profiles.iter().position(|p| p.mass < 3500.0).unwrap_or(0);
+        let start = out_instances.len() as u32;
+        for chunk in remote_data.chunks_exact(8) {
+            let pos = Vec3::new(chunk[0], chunk[1], chunk[2]);
+            if horizontal_distance_squared(pos, player_native_pos) > DRAW_RANGE.powi(2) {
+                continue;
+            }
+            let world = world_position(pos, player_native_pos) + Vec3::Y * 0.025;
+            let mat = Mat4::from_translation(world) * Mat4::from_rotation_y(chunk[3]);
+            let cols = mat.to_cols_array_2d();
+            out_instances.push(TrafficInstance {
+                col0: cols[0],
+                col1: cols[1],
+                col2: cols[2],
+                col3: cols[3],
+                color_brake: [chunk[4], chunk[5], chunk[6], if chunk[7] > 0.3 { 1.0 } else { 0.0 }],
+            });
+        }
+        let count = out_instances.len() as u32 - start;
+        if count > 0 {
+            out_ranges.push((model_idx, start, count));
+        }
+    }
 }
 
 fn horizontal(direction: Vec3) -> Vec3 {
@@ -1425,6 +1935,7 @@ fn route_path(
         id: 0,
         part: 0,
         priority: 0,
+        role: 3,
         speed_mps,
         points: Vec::new(),
         cum_dist: Vec::new(),
@@ -1449,7 +1960,13 @@ fn route_path(
     (path.total_len >= min_length).then_some(path)
 }
 
-fn choose_turn(lane: &TrafficLane, car: &mut TrafficCar) -> Option<LaneChange> {
+fn choose_turn(
+    lanes: &[TrafficLane],
+    lane_idx: usize,
+    car: &mut TrafficCar,
+    closed: &HashSet<u32>,
+) -> Option<LaneChange> {
+    let lane = &lanes[lane_idx];
     let first = lane.turns.partition_point(|turn| {
         turn.route.at <= car.last_turn_entry || turn.route.at < car.s - 0.03
     });
@@ -1460,15 +1977,36 @@ fn choose_turn(lane: &TrafficLane, car: &mut TrafficCar) -> Option<LaneChange> {
     }
     let count = turns.partition_point(|turn| turn.route.at - at < 0.04);
     car.last_turn_entry = turns[count - 1].route.at;
+    // JS chooseTurn: kapalı şeride giden seçenekler elenir; seçim açıklar üzerinden.
+    let open: Vec<usize> = (0..count)
+        .filter(|&i| {
+            lanes
+                .get(turns[i].route.end)
+                .is_none_or(|end| !closed.contains(&end.id))
+        })
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
     let seed = (car.slot as u32 + 3).wrapping_mul(73856093)
         ^ car.spawn.wrapping_mul(19349663)
         ^ (at.floor() as u32).wrapping_mul(83492791);
-    let choice = seed as usize % (count * 3);
-    let terminal = lane.next.is_empty() && count == turns.len();
-    if choice >= count && lane.total_len - at >= 18.0 && !terminal {
+    let choice = seed as usize % (open.len() * 3);
+    // JS lastExit: devamı açık şerit yoksa + ileride açık turn yoksa son çıkış zorunlu.
+    let has_continuation = lane
+        .next
+        .iter()
+        .any(|&next| lanes.get(next).is_none_or(|lane| !closed.contains(&lane.id)));
+    let has_later_open = lane.turns[first + count..].iter().any(|turn| {
+        lanes
+            .get(turn.route.end)
+            .is_none_or(|end| !closed.contains(&end.id))
+    });
+    let last_exit = !has_continuation && !has_later_open;
+    if choice >= open.len() && lane.total_len - at >= 18.0 && !last_exit {
         return None;
     }
-    let turn = &turns[choice % count];
+    let turn = &turns[open[choice % open.len()]];
     Some(LaneChange {
         route: turn.route,
         span: 0.0,
@@ -1498,11 +2036,17 @@ fn choose_lane_change(
     player: Vec3,
     player_speed: f32,
     traffic: &[CarSnapshot],
+    closed: &HashSet<u32>,
 ) -> Option<LaneChange> {
     let lane = &lanes[car.lane_idx];
     let blocked = gap <= 11.0 + car.speed * 2.0
         && ahead_speed < (car.speed * 0.82 + 1.0).min(lane.edge(car.s).speed * 0.65);
-    let ending = lane.total_len - car.s < 110.0 && lane.next.is_empty();
+    // JS: şerit bitiyor sayılırsa devamı kapalıysa da zorunlu (kapalı şerit = devam yok).
+    let ending = lane.total_len - car.s < 110.0
+        && !lane
+            .next
+            .iter()
+            .any(|&next| lanes.get(next).is_none_or(|lane| !closed.contains(&lane.id)));
     if !blocked && !ending {
         return None;
     }
@@ -1510,12 +2054,27 @@ fn choose_lane_change(
     let start = lane
         .changes
         .partition_point(|route| route.at < car.s - 0.01);
+    // Şerit düşerken taban: kuyrukta (dar gap) bile en az 30 m ileriyi tara,
+    // yoksa birleşme noktası gap'e sığmayıp hiç plan kurulamaz.
+    let lookahead = if ending {
+        (car.speed * 1.25).max(10.0).max(30.0)
+    } else {
+        (car.speed * 1.25).max(10.0).min(gap - 1.2)
+    };
     for &route in &lane.changes[start..] {
-        if route.at - car.s > (car.speed * 1.25).max(10.0).min(gap - 1.2) {
+        if route.at - car.s > lookahead {
             break;
         }
         let end = &lanes[route.end];
+        if closed.contains(&end.id) {
+            continue;
+        }
         let span = lane_change_span(lane, end, route, car.speed);
+        // Ayrılan çatal goresi vetosu: hedef şerit menzil boyunca kökten
+        // ≥1.5 m uzaklaşıyorsa kesme, birleşmeyi atla.
+        if gore_diverged(lane, end, route, car.speed) {
+            continue;
+        }
         let route = LaneChangeRoute {
             end_at: route.end_at + span - LANE_CHANGE_SPAN,
             ..route
@@ -1571,6 +2130,31 @@ fn lane_change_span(
     }
 }
 
+/// Çatal gore kontrolü: hedef şerit, doğal birleşme menzili boyunca kök
+/// şeritten ≥1.5 m uzaklaşıyorsa (ayrılan yol) yan geçişe izin verme.
+fn gore_diverged(
+    lane: &TrafficLane,
+    end: &TrafficLane,
+    route: LaneChangeRoute,
+    speed: f32,
+) -> bool {
+    let want = (speed * 3.2).min(85.0);
+    if want <= LANE_CHANGE_SPAN + 4.0 {
+        return false;
+    }
+    let near = horizontal_distance_squared(
+        lane.sample(route.at + LANE_CHANGE_SPAN).0,
+        end.sample(route.end_at).0,
+    )
+    .sqrt();
+    let far = horizontal_distance_squared(
+        lane.sample(route.at + want).0,
+        end.sample(route.end_at + want - LANE_CHANGE_SPAN).0,
+    )
+    .sqrt();
+    (near - far).abs() >= 1.5
+}
+
 fn lane_change_path(
     lane: &TrafficLane,
     end: &TrafficLane,
@@ -1610,6 +2194,7 @@ fn lane_change_path(
         edges: Vec::new(),
         total_len,
         priority: lane.priority,
+        role: 2,
         next: Vec::new(),
         turns: Vec::new(),
         changes: Vec::new(),
@@ -1640,7 +2225,13 @@ fn exit_has_space(
         }
         return !traffic.iter().any(|other| {
             other.slot != car.slot
-                && ((change.junction.is_some() && other.junction == change.junction)
+                && ((change.junction.is_some()
+                    && other.junction == change.junction
+                    // Aynı gişe meydanındaki farklı peron şeritleri birbirini
+                    // bloklamaz: yalnız aynı hedef şerit ya da 8 m içi çakışma sayılır.
+                    && (other.lane_idx == change.route.end
+                        || other.changing.is_some_and(|merge| merge.end == change.route.end)
+                        || horizontal_distance_squared(other.position, position) < 8.0_f32.powi(2)))
                     || (!other.wrecked
                         && !other.committed
                         && other.lane_idx == change.route.end
@@ -1691,7 +2282,10 @@ fn exit_has_space(
             }
             continue;
         }
+        // Onaysız planlar birbirini veto etmez (birleşme kilitlenmesi yok):
+        // yalnız onaylı (committed) birleşme/plan hedef şeridi kapatır.
         if !committed
+            && other.committed
             && other.changing.is_some_and(|merge| {
                 merge.end == change.route.end && (merge.end_at - at).abs() < 34.0
             })
@@ -1770,7 +2364,8 @@ mod tests {
             length: 4.6,
         };
         assert!(
-            choose_lane_change(&world.lanes, &car, 16.0, 0.0, player, 30.0, &[blocker]).is_none()
+            choose_lane_change(&world.lanes, &car, 16.0, 0.0, player, 30.0, &[blocker], &HashSet::new())
+                .is_none()
         );
         assert!(choose_lane_change(
             &world.lanes,
@@ -1779,10 +2374,14 @@ mod tests {
             0.0,
             Vec3::new(4.0, 0.0, 65.0),
             30.0,
-            &[]
+            &[],
+            &HashSet::new(),
         )
         .is_none());
-        assert!(choose_lane_change(&world.lanes, &car, 16.0, 0.0, player, 30.0, &[]).is_some());
+        assert!(
+            choose_lane_change(&world.lanes, &car, 16.0, 0.0, player, 30.0, &[], &HashSet::new())
+                .is_some()
+        );
         world.cars.push(car);
         world.cars.push(TrafficCar {
             last_gap: f32::INFINITY,
@@ -1872,6 +2471,7 @@ mod tests {
             edges: Vec::new(),
             total_len: 1020.0,
             changes: Vec::new(),
+            role: 0,
             priority: 0,
             next: Vec::new(),
             turns: Vec::new(),
@@ -1899,5 +2499,787 @@ mod tests {
         assert!(world.spawn(0, &context));
         assert_eq!(world.cars[0].s, 20.0);
         assert!(!world.spawn(1, &context));
+    }
+
+    fn test_car(slot: usize, lane_idx: usize, at: f32) -> TrafficCar {
+        TrafficCar {
+            last_gap: f32::INFINITY,
+            slot,
+            lane_idx,
+            s: at,
+            speed: 10.0,
+            speed_factor: 0.65,
+            model_idx: 0,
+            color: [1.0; 3],
+            braking: false,
+            unseen_for: 0.0,
+            stopped_for: 0.0,
+            planned: None,
+            changing: None,
+            change_cooldown: 0.0,
+            wreck: None,
+            last_turn_entry: at - 0.01,
+            spawn: 1,
+        }
+    }
+
+    /// JS `closedLanes`: kapalı şeride doğum yok, turn hedefi elenir, üstündeki araç düşer.
+    #[test]
+    fn closed_lane_blocks_spawn_turn_and_retains_open_flow() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":7,"points":[[0,0,0],[0,0,600]]},{"id":8,"points":[[4,0,0],[4,0,600]]}],"intersections":[]}"#;
+        let routes = r#"{"turns":[{"junction":0,"from":[7,0,100],"to":[8,0,10],"points":[[0,0,100],[2,0,105],[4,0,110]]}],"laneChanges":[]}"#;
+        // Not: turns.json'da junction index yoksa load_roads atlar; burada kapalı filtreyi turn üzerinden değil
+        // lane-id üzerinden test ediyoruz. Önce açıkken plan kurulabilmeli.
+        world.load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#).unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        // Spawn grid her iki şeritte de dolu olmalı.
+        assert!(world.spawn_grid.values().map(|v| v.len()).sum::<usize>() > 4);
+        world.set_closed_lanes(&[8]);
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        let context = SpawnContext {
+            position: Vec3::new(0.0, 0.0, 300.0),
+            heading: 0.0,
+            speed: 0.0,
+            camera: Some(&camera),
+        };
+        for slot in 0..8 {
+            world.spawn(slot, &context);
+        }
+        assert!(
+            !world.cars.is_empty(),
+            "açık şeritte doğum olmalı"
+        );
+        for car in &world.cars {
+            assert_eq!(
+                world.lanes[car.lane_idx].id, 7,
+                "kapalı şerit (id=8) adaya doğmamalı"
+            );
+        }
+        // Kapalı şeritteki araç bir sonraki adımda düşer.
+        world.cars.push(test_car(40, 1, 200.0));
+        let before = world.cars.len();
+        world.step_traffic(Vec3::new(0.0, 0.0, 300.0), 0.0, 0.0, &camera);
+        assert!(
+            world.cars.len() < before,
+            "kapalı şeritteki plansız araç tutulmamalı"
+        );
+        world.clear_closed_lanes();
+        let _ = routes;
+    }
+
+    /// Kavşak rezervasyonu: kavşak içinde araç varken aynı kavşağa giriş bekler.
+    #[test]
+    fn junction_occupancy_blocks_second_entry() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"speed":60,"points":[[0,0,0],[0,0,100]]},{"id":2,"speed":60,"points":[[0,0,102],[0,0,202]]}],"intersections":[[[-4,0,95],[4,0,95],[4,0,104],[-4,0,104]]]}"#;
+        let turns = r#"{"turns":[{"junction":0,"from":[1,0,98],"to":[2,0,2],"points":[[0,0,98],[0,0,101],[0,0,104]]}]}"#;
+        world.load_roads(roads, turns).unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        // Birinci araç kavşak içinde (edge junction=Some(0)).
+        let inside = test_car(0, 0, 97.0);
+        let outside = test_car(1, 0, 90.0);
+        world.cars.push(inside);
+        world.cars.push(outside);
+        // Snapshot'ları elle kur: 0. araç kavşakta, 1. araç yaklaşıyor.
+        world.snapshots.clear();
+        world.snapshots.push(CarSnapshot {
+            slot: 0,
+            lane_idx: 0,
+            at: 97.0,
+            speed: 5.0,
+            position: Vec3::new(0.0, 0.0, 97.0),
+            changing: None,
+            committed: false,
+            wrecked: false,
+            junction: Some(0),
+            length: 4.6,
+        });
+        world.snapshots.push(CarSnapshot {
+            slot: 1,
+            lane_idx: 0,
+            at: 90.0,
+            speed: 10.0,
+            position: Vec3::new(0.0, 0.0, 90.0),
+            changing: None,
+            committed: false,
+            wrecked: false,
+            junction: None,
+            length: 4.6,
+        });
+        // İkinci aracın turn planı kavşak doluyken çıkış izni alamamalı.
+        let mut probe = test_car(1, 0, 90.0);
+        probe.last_turn_entry = 89.99;
+        let plan = choose_turn(&world.lanes, 0, &mut probe, &HashSet::new()).expect("plan kurulmalı");
+        assert_eq!(plan.junction, Some(0));
+        assert!(
+            !exit_has_space(&world.lanes, &probe, &plan, Vec3::new(100.0, 0.0, 0.0), 0.0, &world.snapshots, false),
+            "kavşak doluyken ikinci girişe izin verilmemeli"
+        );
+    }
+
+    /// Doğum aday seçimi: en yakın üçte birlik havuz ilk denemelerde önceliklidir.
+    /// 3 aday (70/200/350 m) ile ilk spawn deterministik olarak en yakını seçer.
+    #[test]
+    fn initial_spawn_prefers_nearest_third() {
+        let mut world = TrafficWorld::new();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.lanes.push(TrafficLane {
+            id: 1,
+            part: 0,
+            speed_mps: 30.0,
+            points: vec![Vec3::NEG_Z * 320.0, Vec3::Z * 700.0],
+            cum_dist: vec![0.0, 1020.0],
+            edges: Vec::new(),
+            total_len: 1020.0,
+            changes: Vec::new(),
+            role: 0,
+            priority: 0,
+            next: Vec::new(),
+            turns: Vec::new(),
+            roll: RefCell::new(Vec::new()),
+        });
+        for (dist, at) in [(70.0, 390.0), (200.0, 520.0), (350.0, 670.0)] {
+            let position = Vec3::new(0.0, 0.0, dist);
+            world
+                .spawn_grid
+                .entry((cell(position.x), cell(position.z)))
+                .or_default()
+                .push(SpawnPoint {
+                    lane_idx: 0,
+                    at,
+                    position,
+                    direction: Vec3::Z,
+                });
+        }
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        let context = SpawnContext {
+            position: Vec3::ZERO,
+            heading: 0.0,
+            speed: 0.0,
+            camera: None,
+        };
+        assert!(world.spawn(0, &context));
+        assert_eq!(
+            world.cars[0].s, 390.0,
+            "yakın üçte bir havuzu en yakın adayı vermeli (sıralı + dar havuz)"
+        );
+        let _ = camera;
+    }
+
+    /// Spawn grid: kavşak üstü ve şerit sonu 60/150 m kuşağı aday içermez.
+    #[test]
+    fn spawn_grid_excludes_junction_and_end_zone() {
+        // Kenarlar 40 m parçalı: 180–220 m kenarının ortası (200 m) kavşak içinde kalır.
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":11,"speed":60,"points":[[0,0,0],[0,0,100],[0,0,180],[0,0,220],[0,0,300],[0,0,400]]}],"intersections":[[[-4,0,195],[4,0,195],[4,0,205],[-4,0,205]]]}"#;
+        world.load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#).unwrap();
+        assert!(!world.lanes.is_empty());
+        let lane = &world.lanes[0];
+        // Kavşak ortası (~200 m) aday olmamalı.
+        for points in world.spawn_grid.values() {
+            for point in points {
+                assert!(
+                    (point.at - 200.0).abs() > 12.0,
+                    "kavşak üstü (at={}) spawn grid'de olmamalı",
+                    point.at
+                );
+                // Devamsız şeritte son 150 m aday olmamalı.
+                assert!(
+                    lane.total_len - point.at >= 150.0,
+                    "şerit sonu kuşağı (at={}) spawn grid'de olmamalı",
+                    point.at
+                );
+            }
+        }
+        assert!(!world.spawn_grid.is_empty());
+    }
+
+    /// Runtime doğum ileri-koni eğilimi: 24 farklı RNG akışında ilk doğum çoğunlukla önde olmalı.
+    /// Tüm adaylar 508 m veto yarıçapı dışında → frustum kararı etkilemez.
+    #[test]
+    fn runtime_spawn_prefers_forward_cone() {
+        let build = || {
+            let mut world = TrafficWorld::new();
+            world
+                .profiles
+                .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+            for (id, x) in [(1u32, 0.0), (2, 550.0)] {
+                world.lanes.push(TrafficLane {
+                    id,
+                    part: 0,
+                    speed_mps: 30.0,
+                    points: vec![Vec3::new(x, 0.0, -320.0), Vec3::new(x, 0.0, 700.0)],
+                    cum_dist: vec![0.0, 1020.0],
+                    edges: Vec::new(),
+                    total_len: 1020.0,
+                    changes: Vec::new(),
+                    role: 0,
+                    priority: 0,
+                    next: Vec::new(),
+                    turns: Vec::new(),
+                    roll: RefCell::new(Vec::new()),
+                });
+            }
+            for (lane_idx, x, z) in [
+                (0usize, 0.0, 520.0),
+                (0, 0.0, 570.0),
+                (0, 0.0, 620.0),
+                (1, 550.0, 0.0),
+                (1, 550.0, 60.0),
+                (1, 550.0, 120.0),
+            ] {
+                let position = Vec3::new(x, 0.0, z);
+                world
+                    .spawn_grid
+                    .entry((cell(position.x), cell(position.z)))
+                    .or_default()
+                    .push(SpawnPoint {
+                        lane_idx,
+                        at: 320.0 + z,
+                        position,
+                        direction: Vec3::Z,
+                    });
+            }
+            world
+        };
+        assert!(is_forward_cone(Vec3::new(0.0, 0.0, 520.0), Vec3::ZERO, Vec3::Z));
+        assert!(!is_forward_cone(Vec3::new(550.0, 0.0, 0.0), Vec3::ZERO, Vec3::Z));
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        let mut ahead_first = 0;
+        for seed in 0..24u32 {
+            let mut world = build();
+            world.rng = seed.wrapping_mul(7919).wrapping_add(13);
+            let context = SpawnContext {
+                position: Vec3::ZERO,
+                heading: 0.0,
+                speed: 0.0,
+                camera: Some(&camera),
+            };
+            assert!(world.spawn(0, &context), "tohum {seed}: doğum olmalı");
+            if world.cars[0].lane_idx == 0 {
+                ahead_first += 1;
+            }
+        }
+        assert!(ahead_first >= 15, "ileri-koni eğilimi zayıf: {ahead_first}/24");
+    }
+
+    /// Oyuncu şerit eşleştirme + ileri-zincir rezervi: 150-450 m ileriye, görünmezlik korunarak.
+    #[test]
+    fn player_lane_match_and_forward_chain() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"speed":100,"points":[[0,0,0],[0,0,600]]},{"id":2,"speed":100,"points":[[0,0,602],[0,0,1202]]}]}"#;
+        world
+            .load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#)
+            .unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 8;
+        let forward = Vec3::Z;
+        let player = Vec3::new(0.0, 0.0, 100.0);
+        let matched = world.find_player_lane(player, forward).expect("şerit eşleşmeli");
+        assert_eq!(matched.0, 0);
+        assert!((matched.1 - 100.0).abs() < 0.05, "s ≈ 100 olmalı: {}", matched.1);
+        assert_eq!(
+            world.find_player_lane(Vec3::new(50.0, 0.0, 100.0), forward),
+            None
+        );
+        let chain = world.forward_chain_points(player, (0, 100.0));
+        assert!(!chain.is_empty());
+        for point in &chain {
+            let along = horizontal_distance_squared(point.position, player).sqrt();
+            assert!(
+                (150.0..=450.0).contains(&along),
+                "zincir 150-450 m olmalı: {along}"
+            );
+        }
+        // Identity frustum: zincir adayları kamera dışı sayılır.
+        let camera = Frustum::from_view_proj(Mat4::IDENTITY);
+        let context = SpawnContext {
+            position: player,
+            heading: 0.0,
+            speed: 0.0,
+            camera: Some(&camera),
+        };
+        assert!(world.spawn(0, &context));
+        let car = &world.cars[0];
+        assert_eq!(car.lane_idx, 0);
+        assert!(
+            (250.0..=260.0).contains(&car.s),
+            "zincir başı s=252 olmalı: {}",
+            car.s
+        );
+    }
+
+    /// Gerçek doğum çeşitliliği: model/renk/sürücü mizacı slota yapışık değil, PRNG ile değişir.
+    #[test]
+    fn per_spawn_variety_uses_prng() {
+        let mut world = TrafficWorld::new();
+        world
+            .profiles
+            .push(TrafficProfile::new("sedan", 1500.0, 125.0, 0.6, &[], &[]));
+        world
+            .profiles
+            .push(TrafficProfile::new("van", 2600.0, 110.0, 0.6, &[], &[]));
+        world
+            .profiles
+            .push(TrafficProfile::new("sport", 1400.0, 180.0, 0.6, &[], &[]));
+        world.set_palettes(
+            &[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0],
+            &[],
+        );
+        world.lanes.push(TrafficLane {
+            id: 1,
+            part: 0,
+            speed_mps: 30.0,
+            points: vec![Vec3::NEG_Z * 320.0, Vec3::Z * 700.0],
+            cum_dist: vec![0.0, 1020.0],
+            edges: Vec::new(),
+            total_len: 1020.0,
+            changes: Vec::new(),
+            role: 0,
+            priority: 0,
+            next: Vec::new(),
+            turns: Vec::new(),
+            roll: RefCell::new(Vec::new()),
+        });
+        for (dist, at) in [
+            (70.0, 390.0),
+            (120.0, 440.0),
+            (170.0, 490.0),
+            (220.0, 540.0),
+            (270.0, 590.0),
+            (320.0, 640.0),
+        ] {
+            let position = Vec3::new(0.0, 0.0, dist);
+            world
+                .spawn_grid
+                .entry((cell(position.x), cell(position.z)))
+                .or_default()
+                .push(SpawnPoint {
+                    lane_idx: 0,
+                    at,
+                    position,
+                    direction: Vec3::Z,
+                });
+        }
+        let context = SpawnContext {
+            position: Vec3::ZERO,
+            heading: 0.0,
+            speed: 0.0,
+            camera: None,
+        };
+        for slot in 0..6 {
+            assert!(world.spawn(slot, &context), "slot {slot} doğmalı");
+        }
+        assert_eq!(world.cars.len(), 6);
+        let models: HashSet<usize> = world.cars.iter().map(|car| car.model_idx).collect();
+        assert!(models.len() > 1, "modeller hep aynı: {models:?}");
+        let colors: HashSet<u32> = world
+            .cars
+            .iter()
+            .map(|car| {
+                car.color[0].to_bits()
+                    ^ car.color[1].to_bits().wrapping_mul(31)
+                    ^ car.color[2].to_bits().wrapping_mul(57)
+            })
+            .collect();
+        assert!(colors.len() > 1, "renkler hep aynı");
+        let factors: Vec<f32> = world.cars.iter().map(|car| car.speed_factor).collect();
+        for factor in &factors {
+            assert!((0.65..=0.95).contains(factor), "hız mizacı aralık dışı: {factor}");
+        }
+        let spread =
+            factors.iter().cloned().fold(0.0f32, f32::max) - factors.iter().cloned().fold(1.0f32, f32::min);
+        assert!(spread > 0.05, "sürücü mizacı hep aynı: {factors:?}");
+    }
+
+    /// Ayna/arka patlama koruması: 150 m içindeki arka-koni adayı runtime'da veto edilir.
+    #[test]
+    fn rear_mirror_veto_blocks_close_behind_spawn() {
+        assert!(is_rear_mirror(Vec3::new(0.0, 0.0, -100.0), Vec3::ZERO, Vec3::Z));
+        assert!(!is_rear_mirror(Vec3::new(550.0, 0.0, 0.0), Vec3::ZERO, Vec3::Z));
+        assert!(!is_rear_mirror(Vec3::new(0.0, 0.0, -200.0), Vec3::ZERO, Vec3::Z));
+        let build = |x: f32, z: f32, at: f32| {
+            let mut world = TrafficWorld::new();
+            world
+                .profiles
+                .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+            world.lanes.push(TrafficLane {
+                id: 1,
+                part: 0,
+                speed_mps: 30.0,
+                points: vec![Vec3::NEG_Z * 320.0, Vec3::Z * 700.0],
+                cum_dist: vec![0.0, 1020.0],
+                edges: Vec::new(),
+                total_len: 1020.0,
+                changes: Vec::new(),
+                role: 0,
+                priority: 0,
+                next: Vec::new(),
+                turns: Vec::new(),
+                roll: RefCell::new(Vec::new()),
+            });
+            let position = Vec3::new(x, 0.0, z);
+            world
+                .spawn_grid
+                .entry((cell(position.x), cell(position.z)))
+                .or_default()
+                .push(SpawnPoint {
+                    lane_idx: 0,
+                    at,
+                    position,
+                    direction: Vec3::Z,
+                });
+            world
+        };
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        // Tek aday arkada (100 m): ayna vetosu → doğum yok (kamera arkasında, frustum dışı).
+        let mut rear = build(0.0, -100.0, 220.0);
+        let context = SpawnContext {
+            position: Vec3::ZERO,
+            heading: 0.0,
+            speed: 0.0,
+            camera: Some(&camera),
+        };
+        assert!(!rear.spawn(0, &context), "arka-koni adayı veto edilmeli");
+        // Tek aday yanda (550 m): veto yok → doğum var.
+        let mut side = build(550.0, 0.0, 320.0);
+        assert!(side.spawn(0, &context));
+    }
+
+    /// Şerit rol/öncelik ağırlığı + paralel şerit komşuluğu + kamyon kuralı.
+    #[test]
+    fn lane_role_weight_and_sibling_truck_balancing() {
+        assert_eq!(lane_role_weight(0, 0), 1.0);
+        assert!((lane_role_weight(2, 0) - 0.25).abs() < 1e-6);
+        assert!((lane_role_weight(0, -1) - 0.3).abs() < 1e-6);
+        assert!(lane_role_weight(4, 0) > lane_role_weight(0, 0));
+        assert!(lane_role_weight(0, 3) > 1.0);
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"speed":120,"points":[[0,0,-600],[0,0,600]]},{"id":2,"speed":60,"points":[[4,0,-600],[4,0,600]]}]}"#;
+        let routes = r#"{"turns":[],"laneChanges":[[1,0,100,2,0,124]]}"#;
+        world.load_roads(roads, routes).unwrap();
+        assert_eq!(world.sibling_lanes_at(0, 100.0), vec![1]);
+        assert!(world.sibling_lanes_at(0, 900.0).is_empty());
+        assert_eq!(world.lane_occupancy(0), 0);
+        // Tek kamyon profili: hızlı şeritte veto, yavaş komşuya doğum.
+        world
+            .profiles
+            .push(TrafficProfile::new("for-transit", 2600.0, 110.0, 0.6, &[], &[]));
+        world.spawn_grid.clear();
+        for (lane_idx, x) in [(0usize, 0.0), (1, 4.0)] {
+            let position = Vec3::new(x, 0.0, -500.0);
+            world
+                .spawn_grid
+                .entry((cell(position.x), cell(position.z)))
+                .or_default()
+                .push(SpawnPoint {
+                    lane_idx,
+                    at: 100.0,
+                    position,
+                    direction: Vec3::Z,
+                });
+        }
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        let context = SpawnContext {
+            position: Vec3::ZERO,
+            heading: 0.0,
+            speed: 0.0,
+            camera: Some(&camera),
+        };
+        assert!(world.spawn(0, &context));
+        assert_eq!(
+            world.cars[0].lane_idx, 1,
+            "kamyon yavaş komşu şeride doğmalı"
+        );
+    }
+
+    /// P0-1: Gore ağzında kitlenen onaylı yan geçiş ölümsüz kalmaz:
+    /// çıkış kapalı + 6 sn+ duruşta temizlenir ya da akmaya döner.
+    #[test]
+    fn committed_lateral_blocked_at_gore_does_not_stay_immortal() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"points":[[0,0,0],[0,0,600]]},{"id":2,"points":[[4,0,0],[4,0,600]]}]}"#;
+        let routes = r#"{"turns":[],"laneChanges":[[1,0,100,2,0,124]]}"#;
+        world.load_roads(roads, routes).unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 2;
+        // Onaylı yan geçiş yolunun sonunda donmuş araç.
+        let route = LaneChangeRoute {
+            at: 100.0,
+            end: 1,
+            end_at: 124.0,
+        };
+        let path = Rc::new(lane_change_path(
+            &world.lanes[0],
+            &world.lanes[1],
+            route,
+            LANE_CHANGE_SPAN,
+        ));
+        let path_len = path.total_len;
+        let mut stuck = test_car(0, 0, 0.0);
+        stuck.s = path_len - 0.01;
+        stuck.speed = 0.0;
+        stuck.stopped_for = 7.0;
+        stuck.changing = Some(LaneChange {
+            route,
+            span: LANE_CHANGE_SPAN,
+            path,
+            junction: None,
+            lateral: true,
+        });
+        world.cars.push(stuck);
+        // Hedef şeritte girişi kapatan duran araç.
+        let mut blocker = test_car(1, 1, 124.0);
+        blocker.speed = 0.0;
+        blocker.speed_factor = 0.0;
+        world.cars.push(blocker);
+        // Oyuncu 40 m'de: eski ölümsüzlük kuşağının içi.
+        let player = Vec3::new(40.0, 0.0, 112.0);
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        for _ in 0..10 {
+            world.step_traffic(player, 0.0, 0.0, &camera);
+        }
+        let frozen = world
+            .cars
+            .iter()
+            .any(|car| car.slot == 0 && car.changing.is_some() && car.stopped_for > 6.0);
+        assert!(
+            !frozen,
+            "gore ağzında donmuş yan geçiş ölümsüz kalmamalı"
+        );
+    }
+
+    /// P0-2: Çıkmaz şerit sonu 2 m kala park edip 70 m içinde ölümsüz kalmaz.
+    #[test]
+    fn dead_end_lane_car_retires_instead_of_parking_forever() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"speed":60,"points":[[0,0,0],[0,0,100]]}]}"#;
+        world
+            .load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#)
+            .unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 1;
+        let mut car = test_car(0, 0, 97.8);
+        car.speed = 0.0;
+        car.stopped_for = 7.0;
+        world.cars.push(car);
+        // Oyuncu 40 m'de: eski `away > 70^2` kolu bunu korurdu.
+        let player = Vec3::new(40.0, 0.0, 98.0);
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        for _ in 0..5 {
+            world.step_traffic(player, 0.0, 0.0, &camera);
+        }
+        assert!(
+            world.cars.iter().all(|car| car.slot != 0),
+            "çıkmaz tuzaktaki araç 70 m içinde bile temizlenmeli"
+        );
+    }
+
+    /// P0-3: Gişe meydanı: aynı kavşaktaki farklı peron şeritleri
+    /// birbirini dondurmaz, paralel akış sürer.
+    #[test]
+    fn toll_plaza_parallel_booth_lanes_do_not_freeze_each_other() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[
+            {"id":1,"speed":60,"points":[[-4,0,0],[-4,0,90],[-4,0,100]]},
+            {"id":2,"speed":60,"points":[[4,0,0],[4,0,90],[4,0,100]]},
+            {"id":3,"speed":60,"points":[[-4,0,104],[-4,0,204]]},
+            {"id":4,"speed":60,"points":[[4,0,104],[4,0,204]]}],
+            "intersections":[[[-8,0,95],[8,0,95],[8,0,109],[-8,0,109]]]}"#;
+        let turns = r#"{"turns":[
+            {"junction":0,"from":[1,0,98],"to":[3,0,2],"points":[[-4,0,98],[-4,0,101],[-4,0,104]]},
+            {"junction":0,"from":[2,0,98],"to":[4,0,2],"points":[[4,0,98],[4,0,101],[4,0,104]]}]}"#;
+        world.load_roads(roads, turns).unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 2;
+        // 0. araç kavşak içinde (A peronu), 1. araç B peronuna yaklaşıyor.
+        let inside = test_car(0, 0, 97.0);
+        // Plan kontrolü kopya üzerinde: asıl probe'un last_turn_entry'sine
+        // dokunulmaz, yoksa sim içinde dönüş "kullanılmış" sayılır.
+        let mut template = test_car(1, 1, 85.0);
+        template.speed = 10.0;
+        template.last_turn_entry = 84.99;
+        let plan = choose_turn(&world.lanes, 1, &mut template, &HashSet::new())
+            .expect("B peronu dönüş planı kurulmalı");
+        assert_eq!(plan.junction, Some(0));
+        let snapshots = vec![
+            CarSnapshot {
+                slot: 0,
+                lane_idx: 0,
+                at: 97.0,
+                speed: 5.0,
+                position: Vec3::new(-4.0, 0.0, 97.0),
+                changing: None,
+                committed: false,
+                wrecked: false,
+                junction: Some(0),
+                length: 4.6,
+            },
+            CarSnapshot {
+                slot: 1,
+                lane_idx: 1,
+                at: 85.0,
+                speed: 10.0,
+                position: Vec3::new(4.0, 0.0, 85.0),
+                changing: None,
+                committed: false,
+                wrecked: false,
+                junction: None,
+                length: 4.6,
+            },
+        ];
+        assert!(
+            exit_has_space(
+                &world.lanes,
+                &template,
+                &plan,
+                Vec3::new(200.0, 0.0, 0.0),
+                0.0,
+                &snapshots,
+                false
+            ),
+            "farklı peron şeridi kavşak girişini kapatmamalı"
+        );
+        let mut probe = test_car(1, 1, 85.0);
+        probe.speed = 10.0;
+        world.cars.push(inside);
+        world.cars.push(probe);
+        let camera = Frustum::from_view_proj(Mat4::perspective_rh(1.2, 1.7, 0.05, 1800.0));
+        for _ in 0..60 {
+            world.step_traffic(Vec3::new(200.0, 0.0, 0.0), 0.0, 0.0, &camera);
+        }
+        let probe = world
+            .cars
+            .iter()
+            .find(|car| car.slot == 1)
+            .expect("probe yaşamalı");
+        assert!(
+            probe.lane_idx == 3 || probe.s > 96.0,
+            "B peronu A peronu yüzünden donmamalı (lane={}, s={})",
+            probe.lane_idx,
+            probe.s
+        );
+    }
+
+    /// P2: Ayrılan çatal goresine yan geçiş veto edilir.
+    #[test]
+    fn diverging_fork_lane_change_is_vetoed() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[
+            {"id":1,"speed":120,"points":[[0,0,0],[0,0,600]]},
+            {"id":2,"speed":120,"points":[[0,0,100],[100,0,400]]}]}"#;
+        let routes = r#"{"turns":[],"laneChanges":[[1,0,100,2,0,10]]}"#;
+        world.load_roads(roads, routes).unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        // Kuyrukta (gap dar) ama hedef çatal hızla uzaklaşıyor.
+        let car = test_car(0, 0, 95.0);
+        let car = TrafficCar { speed: 20.0, ..car };
+        assert!(
+            choose_lane_change(
+                &world.lanes,
+                &car,
+                10.0,
+                0.0,
+                Vec3::new(500.0, 0.0, 0.0),
+                30.0,
+                &[],
+                &HashSet::new(),
+            )
+            .is_none(),
+            "ayrılan çatal goresine geçiş kurulmamalı"
+        );
+    }
+
+    /// P2: Onaysız birleşme planları birbirini kilitlemez;
+    /// yalnız onaylı birleşme hedefi kapatır.
+    #[test]
+    fn uncommitted_merge_plans_do_not_deadlock_each_other() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"points":[[0,0,0],[0,0,600]]},{"id":2,"points":[[4,0,0],[4,0,600]]}]}"#;
+        let routes = r#"{"turns":[],"laneChanges":[[1,0,100,2,0,124]]}"#;
+        world.load_roads(roads, routes).unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        let car_a = test_car(0, 0, 98.0);
+        let base = world.lanes[0].changes[0];
+        let span = LANE_CHANGE_SPAN;
+        let path = Rc::new(lane_change_path(
+            &world.lanes[0],
+            &world.lanes[1],
+            base,
+            span,
+        ));
+        let change_a = LaneChange {
+            route: base,
+            span,
+            path,
+            junction: None,
+            lateral: true,
+        };
+        let player = Vec3::new(500.0, 0.0, 0.0);
+        // Aynı hedefe onaysız planı olan komşu: veto YOK.
+        let uncommitted = CarSnapshot {
+            slot: 1,
+            lane_idx: 0,
+            at: 98.0,
+            speed: 10.0,
+            position: Vec3::new(0.0, 0.0, 98.0),
+            changing: Some(LaneChangeRoute {
+                at: 100.0,
+                end: 1,
+                end_at: 130.0,
+            }),
+            committed: false,
+            wrecked: false,
+            junction: None,
+            length: 4.6,
+        };
+        assert!(
+            exit_has_space(
+                &world.lanes,
+                &car_a,
+                &change_a,
+                player,
+                30.0,
+                &[uncommitted],
+                false
+            ),
+            "onaysız planlar birbirini veto etmemeli"
+        );
+        // Aynı hedefe onaylı birleşme: veto VAR.
+        let committed = CarSnapshot {
+            committed: true,
+            ..uncommitted
+        };
+        assert!(
+            !exit_has_space(
+                &world.lanes,
+                &car_a,
+                &change_a,
+                player,
+                30.0,
+                &[committed],
+                false
+            ),
+            "onaylı birleşme hedefi kapatmalı"
+        );
     }
 }

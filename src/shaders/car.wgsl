@@ -20,6 +20,11 @@ struct FrameUniform {
     sky_bottom: vec4<f32>,
     sky_pollution: vec4<f32>,
     weather: vec4<f32>, // x = rain, y = wet, z = water_puddles, w = wiper_phase
+    // Egzoz alevi animasyonu (renderer.rs flame_anim = exhaust-flames.js update):
+    // x = kare karışımı, y = kare0 indisi, z = boy ölçeği (.4–1), w = zarf.
+    // (DDS kare dokuları + SpotLight bağlanana kadar prosedürel çekirdek;
+    // gereken tarayıcı/lib çağrıları rapor bölümündedir.)
+    flame_anim: vec4<f32>,
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
@@ -198,7 +203,7 @@ override LIT_SURFACE: bool = false;
 override CABIN_RECEIVER: bool = false;
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     let tex = textureSample(t_diffuse, s_diffuse, in.uv);
 
     // Live mirror surface: sample HDR mirror render target directly (+ MirrorWater on side mirrors when raining)
@@ -273,12 +278,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     } else if (!LIT_SURFACE && mat.flags.w > 1.5) {
         return vec4<f32>(tex.rgb * mat.emissive.rgb, alpha);
     }
-    // Exhaust backfire flames (lamp_kind == 15): 0 cost when not firing
+    // Exhaust backfire flames (lamp_kind == 15): 0 cost when not firing.
+    // exhaust-flames.js update(): zarf + boy ölçeği CPU'da (flame_anim),
+    // şerit daralması `y * (.25 + .75 * sin(pi * along))` (L27) burada
+    // radyal alfa olarak uygulanır (düz quad geometri korunur).
     if (!SOLID_CAR && u32(mat.flags.z) == 15u) {
         let fl = frame.car_lamps3.w;
         if (fl <= 0.005) { discard; }
+        let anim = frame.flame_anim;
         let along = clamp(in.uv.x, 0.0, 1.0);
-        let radial = abs(in.uv.y * 2.0 - 1.0);
+        // Dinamik boy: `length = LSIZE * SIZE_MULT * (.4 + .6 * envelope)` (L48)
+        if (along > anim.z) { discard; }
+        let span = clamp(along / max(anim.z, 0.001), 0.0, 1.0);
+        let taper = 0.25 + 0.75 * sin(3.14159265 * span);
+        let radial = abs(in.uv.y * 2.0 - 1.0) / max(taper, 0.05);
         let flicker = 0.78 + 0.22 * sin(frame.camera_pos.w * 75.0 + along * 14.0);
         let core = (1.0 - smoothstep(0.0, 0.55, radial)) * (1.0 - smoothstep(0.0, 0.38, along));
         let plume = (1.0 - smoothstep(0.0, 0.95, radial)) * smoothstep(0.0, 0.12, along) * (1.0 - smoothstep(0.25, 1.0, along));
@@ -288,6 +301,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(col * fl * flicker, a);
     }
     var n = normalize(in.world_nrm);
+    // Three.js normal_fragment_begin (çift yüzlü): arka yüz normali çevrilir (map.wgsl ile aynı).
+    if (!is_front) { n = -n; }
     if (mat.flags.x > 0.5) {
         let nm_tex = textureSample(t_normal, s_diffuse, in.uv);
         let mn = normalize(nm_tex.xyz * 2.0 - 1.0);
@@ -386,20 +401,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let spec_k = select(1.0, mat.glass_optics.x, has_surface);
     let f0 = mix(vec3<f32>(0.04 * spec_k), albedo, metal);
     let f90 = mix(spec_k, 1.0, metal);
-    // Three.js bsdfs.glsl.js DFGApprox + multi-scatter IBL specular (mat siyah deri/plastikte (1-rough)^2 gibi %98 öldürmez, yağlı da parlamaz)
-    let dfg_r = rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
-    let dfg_a004 = min(dfg_r.x * dfg_r.x, exp2(-9.28 * ndotv)) * dfg_r.x + dfg_r.y;
-    let fab = vec2<f32>(-1.04, 1.04) * dfg_a004 + dfg_r.zw;
-    let fss_ess = f0 * fab.x + vec3<f32>(f90 * fab.y);
-    let ems = 1.0 - (fab.x + fab.y);
-    let favg = f0 + (vec3<f32>(1.0) - f0) * (1.0 / 21.0);
-    let fms_ems = ems * fss_ess * favg / max(vec3<f32>(1.0) - favg * ems, vec3<f32>(0.001));
-    let ibl_spec_brdf = fss_ess + fms_ems;
+    // Three.js bsdfs.glsl.js DFGApprox + multi-scatter IBL specular (mat siyah deri/plastikte (1-rough)^2 gibi %98 öldürmez, yağlı da parlamaz).
+    // Dolaylı speküler cam-dışı opaklarda (glass_optics.w > 1.5) zaten +0'dır
+    // (orijinal select): DFG + env_spec küp örneklemesi yalnızca sonuç
+    // kullanıldığında koşar (bit-eşdeğer atlama).
+    var ibl_spec_brdf = vec3<f32>(0.0);
+    let need_indirect_spec = glass || mat.glass_optics.w <= 1.5;
+    if (need_indirect_spec) {
+        let dfg_r = rough * vec4<f32>(-1.0, -0.0275, -0.572, 0.022) + vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+        let dfg_a004 = min(dfg_r.x * dfg_r.x, exp2(-9.28 * ndotv)) * dfg_r.x + dfg_r.y;
+        let fab = vec2<f32>(-1.04, 1.04) * dfg_a004 + dfg_r.zw;
+        let fss_ess = f0 * fab.x + vec3<f32>(f90 * fab.y);
+        let ems = 1.0 - (fab.x + fab.y);
+        let favg = f0 + (vec3<f32>(1.0) - f0) * (1.0 / 21.0);
+        let fms_ems = ems * fss_ess * favg / max(vec3<f32>(1.0) - favg * ems, vec3<f32>(0.001));
+        ibl_spec_brdf = fss_ess + fms_ems;
+    }
 
     // cabin-lighting.js: kabin alıcıları için ortam ızgarası (AO) + three computeSpecularOcclusion; diğer iç yüzeylerde eski kısma
     let rx = select(mat.detail.w > 0.5, CABIN_RECEIVER, LIT_SURFACE) && cabin.params.x > 0.5;
-    let cabin_pos = (cabin.world_to_cabin * vec4<f32>(in.world_pos, 1.0)).xyz;
-    var env_cabin = select(1.0, 0.12, is_interior);
+    // Pass 5: dünya→kabin dönüşümü yalnız alıcı piksellerde koşar (175 lamba
+    // döngüsüz piksellerde 4x4 mat-vec ALU tasarrufu). world_lamps cabin_pos'u
+    // yalnız receiver == true iken okur, o da rx ile aynı koşuldur.
+    var cabin_pos = vec3<f32>(0.0);
+    if (rx) {
+        cabin_pos = (cabin.world_to_cabin * vec4<f32>(in.world_pos, 1.0)).xyz;
+    }
+    // car-model.js:523 tüm malzemelerde envMapIntensity 0.42 (cam dahil, iç/dış
+    // ayrımı yok) × world-environment.js:71 sahne 0.55. Rust probu sahne
+    // çarpanını (0.55) uygular; malzeme çarpanı (0.42) burada uygulanır.
+    // İç mekân kısması (0.12) yalnız opak iç yüzeyler içindir, camlar hariç.
+    // Aynı-spawn A/B (shibaura_pa): 1.0 cam yansıması JS'e göre ~2.4× sütlü perde veriyordu.
+    var env_cabin = select(select(1.0, 0.42, glass), 0.12, is_interior && !glass);
     var cabin_ao = 1.0;
     if (rx) {
         cabin_ao = cabin_ambient(cabin_pos);
@@ -407,11 +440,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     // Three.js materialEnvIntensity uses the scene multiplier for envNode materials
     // without their own envMap. Roof trim suppresses indirect specular in materials.js.
-    let env = env_spec(n, v, rough) * 0.55 * env_cabin;
+    // env_spec küp örneklemesi de yukarıdaki kapıyla aynı koşulda atlanır.
+    var indirect_specular = vec3<f32>(0.0);
+    if (need_indirect_spec) {
+        let env = env_spec(n, v, rough) * 0.55 * env_cabin;
+        indirect_specular = env * ibl_spec_brdf;
+    }
     let ibl = env_diffuse(n) * 0.55;
     var amb = ibl + world_irradiance(n);
     if (rx) { amb = cabin_irradiance(n, cabin_pos, ibl, cabin_ao); }
-    let indirect_specular = select(env * ibl_spec_brdf, vec3<f32>(0.0), !glass && mat.glass_optics.w > 1.5);
     var lit = albedo * (1.0 - metal) * amb + indirect_specular;
     // KHR_materials_clearcoat: ikinci, pürüzsüz yansıma katmanı (F0 0.04, kabinde kısık)
     if (has_surface && mat.glass_optics.y > 0.001) {
@@ -427,8 +464,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Camda lamba döngüsü yok: yansıma + tint baskın, difüz lamba katkısı
     // pikselde görünmez; tam PBR camda ~2,3 ms yakıyordu (A/B temiz).
+    // Pass 5: mat iç yüzeyler (Alcantara/plastik, rough > 0.65) 175 lambalı
+    // GGX speküler kuyruğu atlar; difüz sokak lambası katkısı korunur.
     if (!glass) {
-        lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, 1.0, rx, cabin_pos);
+        lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, select(1.0, 0.0, is_interior && rough > 0.65), rx, cabin_pos);
     }
 
     let lamp = u32(mat.flags.z);

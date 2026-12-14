@@ -17,6 +17,8 @@ import { DEFAULT_TIME_OF_DAY, formatTimeOfDay, getDayCycle } from "./vendor/src/
 import { Color as MColor } from "./math-lite.js";
 import { createWorldEnvironment, syncCamera } from "./world-env.js";
 import { CSP_WEATHER_OPTIONS, makeNebulaTexture, normalizeWeatherName, PURE_WEATHER_OPTIONS, WEATHER_PRESETS } from "./vendor/src/environment.js";
+import { roomSpots } from "./room-spawn.js";
+import { MultiplayerClient, sanitizePlayerName, sanitizeRoomCode } from "./multiplayer.js";
 
 // scene.js: Pure yıldız haritası + prosedürel nebula, ham RGBA (flipY=false) olarak Rust gökyüzüne verilir.
 async function loadSkyTextures(engine) {
@@ -46,6 +48,19 @@ async function loadSkyTextures(engine) {
       engine.set_cloud_noise_dds(new Uint8Array(await ddsResp.arrayBuffer()));
     }
   } catch (e) { console.warn("cloud noise dds", e); }
+  // Cam damla detayı (glass-refraction.js: CSP rain_fx/drops.dds karşılığı
+  // drops-detail.png, NoColorSpace). Ham RGBA (flipY=false) Rust'a verilir;
+  // mip zinciri + Repeat sampler Rust tarafında kurulur.
+  try {
+    const dropResp = await fetch("/presets/csp/drops-detail.png");
+    if (dropResp.ok && typeof engine.set_glass_drop_detail === "function") {
+      const bmp = await createImageBitmap(await dropResp.blob(), { colorSpaceConversion: "none", premultiplyAlpha: "none" });
+      const dc = new OffscreenCanvas(bmp.width, bmp.height), dctx = dc.getContext("2d");
+      dctx.drawImage(bmp, 0, 0);
+      const detail = dctx.getImageData(0, 0, bmp.width, bmp.height);
+      engine.set_glass_drop_detail(detail.width, detail.height, new Uint8Array(detail.data.buffer));
+    }
+  } catch (e) { console.warn("glass drop detail", e); }
 }
 import { cspLightPollution } from "./vendor/src/pure-runtime.js";
 import { FmodAudio } from "./vendor/src/fmod-audio.js";
@@ -126,7 +141,7 @@ async function main() {
   sizeCanvas();
 
   const prefs = await loadPreferences();
-  if (loadingLabel) loadingLabel.textContent = "WASM + WebGPU başlatılıyor";
+  if (loadingLabel) loadingLabel.textContent = "Oyun başlatılıyor…";
   const carPackRequest = fetch(CAR_PACK_URL).catch(() => null);
   const [manifest, compounds] = await Promise.all([
     readManifest(),
@@ -144,6 +159,18 @@ async function main() {
     : /^\d+x\d+$/.test(renderParam) ? renderParam.split("x").map(Number)
     : [Math.round((Number(renderParam) || 1080) * 16 / 9), Number(renderParam) || 1080];
   const engine = await createRenderer(canvas, internal, manifest.lights);
+  const scriptNeck = new URLSearchParams(location.search).get("neck") === "script";
+  let roadView, roadSegment;
+  if (scriptNeck) {
+    const gain = name => {
+      const raw = localStorage.getItem("neck-csp-script-v1-" + name);
+      return raw && Number.isFinite(Number(raw)) ? Number(raw) : 1;
+    };
+    engine.enable_script_neck(gain("lookahead"), gain("gforce"));
+    const { RoadView } = await import("./vendor/src/road-view.js");
+    const roads = await fetch(MAP_BASE + "camera-roads.json").then(r => r.ok ? r.json() : null).catch(() => null);
+    if (roads) roadView = new RoadView(roads);
+  }
   window.__internalRender = internal;
   window.__engine = engine;
   addEventListener("resize", () => { sizeCanvas(); engine.resize(canvas.width, canvas.height); });
@@ -175,10 +202,11 @@ async function main() {
   let envMinutes = STARTUP_TIME_OF_DAY;
   const applyTime = (minutes) => { envMinutes = minutes; env.setTimeOfDay(minutes); pushWorld(engine, env, owner); };
   window.__applyTime = applyTime;
+  env.setWeather?.("BrokenClouds");
   applyTime(STARTUP_TIME_OF_DAY);
   window.__postFilter = await applyPostProfile(engine, prefs.pure).catch((error) => { console.warn(error); return null; });
 
-  if (loadingLabel) loadingLabel.textContent = "SRP 0.9.3 harita & R35 fizik yükleniyor";
+  if (loadingLabel) loadingLabel.textContent = "Harita yükleniyor…";
   const carPackResp = await carPackRequest;
   const savedSpawn = prefs.spawn || "shibaura_pa";
   const requestedSpawn = new URLSearchParams(location.search).get("spawn") ?? savedSpawn;
@@ -188,7 +216,10 @@ async function main() {
   if (!spawn) throw new Error("SRP başlangıç noktası bulunamadı");
   const { position: [sx, sy, sz] } = spawn;
   let activeSpawn = spawn;
-  let selectedSpawnName = spawn.name;
+  let selectedSpawnName = spawn.name; // Personal choice, never overwritten by a room.
+  let roomSettings = null;
+  let roomPending = false;
+  let multiSelected = false;
   engine.load_manifest(JSON.stringify({ ...manifest, tiles: {} }), spawn.name);
   const map = await MapStreamer.create(engine);
   // ground-fog.js: fast_lane.ai orta çizgisinden billboard sis alanı (hacim gürültüsü yalnız sis hava durumunda yüklenir)
@@ -205,21 +236,73 @@ async function main() {
   const mmCanvas = $("minimap");
   const mmCtx = mmCanvas?.getContext("2d");
   const mmCfg = manifest.minimap;
+  const fullMap = $("full-map");
+  const respawn = $("respawn");
+  let openRespawn;
+  const destination = $("respawn-point");
+  const selfMarker = fullMap.querySelector(".map-self");
+  const peerMarkers = [];
+  const setFullMap = (open) => {
+    fullMap.hidden = !open;
+    mmCanvas.hidden = open;
+  };
   let mmImg = null;
   if (mmCfg?.file) {
     const img = new Image();
+    img.alt = "";
+    img.onload = () => {
+      mmImg = img;
+      fullMap.style.aspectRatio = img.naturalWidth + " / " + img.naturalHeight;
+      fullMap.style.width = "min(96vw, " + (94 * img.naturalWidth / img.naturalHeight) + "vh)";
+      fullMap.prepend(img);
+    };
     img.src = MAP_BASE + mmCfg.file;
-    img.onload = () => { mmImg = img; };
   }
-  const drawMinimap = (px, pz, heading) => {
+  // Keep overlapping arrows legible without changing their headings.
+  const markerOffset = (x, y, gap) => {
+    const distance = Math.hypot(x, y);
+    if (distance >= gap) return [0, 0];
+    if (!distance) return [gap, 0];
+    const extra = gap / distance - 1;
+    return [x * extra, y * extra];
+  };
+  const drawMinimap = (px, pz, heading, peers) => {
     if (!mmCtx || !mmImg || !mmCfg) return;
     const width = mmCanvas.width, height = mmCanvas.height;
     const cx = width * 0.5, cy = height * 0.5;
     const anchor = manifest.anchor || [0, 0, 0];
-    const ratioX = mmImg.width / mmCfg.sourceWidth;
-    const ratioY = mmImg.height / mmCfg.sourceHeight;
+    const ratioX = mmImg.naturalWidth / mmCfg.sourceWidth;
+    const ratioY = mmImg.naturalHeight / mmCfg.sourceHeight;
     const mapX = (px + anchor[0] + mmCfg.X_OFFSET) / mmCfg.SCALE_FACTOR * ratioX;
     const mapY = (pz + anchor[2] + mmCfg.Z_OFFSET) / mmCfg.SCALE_FACTOR * ratioY;
+    if (!fullMap.hidden) {
+      // The image stays north-up. Move only the markers, in image percentages.
+      const place = (marker, x, y) => {
+        marker.style.left = (100 * x / mmImg.naturalWidth) + "%";
+        marker.style.top = (100 * y / mmImg.naturalHeight) + "%";
+      };
+      place(selfMarker, mapX, mapY);
+      selfMarker.style.transform = `translate(-50%, -50%) rotate(${Math.PI - heading}rad)`;
+      let count = 0;
+      const zoom = peers?.length ? fullMap.clientWidth / mmImg.naturalWidth : 0;
+      for (let i = 0; i < (peers?.length ?? 0); i += 8) {
+        const x = mapX + (peers[i] - px) * ratioX / mmCfg.SCALE_FACTOR;
+        const y = mapY + (peers[i + 2] - pz) * ratioY / mmCfg.SCALE_FACTOR;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (!peerMarkers[count]) {
+          const marker = document.createElement("span");
+          marker.className = "map-peer";
+          fullMap.append(marker);
+          peerMarkers.push(marker);
+        }
+        const marker = peerMarkers[count++];
+        const [dx, dy] = markerOffset((x - mapX) * zoom, (y - mapY) * zoom, 21);
+        marker.style.transform = `translate(-50%, -50%) translate(${dx}px, ${dy}px) rotate(${Math.PI - peers[i + 3]}rad)`;
+        place(marker, x, y);
+      }
+      while (peerMarkers.length > count) peerMarkers.pop().remove();
+      return;
+    }
     const scale = 0.055;
     const sourcePerCanvasX = ratioX / (scale * mmCfg.SCALE_FACTOR);
     const sourcePerCanvasY = ratioY / (scale * mmCfg.SCALE_FACTOR);
@@ -232,6 +315,31 @@ async function main() {
     mmCtx.rotate((Number(heading) || 0) + Math.PI);
     mmCtx.globalAlpha = 0.9;
     mmCtx.drawImage(mmImg, mapX - sourceW * 0.5, mapY - sourceH * 0.5, sourceW, sourceH, -cover * 0.5, -cover * 0.5, cover, cover);
+    // Same rotated map space and scale as the road image. Draw self last.
+    if (peers?.length) {
+      mmCtx.globalAlpha = 1;
+      mmCtx.fillStyle = "#2894ff";
+      mmCtx.strokeStyle = "#09192b";
+      mmCtx.lineWidth = 2;
+      for (let i = 0; i < peers.length; i += 8) {
+        const x = (peers[i] - px) * scale;
+        const y = (peers[i + 2] - pz) * scale;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const [dx, dy] = markerOffset(x, y, 18);
+        mmCtx.save();
+        mmCtx.translate(x + dx, y + dy);
+        mmCtx.rotate(Math.PI - peers[i + 3]);
+        mmCtx.beginPath();
+        mmCtx.moveTo(0, -9);
+        mmCtx.lineTo(-6, 7);
+        mmCtx.lineTo(0, 4);
+        mmCtx.lineTo(6, 7);
+        mmCtx.closePath();
+        mmCtx.fill();
+        mmCtx.stroke();
+        mmCtx.restore();
+      }
+    }
     mmCtx.restore();
     mmCtx.save();
     mmCtx.translate(cx, cy);
@@ -244,7 +352,7 @@ async function main() {
     mmCtx.restore();
   };
 
-  if (loadingLabel) loadingLabel.textContent = "SRP haritası, R35 ve trafik hazırlanıyor";
+  if (loadingLabel) loadingLabel.textContent = "Araç ve trafik hazırlanıyor…";
   const [carInfo, driverInfo, trafficInfo] = await Promise.all([
     loadR35Car(import.meta.env.DEV && new URLSearchParams(location.search).has("rec") ? recordEngine(engine, "car") : engine, { skinId: prefs.skin }),
     loadR35Driver(import.meta.env.DEV && new URLSearchParams(location.search).has("rec") ? recordEngine(engine, "driver") : engine),
@@ -291,14 +399,34 @@ async function main() {
     toastEl.textContent = text;
     toastEl.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 1600);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show", "spawn-error"), 2200);
   };
   let audioStartFn = () => {};
+  let silenceAudio = () => {};
   let settingsFrom = "menu";
+  let sessionEpoch = 0;
   const setMode = (next) => {
+    const leavingDrive = next === "menu" && (
+      mode === "playing" ||
+      mode === "paused" ||
+      (mode === "settings" && settingsFrom === "paused") ||
+      !!roomSettings?.spawned
+    );
     if (next === "playing" && mode !== "playing") { audioStartFn(); }
     mode = next;
+    if (mode !== "playing") { if (respawn.open) respawn.close(); setFullMap(false); }
     engine.clear_controls();
+    if (leavingDrive) {
+      sessionEpoch++;
+      if (mp.roomCode || mp.ws) mp.leave();
+      if (roomSettings) applyRoom(null);
+      if (multiSelected) setMpMode(false);
+      if (typeof engine.set_remote_players === "function") engine.set_remote_players(new Float32Array(0));
+      mpRemotesCleared = true;
+      while (peerMarkers.length) peerMarkers.pop().remove();
+      syncMpHud();
+      silenceAudio();
+    }
     $("menu").hidden = mode !== "menu";
     $("hud").hidden = mode === "menu";
     if ($("pause")) $("pause").hidden = mode === "menu";
@@ -316,78 +444,98 @@ async function main() {
   };
   let activeTrafficProfile = trafficInfo.profile;
   let startingSpawn = false;
-  const startGame = async () => {
-    if (startingSpawn) return;
-    if (selectedSpawnName !== activeSpawn.name) {
-      const nextSpawn = manifest.spawns.find(({ name }) => name === selectedSpawnName);
-      if (nextSpawn) {
-        startingSpawn = true;
-        startBtn.disabled = true;
-        startBtn.textContent = "Hazırlanıyor…";
-        startBtn.dataset.state = "preparing";
-        try {
-          if (map.pendingCollision) await map.pendingCollision;
-          const [nx, ny, nz] = nextSpawn.position;
-          engine.set_spawn_override(nx, ny, nz, nextSpawn.heading);
-          const tasks = [map.prepare({ x: nx, y: ny, z: nz })];
-          const nextProfile = trafficProfileForSpawn(nextSpawn.name);
-          if (nextProfile !== activeTrafficProfile) {
-            tasks.push(loadTrafficRoads(engine, nextSpawn.name).then((info) => { activeTrafficProfile = info.profile; }));
-          }
-          await Promise.all(tasks);
-          activeSpawn = nextSpawn;
-          engine.spawn_traffic(trafficState.enabled ? trafficState.count : 0);
-          engine.init_drive();
-        } catch (err) {
-          console.error(err);
-          showToast("Başlangıç noktası yüklenemedi.");
-          startingSpawn = false;
-          startBtn.disabled = false;
-          startBtn.textContent = "Oyna";
-          startBtn.dataset.state = "ready";
-          return;
-        }
-        startingSpawn = false;
-        startBtn.disabled = false;
-        startBtn.textContent = "Oyna";
-        startBtn.dataset.state = "ready";
-        setMode("playing");
-        showToast("");
-        return;
-      }
-    }
-    // Aynı başlangıç noktasında R: spawn çevresindeki çarpışma karosu yüklü değilse (yolda ilerleyince akış karoyu bıraktı)
-    // drive_init "No source road under the Shutoko spawn" ile düşer. Önce karolar yüklenir, sonra sıfırlanır.
-    // Geliştirme ?pos= varsa menü spawnı yerine onu korur (Oyna/R dev konumunu sıfırlamasın).
-    const dev = window.__devSpawn;
-    const [sx, sy, sz] = dev ? [dev.x, (dev.groundY ?? 30) + 1.2, dev.z] : activeSpawn.position;
-    const sHeading = dev && Number.isFinite(dev.heading) ? dev.heading : activeSpawn.heading;
-    if (!map.collisionReady({ x: sx, y: sy, z: sz })) {
-      startingSpawn = true;
-      startBtn.disabled = true;
-      try {
-        if (map.pendingCollision) await map.pendingCollision;
-        engine.set_spawn_override(sx, sy, sz, sHeading);
-        await map.prepare({ x: sx, y: sy, z: sz });
-      } catch (err) {
-        console.error(err);
-        showToast("Başlangıç noktası yüklenemedi.");
-        startingSpawn = false;
-        startBtn.disabled = false;
-        return;
-      }
-      startingSpawn = false;
-      startBtn.disabled = false;
-    }
-    try {
-      engine.init_drive();
-    } catch (err) {
-      console.error(err);
-      showToast("Sıfırlama başarısız: " + (err?.message ?? err));
+  const skinSelect = $("car-skin");
+  let loadedSkin = prefs.skin;
+  const startGame = async (requested) => {
+    if (startingSpawn || roomPending) return;
+    if (multiSelected && !roomSettings) {
+      $("mp-status").textContent = "Önce oda kur veya bir odaya katıl.";
       return;
     }
-    setMode("playing");
-    showToast("");
+    const room = roomSettings;
+    const epoch = sessionEpoch;
+    const skinId = skinSelect.value;
+    if (skinSelect.options.length && skinId && skinId !== loadedSkin) {
+      startingSpawn = true;
+      skinSelect.disabled = startBtn.disabled = true;
+      startBtn.dataset.state = "preparing";
+      startBtn.textContent = "Kaplama yükleniyor…";
+      try {
+        loadedSkin = null;
+        engine.clear_car();
+        window.__carInfo = await loadR35Car(engine, { skinId });
+        loadedSkin = skinId;
+      } catch (err) {
+        console.error(err);
+        showToast("Kaplama yüklenemedi. Tekrar dene.");
+        return;
+      } finally {
+        startingSpawn = false;
+        startBtn.dataset.state = "ready";
+        startBtn.textContent = "Oyna";
+        syncRoomControls();
+      }
+      if (mode !== "menu" && mode !== "paused") return;
+    }
+    if (epoch !== sessionEpoch || room !== roomSettings) return;
+    const targetName = room && typeof requested === "string" ? requested : room?.spawn ?? selectedSpawnName;
+    const reserved = room?.spots.get(targetName);
+    const target = manifest.spawns.find(s => s.name === targetName);
+    if (!target) return;
+    const dev = !room && target === spawn && window.__devSpawn;
+    const origin = dev ? [dev.x, (dev.groundY ?? 30) + 1.2, dev.z] : target.position;
+    const heading = dev && Number.isFinite(dev.heading) ? dev.heading : target.heading;
+    const [x, y, z] = reserved ?? origin;
+    startingSpawn = true;
+    startBtn.disabled = true;
+    if (room) syncRoomControls();
+    startBtn.textContent = "Hazırlanıyor…";
+    startBtn.dataset.state = "preparing";
+    try {
+      if (map.pendingCollision) await map.pendingCollision;
+      if (target !== activeSpawn || !map.collisionReady({ x, y, z })) await map.prepare({ x, y, z });
+      if (epoch !== sessionEpoch || room !== roomSettings) return;
+      const profile = trafficProfileForSpawn(target.name);
+      if (profile !== activeTrafficProfile) {
+        activeTrafficProfile = (await loadTrafficRoads(engine, target.name)).profile;
+      }
+      if (epoch !== sessionEpoch || room !== roomSettings) return;
+      let position = origin;
+      if (room) {
+        const spots = reserved ? [reserved] : roomSpots(engine, target);
+        if (!spots.length) throw new Error("Güvenli başlangıç yeri bulunamadı.");
+        position = await mp.requestSpawn(spots, targetName);
+        if (epoch !== sessionEpoch || room !== roomSettings) return;
+        if (!position) throw new Error(reserved ? "Başlangıç yerin dolu. Biraz sonra tekrar dene." : "Boş başlangıç yeri yok.");
+        if (!spots.some(s => s.every((v, i) => v === position[i]))) throw new Error("Başlangıç yeri doğrulanamadı.");
+        room.spots.set(targetName, position);
+      }
+      engine.set_spawn_override(...position, heading);
+      if (target !== activeSpawn) engine.spawn_traffic(!room && trafficState.enabled ? trafficState.count : 0);
+      engine.init_drive();
+      activeSpawn = target;
+      if (room) {
+        room.spawned = true;
+        if (respawn.open) respawn.close();
+        setFullMap(false);
+      }
+      setMode("playing");
+      showToast("");
+    } catch (err) {
+      if (epoch !== sessionEpoch || room !== roomSettings) return;
+      const message = err?.message ?? String(err);
+      if (respawn.open) $("respawn-status").textContent = message;
+      else if (room && mode === "menu") roomStatus.textContent = message;
+      else {
+        toastEl.classList.add("spawn-error");
+        showToast(message);
+      }
+    } finally {
+      startingSpawn = false;
+      startBtn.textContent = "Oyna";
+      startBtn.dataset.state = "ready";
+      syncRoomControls();
+    }
   };
   const pauseGame = () => { if (mode === "playing") setMode("paused"); };
   const resumeGame = () => { if (mode === "paused") setMode("playing"); };
@@ -401,34 +549,45 @@ async function main() {
   $("pause-settings").addEventListener("click", openSettings);
   $("settings-done").addEventListener("click", closeSettings);
   $("resume").addEventListener("click", resumeGame);
-  $("restart").addEventListener("click", startGame);
+  const requestRestart = () => roomSettings ? openRespawn() : startGame();
+  $("restart").addEventListener("click", requestRestart);
   $("quit").addEventListener("click", () => { setMode("menu"); });
   $("brand")?.addEventListener("click", (e) => { e.preventDefault(); if (mode !== "menu") setMode("menu"); });
   $("pause")?.addEventListener("click", pauseGame);
-  $("sound")?.addEventListener("click", () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM" })));
 
-  // Kaplama ve başlangıç noktası seçimleri (değişince sayfa yeniden yüklenir: araç/harita baştan kurulur)
+  // Menüde yalnız önizlemeyi değiştir. Aracı son seçimle sürüşe girerken kur.
   fetch("/cars/bkxhm-nissan-gtr-21-rb-kit/skins.json").then((r) => r.json()).then((d) => {
     const sel = $("car-skin");
-    sel.innerHTML = d.skins.map((k) => `<option value="${k.id}">${k.name}</option>`).join("");
+    sel.replaceChildren(...d.skins.map((k) => new Option(k.name, k.id)));
     sel.value = prefs.skin && d.skins.some((k) => k.id === prefs.skin) ? prefs.skin : d.default;
     const carImg = document.querySelector(".garage-car img");
     const carPreview = carImg?.getAttribute("src");
-    const syncPreview = () => { if (carImg) carImg.src = d.skins.find((k) => k.id === sel.value)?.preview || carPreview; };
+    loadedSkin = sel.value;
+    const previews = new Map(d.skins.map(k => [k.id, k.preview || carPreview]));
+    const syncPreview = () => {
+      const src = previews.get(sel.value);
+      if (carImg && src && carImg.getAttribute("src") !== src) carImg.src = src;
+    };
     syncPreview();
-    sel.addEventListener("change", syncPreview);
-    $("garage-skin-row").hidden = false;
-    sel.addEventListener("change", async () => {
+    sel.addEventListener("input", syncPreview);
+    sel.addEventListener("change", () => {
+      syncPreview();
       try { localStorage.setItem("nightdrive-car-skin:bkxhm-nissan-gtr-21-rb-kit", sel.value); } catch {}
-      sel.disabled = true;
-      $("start").disabled = true;
-      try {
-        engine.clear_car();
-        window.__carInfo = await loadR35Car(engine, { skinId: sel.value });
-      } catch (err) { console.error(err); }
-      sel.disabled = false;
-      $("start").disabled = false;
     });
+    $("garage-skin-row").hidden = false;
+    // Liste açıldığında yakın seçeneklerin küçük resimlerini hazırla.
+    const warmNeighbors = () => {
+      if (navigator.connection?.saveData) return;
+      for (const offset of [-1, 1, 2]) {
+        const src = d.skins[sel.selectedIndex + offset]?.preview;
+        if (!src) continue;
+        const image = new Image();
+        image.fetchPriority = "low";
+        image.src = src;
+      }
+    };
+    sel.addEventListener("focus", warmNeighbors);
+    sel.addEventListener("change", warmNeighbors);
   }).catch(() => {});
   {
     // Referans SPAWN_LABELS ve spawnList (aynı konumdaki tekrarlar elenir)
@@ -444,10 +603,67 @@ async function main() {
       if (!seen.has(key)) { seen.add(key); list.push(k); }
     }
     const sel = $("spawn-point");
-    sel.innerHTML = list.map((k) => `<option value="${k.name}">${labels[k.name] ?? k.name}</option>`).join("");
+    sel.replaceChildren(...list.map((k) => new Option(labels[k.name] ?? k.name, k.name)));
     sel.value = list.some((k) => k.name === spawn.name) ? spawn.name : list[0].name;
+    // main_layout and Tatsumi PA share the same map pixel and display name.
+    const unique = list.filter((s, i) => list.findIndex(t => labels[t.name] === labels[s.name]) === i);
+    const anchor = manifest.anchor ?? [0, 0, 0];
+    for (const point of unique) {
+      const label = labels[point.name] ?? point.name;
+      const marker = document.createElement("div");
+      marker.className = "spawn-pin";
+      marker.dataset.label = label.replace(" (kuzey)", " K").replace(" (güney)", " G");
+      marker.dataset.point = label;
+      marker.style.left = 100 * (point.position[0] + anchor[0] + mmCfg.X_OFFSET) / (mmCfg.SCALE_FACTOR * mmCfg.sourceWidth) + "%";
+      marker.style.top = 100 * (point.position[2] + anchor[2] + mmCfg.Z_OFFSET) / (mmCfg.SCALE_FACTOR * mmCfg.sourceHeight) + "%";
+      if (label === "Shibaura PA" || label.includes("kuzey")) marker.classList.add("left");
+      if (label === "Tatsumi PA") marker.classList.add("above");
+      fullMap.append(marker);
+    }
+    const highlight = () => {
+      for (const pin of fullMap.querySelectorAll(".spawn-pin")) {
+        pin.classList.toggle("selected", pin.dataset.point === labels[destination.value]);
+      }
+    };
+    destination.addEventListener("change", highlight);
+    openRespawn = () => {
+      if (!roomSettings?.spawned || startingSpawn || respawn.open) return;
+      clearInput();
+      destination.replaceChildren(...unique.map(point => {
+        const name = labels[point.name] === labels[roomSettings.spawn] ? roomSettings.spawn : point.name;
+        return new Option(labels[name] ?? name, name);
+      }));
+      destination.value = roomSettings.spawn;
+      highlight();
+      $("respawn-status").textContent = "";
+      setFullMap(true);
+      if (mode === "paused") $("pause-panel").hidden = true;
+      respawn.showModal();
+    };
+    respawn.addEventListener("cancel", e => { if (startingSpawn) e.preventDefault(); });
+    respawn.addEventListener("close", () => {
+      if (mode === "paused") {
+        $("pause-panel").hidden = false;
+        $("restart").focus();
+      }
+      setFullMap(false);
+      fullMap.querySelector(".selected")?.classList.remove("selected");
+    });
+    $("respawn-cancel").onclick = () => respawn.close();
+    respawn.querySelector("form").onsubmit = async e => {
+      e.preventDefault();
+      if (startingSpawn) return;
+      $("respawn-status").textContent = "Hazırlanıyor…";
+      await startGame(destination.value);
+    };
     $("garage-spawn-row").hidden = list.length < 2;
     sel.addEventListener("change", () => {
+      if (roomSettings || roomPending) {
+        if (roomSettings?.guest && !roomSettings.spawned && !startingSpawn) roomSettings.spawn = sel.value;
+        else sel.value = roomSettings?.spawn ?? selectedSpawnName;
+        return;
+      }
+      if (multiSelected) return;
       selectedSpawnName = sel.value;
       try { localStorage.setItem("shutoko.spawn", selectedSpawnName); } catch {}
       const u = new URL(location.href);
@@ -543,8 +759,7 @@ async function main() {
   let cameraSettings = normalizeCameraSettings(prefs.camera);
   const applyCamera = () => {
     const c = cameraSettings;
-    // Rust taban pitch'ini (-1.9°) ayrıca ekler; referans değeri bunu içerir
-    engine.set_camera_settings(c.fov, c.x, c.y, -c.forward, c.pitch + 1.9, true);
+    engine.set_camera_settings(c.fov, c.x, c.y, -c.forward, c.pitch, true);
     engine.set_camera_yaw(c.yaw);
   };
   applyCamera();
@@ -565,8 +780,8 @@ async function main() {
   });
 
   // Saat ve hava (referans ui/environment-panel.js: tüm Pure LCS + CSP WeatherFX seçenekleri canlı bağlı)
-  const envSettings = { ...general(), timeOfDay: STARTUP_TIME_OF_DAY, weather: "Clear" };
-  mountEnvironmentPanel({
+  const envSettings = { ...general(), timeOfDay: STARTUP_TIME_OF_DAY, weather: "BrokenClouds" };
+  const { setTimeOfDay, setWeather } = mountEnvironmentPanel({
     timeInput: $("environment-time"),
     timeValue: $("environment-time-value"),
     period: $("environment-period"),
@@ -596,20 +811,217 @@ async function main() {
 
   // Trafik (referans traffic-planner.js; Rust motoruna adaptör)
   const trafficState = { enabled: true, count: 32, speedScale: 1, aggression: 0.5 };
-  const pushTraffic = () => engine.configure_traffic(trafficState.enabled, trafficState.count, trafficState.speedScale, trafficState.aggression);
+  const pushTraffic = () => engine.configure_traffic(!roomSettings && trafficState.enabled, trafficState.count, trafficState.speedScale, trafficState.aggression);
   const trafficAdapter = {
     running: true, status: trafficInfo.error ? "error" : "ready", error: trafficInfo.error || "",
     set enabled(v) { trafficState.enabled = v; pushTraffic(); }, get enabled() { return trafficState.enabled; },
     set count(v) { trafficState.count = v; pushTraffic(); }, get count() { return trafficState.count; },
     set speedScale(v) { trafficState.speedScale = v; pushTraffic(); }, get speedScale() { return trafficState.speedScale; },
     set aggression(v) { trafficState.aggression = v; pushTraffic(); }, get aggression() { return trafficState.aggression; },
-    set closedLanes(_) {}, prepare() {}, reset() { engine.reseed_traffic(); },
+    set closedLanes(list) {
+      const values = list instanceof Set ? [...list] : Array.from(list ?? []);
+      const ids = values.map((v) => Number(v)).filter((v) => Number.isInteger(v) && v >= 0);
+      if (typeof engine.set_traffic_closed_lanes === "function") engine.set_traffic_closed_lanes(Uint32Array.from(ids));
+    }, prepare() {}, reset() { engine.reseed_traffic(); },
   };
-  mountTrafficPlanner({
+  const trafficPlanner = mountTrafficPlanner({
     getTraffic: () => trafficAdapter,
     getPlayer: () => null,
     onOpen: () => { clearInput(); setAppBarVisible(true); },
     onClose: () => setAppBarVisible(true),
+  });
+
+  // ---- Çok oyunculu (multiplayer.js relay istemcisi) ----
+  const mp = new MultiplayerClient();
+  window.__mp = mp;
+  let mpRemotesCleared = true;
+  const mpWsUrl = () => {
+    const isLocal = location.hostname === "127.0.0.1" || location.hostname === "localhost";
+    const override = isLocal ? new URLSearchParams(location.search).get("ws") : null;
+    if (override && /^wss?:\/\//.test(override)) return override;
+    return import.meta.env.VITE_WS_URL || (isLocal ? "ws://127.0.0.1:8782" : "");
+  };
+  const mpNameInput = $("mp-name");
+  const mpCodeInput = $("mp-code");
+  const mpLeaveBtn = $("mp-leave");
+  try {
+    const savedMpName = sanitizePlayerName(localStorage.getItem("nightdrive-mp-name") ?? "");
+    if ([...savedMpName].length >= 2 && mpNameInput) mpNameInput.value = savedMpName;
+  } catch {}
+  let lastMpHudText = null, lastMpHudHidden = null;
+  const syncMpHud = (st) => {
+    const hud = $("mp-hud");
+    if (!hud) return;
+    const s = st ?? mp.status();
+    const text = s.roomCode ? `ODA ${s.roomCode} · ${s.peerCount} oyuncu · ${s.rttMs} ms` : "";
+    const hidden = !(s.roomCode && mode === "playing");
+    if (text !== lastMpHudText) { hud.textContent = lastMpHudText = text; }
+    if (hidden !== lastMpHudHidden) { hud.hidden = lastMpHudHidden = hidden; }
+  };
+  const spawnSelect = $("spawn-point");
+  const roomStatus = $("mp-status");
+  const DEFAULT_MP_HINT = "Oyuncu adını girip oda kur veya kodla katıl";
+  const setMpStatus = (text, isError = false) => {
+    if (!roomStatus) return;
+    roomStatus.textContent = text;
+    roomStatus.dataset.error = isError ? "true" : "false";
+  };
+  const syncRoomControls = () => {
+    const locked = !!roomSettings || roomPending || startingSpawn;
+    spawnSelect.disabled = roomPending || startingSpawn || (!!roomSettings && (!roomSettings.guest || roomSettings.spawned));
+    skinSelect.disabled = startingSpawn || roomPending;
+    destination.disabled = $("respawn-cancel").disabled = $("respawn-go").disabled = startingSpawn;
+    if (mpNameInput) mpNameInput.disabled = locked;
+    $("mp-create").disabled = $("mp-join").disabled = mpCodeInput.disabled = locked;
+    if (mpLeaveBtn) {
+      mpLeaveBtn.hidden = !roomSettings;
+      mpLeaveBtn.disabled = startingSpawn || roomPending;
+    }
+    $("mp-mode-single").disabled = startingSpawn;
+    $("mp-mode-multi").disabled = startingSpawn;
+    startBtn.disabled = startingSpawn || roomPending || (multiSelected && !roomSettings);
+    for (const button of document.querySelectorAll("#traffic-app-toggle, #environment-app-toggle, [data-pure-open='PurePlanner']")) {
+      button.disabled = !!roomSettings;
+    }
+  };
+  const applyRoom = (settings) => {
+    roomSettings = settings;
+    fullMap.classList.toggle("in-room", !!settings);
+    $("pause-panel").classList.toggle("in-room", !!settings);
+    if (!settings && respawn.open) respawn.close();
+    spawnSelect.value = settings?.spawn ?? selectedSpawnName;
+    if (!spawnSelect.value) spawnSelect.selectedIndex = 0;
+    syncRoomControls();
+    trafficPlanner.close();
+    pureApps?.close();
+    pushTraffic();
+    // Keep the planner's saved slots and the solo environment untouched.
+    env.setWeather(settings?.weather ?? envSettings.weather);
+    applyTime(settings?.timeOfDay ?? envSettings.timeOfDay);
+    pureApps?.refreshWorld();
+  };
+  const setMpMode = (multi) => {
+    multiSelected = multi;
+    $("mp-panel").hidden = !multi;
+    $("mp-mode-single").setAttribute("aria-pressed", String(!multi));
+    $("mp-mode-multi").setAttribute("aria-pressed", String(multi));
+    if (!multi && (mp.roomCode || mp.ws)) mp.leave();
+    if (!multi && roomSettings) applyRoom(null);
+    if (!multi && !roomSettings) spawnSelect.value = selectedSpawnName;
+    if (multi && !roomSettings && !roomPending) setMpStatus(DEFAULT_MP_HINT, false);
+    syncRoomControls();
+  };
+  mp.onRoomChange = (st) => {
+    if (!st.roomCode && roomSettings) {
+      const wasInDrive = mode !== "menu";
+      applyRoom(null);
+      if (st.disconnected && wasInDrive) {
+        setMode("menu");
+        setMpMode(true);
+        setMpStatus("Oda bağlantısı kesildi.", true);
+        return;
+      }
+      setMpStatus(st.disconnected ? "Oda bağlantısı kesildi." : DEFAULT_MP_HINT, !!st.disconnected);
+      syncMpHud(st);
+      return;
+    }
+    if (st.roomCode && roomSettings && st.peerCount === roomSettings.peerCount) {
+      setMpStatus(`ODA ${st.roomCode} · ${st.peerCount} oyuncu · ${st.rttMs} ms`, false);
+      syncMpHud(st);
+      return;
+    }
+    if (roomSettings) roomSettings.peerCount = st.peerCount;
+    if (st.roomCode) setMpStatus(`ODA ${st.roomCode} · ${st.peerCount} oyuncu · ${st.rttMs} ms`, false);
+    else if (!roomPending && roomStatus?.dataset.error !== "true") setMpStatus(DEFAULT_MP_HINT, false);
+    syncMpHud(st);
+  };
+  $("mp-mode-single").addEventListener("click", () => setMpMode(false));
+  $("mp-mode-multi").addEventListener("click", () => setMpMode(true));
+  mpLeaveBtn?.addEventListener("click", () => {
+    if (startingSpawn || roomPending) return;
+    mp.leave();
+    if (roomSettings) applyRoom(null);
+    setMpStatus("Odadan ayrıldın. Yeni oda kur veya kodla katıl.", false);
+  });
+  mpNameInput?.addEventListener("input", () => {
+    if (roomStatus?.dataset.error === "true") setMpStatus(DEFAULT_MP_HINT, false);
+  });
+  mpNameInput?.addEventListener("blur", () => {
+    const cleaned = sanitizePlayerName(mpNameInput.value);
+    mpNameInput.value = cleaned;
+    try {
+      if ([...cleaned].length >= 2) localStorage.setItem("nightdrive-mp-name", cleaned);
+      else localStorage.removeItem("nightdrive-mp-name");
+    } catch {}
+  });
+  mpCodeInput?.addEventListener("input", () => {
+    const cleaned = sanitizeRoomCode(mpCodeInput.value);
+    if (mpCodeInput.value !== cleaned) mpCodeInput.value = cleaned;
+    if (roomStatus?.dataset.error === "true") setMpStatus(DEFAULT_MP_HINT, false);
+  });
+  const enterRoom = async (create) => {
+    if (roomPending || roomSettings || startingSpawn) return;
+    const name = sanitizePlayerName(mpNameInput?.value ?? "");
+    if (mpNameInput) mpNameInput.value = name;
+    if (!name) {
+      setMpStatus("Önce oyuncu adını gir.", true);
+      mpNameInput?.focus();
+      return;
+    }
+    if ([...name].length < 2) {
+      setMpStatus("Oyuncu adı en az 2 karakter olmalı.", true);
+      mpNameInput?.focus();
+      return;
+    }
+    const code = sanitizeRoomCode(mpCodeInput?.value ?? "");
+    if (mpCodeInput) mpCodeInput.value = code;
+    if (!create && code.length !== 4) {
+      setMpStatus("4 haneli oda kodunu gir.", true);
+      mpCodeInput?.focus();
+      return;
+    }
+    try { localStorage.setItem("nightdrive-mp-name", name); } catch {}
+    roomPending = true;
+    syncRoomControls();
+    setMpStatus(create ? "Oda açılıyor…" : "Odaya katılınıyor…", false);
+    try {
+      const st = create
+        ? await mp.createRoom(name, { spawn: spawnSelect.value, timeOfDay: envMinutes, weather: envSettings.weather, traffic: false }, mpWsUrl())
+        : await mp.joinRoom(code, name, mpWsUrl());
+      if (!multiSelected) { mp.leave(); return; }
+      const settings = st.settings;
+      if (!settings || !Array.from(spawnSelect.options).some(o => o.value === settings.spawn)) {
+        mp.leave();
+        throw new Error("Odanın başlangıç noktası bu sürümde yok.");
+      }
+      applyRoom({
+        guest: !create, spawned: false, spots: new Map(),
+        peerCount: st.peerCount,
+        spawn: settings.spawn,
+        timeOfDay: Number.isFinite(settings.timeOfDay) && settings.timeOfDay >= 0 && settings.timeOfDay < 1440 ? settings.timeOfDay : STARTUP_TIME_OF_DAY,
+        weather: Object.hasOwn(WEATHER_PRESETS, settings.weather) ? settings.weather : "BrokenClouds",
+      });
+    } catch (err) {
+      if (!multiSelected) return;
+      setMpStatus(err?.message ?? String(err), true);
+    } finally {
+      roomPending = false;
+      syncRoomControls();
+    }
+  };
+  $("mp-create").addEventListener("click", () => enterRoom(true));
+  $("mp-join").addEventListener("click", () => enterRoom(false));
+  mpNameInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      enterRoom(sanitizeRoomCode(mpCodeInput?.value ?? "").length !== 4);
+    }
+  });
+  mpCodeInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      enterRoom(false);
+    }
   });
 
   // Pure Config / Planner (referans modülü). Rust'ta henüz olmayan sahne özellikleri (bulut, hava, bölge ışığı) için boş adaptör.
@@ -618,6 +1030,7 @@ async function main() {
   pureApps = mountPureApps({
     host: $("pure-apps-host"),
     getScene: () => pureScene,
+    getRoomWeather: () => roomSettings?.weather,
     getTime: () => envSettings.timeOfDay,
     getTimestamp: () => {
       const [year, month, day] = simSettings.simDate.split("-").map(Number);
@@ -625,9 +1038,9 @@ async function main() {
       return new Date(year, month - 1, day, Math.floor(time / 60), time % 60, 0, 0).getTime();
     },
     getWeather: () => env.weatherName ?? "Clear",
-    setTime: (value) => { envSettings.timeOfDay = ((Math.round(value) % 1440) + 1440) % 1440; $("environment-time").value = String(envSettings.timeOfDay); $("environment-time").dispatchEvent(new Event("input")); },
-    setDate: (value) => { if (/^\d{4}-\d{2}-\d{2}$/.test(value)) simSettings.simDate = value; },
-    setWeather: (name) => { env.setWeather?.(name); pushWorld(engine, env, owner); },
+    setTime: (value) => !roomSettings && setTimeOfDay(value),
+    setDate: (value) => { if (!roomSettings && /^\d{4}-\d{2}-\d{2}$/.test(value)) simSettings.simDate = value; },
+    setWeather: (name, fromPurePlanner) => !roomSettings && setWeather(name, false, fromPurePlanner),
     setVolume: (value) => { audioVol = Math.min(1, Math.max(0, value / 100)); },
     onRender: () => {},
     onOpen: () => {
@@ -637,6 +1050,7 @@ async function main() {
       setAppBarVisible(true);
     },
   });
+  pureApps?.setWeatherOverride?.(envSettings.weather);
 
   if (import.meta.env.DEV) window.__pureApps = pureApps;
 
@@ -664,9 +1078,14 @@ async function main() {
   const damageEl = $("damage");
   const hudText = [$("gear"), $("speed")];
   const hudRings = [$("rpm-fill"), $("turbo-fill")];
+  // JS parity (ui/hud.js updateGauges): rpm >= limiter (8100) iken .near-limiter
+  // sınıfı vites + devir halkasını kırmızıya çevirir. Sınıf değişimi DOM'a yalnız değişince yazılır.
+  const hudGauge = hudText[0]?.parentElement?.parentElement ?? null;
+  let lastLimited = false;
   for (const b of document.querySelectorAll("[data-control]")) {
     b.addEventListener("pointerdown", (e) => {
       e.preventDefault();
+      if (mode !== "playing" || respawn.open) return;
       b.setPointerCapture(e.pointerId);
       engine.control_event(b.dataset.control, true);
     });
@@ -683,7 +1102,7 @@ async function main() {
       loading: $("loading"),
     },
     isLoading: () => $("loading")?.hidden !== false,
-    start: () => startGame(),
+    start: () => mode === "paused" ? requestRestart() : startGame(),
     resume: () => resumeGame(),
     closeSettings: () => closeSettings(),
   });
@@ -706,7 +1125,6 @@ async function main() {
   let lastAudioGear = null;
   if (import.meta.env.DEV) window.__fmod = fmod;
   let audioVol = Number.isFinite(prefs.general.volume) ? prefs.general.volume / 100 : 0.6;
-  let audioMuted = false;
   let audioStarted = false;
   let audioReady = false;
   const startAudioOnce = async () => {
@@ -723,6 +1141,20 @@ async function main() {
     }
   };
   audioStartFn = startAudioOnce;
+  silenceAudio = () => {
+    if (fmod.ready && fmod.audioEnabled) {
+      fmod.root?.setVolume(0);
+      if (!fmod.suspended) {
+        fmod.root?.setPaused(true);
+        if (fmod.bufferedOutput) fmod.outputNode?.port?.postMessage({ type: "reset" });
+        fmod.studio?.update();
+        fmod.ctx?.suspend();
+        fmod.suspended = true;
+      }
+    }
+    cabinAudio?.update?.({ volume: 0, muted: true, playing: false, hidden: true }, 0);
+    contactAudio?.update?.(null, null, 0);
+  };
   window.addEventListener("pointerdown", startAudioOnce, { once: true });
   window.addEventListener("keydown", startAudioOnce, { once: true });
   const setVolume = (percent) => {
@@ -765,6 +1197,13 @@ async function main() {
   let lastPioneerMs = 0;
   const controlKeys = ["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "KeyQ", "KeyE", "KeyT", "Tab"];
   window.addEventListener("keydown", async (e) => {
+    if (respawn.open) {
+      if (e.code === "Enter" && e.target === destination && !startingSpawn) {
+        e.preventDefault();
+        respawn.querySelector("form").requestSubmit();
+      }
+      return;
+    }
     // Yazı alanlarında tuşlar yazıya aittir; kaydırıcı/onay kutusu/seçim kutusu odakta kalsa bile oyun tuşları (R dahil) çalışır.
     const typing = e.target instanceof HTMLTextAreaElement
       || (e.target instanceof HTMLInputElement && !["range", "checkbox", "radio", "button", "color"].includes(e.target.type));
@@ -776,6 +1215,7 @@ async function main() {
         && !["Escape", "KeyP"].includes(e.code)) e.target.blur();
     if (e.code === "Escape" || e.code === "KeyP") {
       e.preventDefault();
+      if (!fullMap.hidden) { setFullMap(false); return; }
       if (mode === "playing") {
         const anyOpen = appBarVisible
           || [...document.querySelectorAll(".mini-app,.camera-app")].some((el) => !el.hidden)
@@ -788,11 +1228,9 @@ async function main() {
       else if (mode === "settings") closeSettings();
       return;
     }
-    if (e.code === "KeyM") {
-      audioMuted = !audioMuted;
-      const sb = $("sound");
-      if (sb) { sb.classList.toggle("muted", audioMuted); sb.setAttribute("aria-label", audioMuted ? "Sesi aç" : "Sesi kapat"); }
-      showToast(audioMuted ? "SES KAPALI" : "SES AÇIK");
+    if (e.code === "KeyM" && mode === "playing" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (!e.repeat && mmImg) setFullMap(fullMap.hidden);
       return;
     }
     if (e.code === "KeyF") {
@@ -809,7 +1247,10 @@ async function main() {
     if (controlKeys.includes(e.code)) e.preventDefault();
     if (e.repeat) return;
     engine.control_event(e.code, true);
-    if (e.code === "KeyR") { startGame(); return; }
+    if (e.code === "KeyR") {
+      requestRestart();
+      return;
+    }
     if (e.code === "KeyC" || e.code === "Tab" || e.code === "F2") {
       e.preventDefault();
       changeView(e.code === "F2");
@@ -896,14 +1337,29 @@ async function main() {
     };
   };
 
+  let respawnDirection = 0;
   function browserFrame(now, dtSec, fps, rate) {
     rafRate = rate;
     const pad = gamepad.poll(!document.hidden && document.hasFocus?.() !== false, gamepadTuning.values.steeringDeadzone);
     // drive-physics.js: boşta kol klavyeyi kesmez (pad.drive null → klavye yolu).
-    const padDrive = pad?.drive ?? null;
+    const padDrive = mode === "playing" && !respawn.open ? pad?.drive : null;
     const gpSteerFiltered = shapeGamepadSteering((padDrive ?? { steer: 0 }).steer,
       gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma);
-    if (mode !== "playing") {
+    const choosingSpawn = respawn.open;
+    if (choosingSpawn) {
+      const direction = Math.sign(pad?.menuY || pad?.menuX || 0);
+      if (!startingSpawn) {
+        if (pad?.back || pad?.pause) respawn.close();
+        else if (pad?.confirm) respawn.querySelector("form").requestSubmit();
+        else if (direction && direction !== respawnDirection) {
+          const n = destination.options.length;
+          destination.selectedIndex = (destination.selectedIndex + direction + n) % n;
+          destination.dispatchEvent(new Event("change"));
+        }
+      }
+      respawnDirection = direction;
+    } else if (mode !== "playing") {
+      respawnDirection = 0;
       gamepadTuning.close();
       if (pad) gamepadMenu.handle(pad, now / 1000);
     } else {
@@ -918,6 +1374,12 @@ async function main() {
     engine.read_pose(pose);
     const [x, y, z, heading, speed] = pose;
     const position = { x, y, z };
+    if (scriptNeck && dtSec > 0) {
+      const road = camMode === 0 && speed > 1 ? roadView?.ahead(position, heading, roadSegment) : null;
+      roadSegment = road?.segment;
+      if (road) engine.set_neck_road(road.distance, road.forward, road.side, ...road.direction);
+      else engine.set_neck_road(-1, 0, 0, 0, 0, 0);
+    }
     if (!startingSpawn) {
       // Her kare: biten indirmeleri motora yükle. 100 ms'de bir: yeni karo/çarpışma kararı.
       const decide = now - lastStream >= 100;
@@ -946,14 +1408,14 @@ async function main() {
       pioneerMusic.update();
       updatePioneerScreen(engine, pioneerMusic.canvas);
     }
-    const collisionReady = mode === "playing" && map.collisionReady(position);
+
     let gpHorn = false;
-    if (pad) {
+    if (pad && !choosingSpawn) {
       if (pad.pause) {
         if (mode === "playing") pauseGame();
         else if (mode === "paused") resumeGame();
       }
-      if (mode === "playing") {
+      if (mode === "playing" && !respawn.open) {
         if (pad.tuning) gamepadTuning.toggle();
         if (gamepadTuning.isOpen) {
           gamepadTuning.navigate(pad, now / 1000);
@@ -984,8 +1446,12 @@ async function main() {
         gamepadTuning.update(drive, { steer: gpSteerFiltered, speed });
       }
     }
-    engine.step_frame(dtSec, mode === "playing", collisionReady, !!padDrive, !!pad?.handbrake,
-      pad?.shift || 0, padDrive?.throttle ?? 0, padDrive?.brake ?? 0, gpSteerFiltered,
+    // Multiplayer menus release controls, but physics and audio share the live room clock until exiting to main menu.
+    const driving = mode === "playing" && !respawn.open;
+    const simRunning = mode !== "menu" && (driving || !!roomSettings?.spawned);
+    const collisionReady = simRunning && map.collisionReady(position);
+    engine.step_frame(dtSec, simRunning, collisionReady, driving && !!padDrive, driving && !!pad?.handbrake,
+      driving ? pad?.shift || 0 : 0, padDrive?.throttle ?? 0, padDrive?.brake ?? 0, gpSteerFiltered,
       gamepadTuning.values.steeringSpeed, gamepadTuning.values.steeringFilter, gamepadTuning.values.speedSensitivity);
 
     engine.read_frame(frameData);
@@ -1005,6 +1471,20 @@ async function main() {
       wheel.locked = frameData[base + 4] > 0.5;
       wheel.ndSlip = frameData[base + 5];
     }
+    // Çok oyunculu: konum yayınla + uzak oyuncuları Rust'a ver (multiplayer.js 90 ms enterpolasyon).
+    // tPost.pos = frameData[0..3) (read_frame konumu), heading/speed/brake üstte telemetriden gelir.
+    let remotePlayers;
+    if (mp.roomCode && mode !== "menu") {
+      if (roomSettings?.spawned && !startingSpawn) mp.sendPose(performance.now(), tPost.pos[0], tPost.pos[1], tPost.pos[2],
+        tPost.heading ?? 0, tPost.speed ?? 0, tPost.brake ?? 0);
+      remotePlayers = mp.sampleRemoteArray(performance.now());
+      if (typeof engine.set_remote_players === "function") engine.set_remote_players(remotePlayers);
+      mpRemotesCleared = false;
+    } else if (!mpRemotesCleared) {
+      if (typeof engine.set_remote_players === "function") engine.set_remote_players(new Float32Array(0));
+      mpRemotesCleared = true;
+    }
+    syncMpHud();
     // scene.js: CarLightmap (yağmurda araç altı sıçrayan ışık): bake, anahtar ve doku yüklemesi Rust'ta (src/car_lightmap.rs)
     env.rs.update_car_lightmap(engine, dtSec, Number.isFinite(tPost.heading) ? tPost.heading : 0);
     if (audioReady) {
@@ -1040,13 +1520,13 @@ async function main() {
         };
       fmod.update(
         pFrame,
-        true, audioVol * soundMaster, audioMuted || mode !== "playing",
+        true, audioVol * soundMaster, !simRunning,
         spatial,
         rainAud,
         roadAudio
       );
       // audio.js DriveAudio.update: geri tepme ve vites sesleri (kenar tetikleri)
-      if (mode === "playing") {
+      if (simRunning) {
         if (pFrame.car.backfire > 0 && !(lastAudioBackfire > 0)) fmod.play("backfire", pFrame);
         if (lastAudioGear !== null && tPost.gear !== lastAudioGear && tPost.shiftAnimating) fmod.play("gear", pFrame, { down: tPost.gear < lastAudioGear });
       }
@@ -1054,8 +1534,8 @@ async function main() {
       lastAudioGear = tPost.gear;
       cabinAudio?.update?.({
         volume: audioVol * soundMaster,
-        muted: audioMuted,
-        playing: mode === "playing",
+        muted: false,
+        playing: simRunning,
         hidden: document.hidden,
         wipers: wiperMode || (rainAud.rain > 0.08 ? 1 : 0),
         phase: wiperPhase,
@@ -1065,7 +1545,7 @@ async function main() {
       }, dtSec);
       if (contactAudio) {
         // road-audio.js ContactAudio.update: physics çekirdeği takeAudioFrame (temas + lastik tutuşu)
-        contactAudio.update(roadAudio.contacts, spatial, (audioMuted || mode !== "playing") ? 0 : audioVol * soundMaster);
+        contactAudio.update(roadAudio.contacts, spatial, simRunning ? audioVol * soundMaster : 0);
       }
     }
     {
@@ -1081,8 +1561,14 @@ async function main() {
         if (changed & (1 << (9 + i))) hudRings[i]?.setAttribute("stroke-dasharray", engine.instrument_text(9 + i));
       }
       if (damageEl && (changed & (1 << 11))) damageEl.style.opacity = engine.instrument_text(11);
+      // JS parity (ui/hud.js): devir kesiciye girince vites + devir halkası kırmızı.
+      // tPost.rpm telemetriden gelir; eşik JS ile aynı (r35-spec limiter 8100).
+      if (hudGauge) {
+        const limited = (tPost.rpm ?? 0) >= 8100;
+        if (limited !== lastLimited) hudGauge.classList.toggle("near-limiter", lastLimited = limited);
+      }
       if (changed & (1 << 12)) {
-        drawMinimap(tPost.pos[0], tPost.pos[2], tPost.heading || 0);
+        drawMinimap(tPost.pos[0], tPost.pos[2], tPost.heading || 0, remotePlayers);
       }
       if (fps > 0) {
         $("perf-target").textContent = `rAF ${rafRate} · hedef ${fpsLimit || "∞"}`;

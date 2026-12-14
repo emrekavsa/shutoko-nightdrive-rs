@@ -83,7 +83,7 @@ impl CarBuild {
 
 impl CarSink for Engine {
     fn add_car_material(&mut self, json: &str) { let _ = Engine::add_car_material(self, json); }
-    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, v: &[u8], i: &[u8]) { Engine::add_car_mesh(self, material_id, part_group, v, i) }
+    fn add_car_mesh(&mut self, material_id: u32, part_group: u8, v: &[u8], i: &[u8], cockpit_hidden: bool) { Engine::add_car_mesh(self, material_id, part_group, v, i, cockpit_hidden) }
     fn set_paddle_clip(&mut self, slot: usize, json: &str) { let _ = Engine::set_paddle_clip(self, slot, json); }
     fn set_wiper_clip(&mut self, side: usize, json: &str) { let _ = Engine::set_wiper_clip(self, side, json); }
     fn set_wheel_node(&mut self, idx: usize, parent: &[f32], world: &[f32]) { Engine::set_wheel_node(self, idx, parent, world) }
@@ -113,6 +113,12 @@ impl Engine {
         let skin = select_skin(&assets.skins, skin_id.as_deref());
         let inputs = CarInputs { glass_ext: &assets.glass_ext, glass_pbr: &assets.glass_pbr, kn5: &assets.kn5, animations: &assets.animations, skin };
         let r = car_loader::load_car(self, &inputs, parsed.parsed.take().ok_or_else(|| JsValue::from_str("R35 GLB zaten kuruldu"))?).map_err(|e| JsValue::from_str(&e))?;
+        // Altı pane render için korunur + tüketici tamponlarına yüklenir
+        // (saf veri; çizim `GLASS_WATER_LIVE` arkasında kalır).
+        self.glass_rain_panes = r.glass_panes.clone();
+        self.upload_glass_panes();
+        // Silecek lastik uçları üretim izdüşümü için korunur (GPU'ya dokunmaz).
+        self.wiper_blades = r.wiper_blades.clone();
         let meta = json!({
             "meshes": r.meshes, "drawBatches": r.draw_batches, "textures": r.textures,
             "needsHalo": r.needs_halo, "navTexture": r.nav_texture, "overrides": r.skin_overrides,

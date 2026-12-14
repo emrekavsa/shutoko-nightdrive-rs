@@ -1,6 +1,8 @@
 //! Sürücü yükleyici Rust portu ↔ JS yükleyicinin motora yaptığı çağrılar.
 #[path = "../src/meshopt.rs"]
 mod meshopt;
+#[path = "../src/glass_rain.rs"]
+mod glass_rain;
 #[path = "../src/car_loader.rs"]
 mod car_loader;
 #[path = "../src/driver_loader.rs"]

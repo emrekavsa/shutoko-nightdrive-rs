@@ -2,7 +2,7 @@
 //! motoru değiştiren her şey (doku yükleme, karo ekleme, çarpışma yayımlama) kare başına `update`/`pump` içinde
 //! eşzamanlı yapılır. Böylece `Engine` hiçbir `await` boyunca ödünç tutulmaz.
 use crate::map_tiles::{parse_map_tile, restore_tile_positions, tile_block, tile_stride, TileIndex, TileRef};
-use crate::{meshopt, Engine};
+use crate::{acoustics, meshopt, Engine};
 use serde::Deserialize;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -122,6 +122,156 @@ fn texture_key(path: &str, srgb: bool) -> String {
     format!("{path}|{}", if srgb { "srgb" } else { "linear" })
 }
 
+/// shutoko-map.js `buildTunnelPortals` birebir: tünel akustik kutularından portal çiftleri.
+/// Dünya eksenleri `inverseRotation` satırlarıdır (birim).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TunnelPortal {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub nx: f64,
+    pub nz: f64,
+    pub half_len: f64,
+    pub half_w: f64,
+    pub half_h: f64,
+}
+
+pub fn tunnel_portals_from_zones(zones: &[acoustics::Zone]) -> Vec<TunnelPortal> {
+    let mut portals = Vec::new();
+    for zone in zones {
+        if acoustics::profile(zone).kind != acoustics::Kind::Tunnel {
+            continue;
+        }
+        let r = &zone.inverse_rotation;
+        let c = &zone.center;
+        let h = &zone.half_size;
+        let axes = [[r[0], r[1], r[2]], [r[3], r[4], r[5]], [r[6], r[7], r[8]]];
+        let mut vertical = 0usize;
+        for i in 1..3 {
+            if axes[i][1].abs() > axes[vertical][1].abs() {
+                vertical = i;
+            }
+        }
+        let horiz: Vec<usize> = (0..3).filter(|i| *i != vertical).collect();
+        let (li, wi) = if 2.0 * h[horiz[0]] >= 2.0 * h[horiz[1]] {
+            (horiz[0], horiz[1])
+        } else {
+            (horiz[1], horiz[0])
+        };
+        let (nx, nz) = (axes[li][0], axes[li][2]);
+        let nl = nx.hypot(nz);
+        // Negatif/bozuk kutularda fail-open: kutu atlanır.
+        if !(nl > 0.5) || !(h[li] > 0.0) || !(h[wi] > 0.0) {
+            continue;
+        }
+        portals.push(TunnelPortal {
+            x: c[0],
+            y: c[1],
+            z: c[2],
+            nx: nx / nl,
+            nz: nz / nl,
+            half_len: h[li],
+            half_w: h[wi],
+            half_h: h[vertical],
+        });
+    }
+    portals
+}
+
+/// shutoko-map.js `isOccluded` birebir: tünel arkasında kalan uzak karoları eleyen muhafazakâr test.
+/// Yalnız 150 m dışı yükleme adaylarına uygulanır; şüphede fail-open (false).
+/// `player_y` bilinmiyorsa (`None`) fail-open: yükseklik olmadan yanlış eleme yapılmaz.
+/// Canlı akış telemetriden gerçek `y` verir (`Some`); `None` yalnız test/köprü yoludur.
+pub fn tile_occluded(
+    bounds: [f64; 6],
+    player_x: f64,
+    player_y: Option<f64>,
+    player_z: f64,
+    portals: &[TunnelPortal],
+) -> bool {
+    if portals.is_empty() {
+        return false;
+    }
+    let (cx, cy, cz) = ((bounds[0] + bounds[3]) / 2.0, (bounds[1] + bounds[4]) / 2.0, (bounds[2] + bounds[5]) / 2.0);
+    let (dx, dz) = (cx - player_x, cz - player_z);
+    if dx * dx + dz * dz < 150.0 * 150.0 {
+        return false;
+    }
+    let radius = (bounds[3] - bounds[0])
+        .hypot(bounds[4] - bounds[1])
+        .hypot(bounds[5] - bounds[2])
+        / 2.0;
+    for pt in portals {
+        let s = (player_x - pt.x) * pt.nx + (player_z - pt.z) * pt.nz;
+        if s.abs() <= pt.half_len {
+            continue;
+        }
+        let t = (cx - pt.x) * pt.nx + (cz - pt.z) * pt.nz;
+        if (t < 0.0) == (s < 0.0) || t.abs() - radius <= pt.half_len {
+            continue;
+        }
+        let lx = (cx - pt.x) - t * pt.nx;
+        let lz = (cz - pt.z) - t * pt.nz;
+        if lx * lx + lz * lz > (pt.half_w + radius) * (pt.half_w + radius) {
+            continue;
+        }
+        let Some(py) = player_y else {
+            // Yükseklik bilinmiyor: eleme yapma (fail-open).
+            continue;
+        };
+        if (py - pt.y).abs() > pt.half_h + 30.0 {
+            continue;
+        }
+        if (cy - pt.y).abs() > pt.half_h + radius {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// shutoko-map.js `flowX/flowZ` yumuşatması birebir:
+/// `flow += ((pos - prev)/dt - flow) * min(1, dt*2)`.
+/// İlk karede veya `dt<=0` iken JS `else` kolu akışı sıfırlar (bayat yönle
+/// öncelik verilmez); `has_prev` ilk karede `false` gelir.
+fn smooth_flow(
+    flow_x: f64,
+    flow_z: f64,
+    prev_x: f64,
+    prev_z: f64,
+    prev_now: f64,
+    x: f64,
+    z: f64,
+    now: f64,
+    has_prev: bool,
+) -> (f64, f64) {
+    if !has_prev {
+        return (0.0, 0.0);
+    }
+    let dt = ((now - prev_now) / 1000.0).max(0.0);
+    if dt <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let k = (dt * 2.0).min(1.0);
+    (
+        flow_x + ((x - prev_x) / dt - flow_x) * k,
+        flow_z + ((z - prev_z) / dt - flow_z) * k,
+    )
+}
+
+/// shutoko-map.js akış ağırlığı birebir: `dist - 0.6*min(1, flowSpeed/25) * ileri-izdüşüm`.
+/// `flow` JS'teki yumuşatılmış (`flowX/flowZ`) hız vektörüdür; `heading` değil.
+pub fn flow_rank(tile_cx: f64, tile_cz: f64, x: f64, z: f64, flow_x: f64, flow_z: f64) -> f64 {
+    let (dx, dz) = (tile_cx - x, tile_cz - z);
+    let dist = dx.hypot(dz);
+    let flow_speed = flow_x.hypot(flow_z);
+    if flow_speed <= 8.0 || dist == 0.0 {
+        return dist;
+    }
+    let weight = 0.6 * (flow_speed / 25.0).min(1.0);
+    dist - weight * (dx * flow_x + dz * flow_z) / flow_speed
+}
+
 // ---------------------------------------------------------------- tarayıcı yardımcıları
 
 fn window() -> web_sys::Window { web_sys::window().expect("window") }
@@ -231,6 +381,17 @@ struct Inner {
     tiles: Vec<TileInfo>,
     index: TileIndex,
     gzip_dds: bool,
+    /// shutoko-map.js `buildTunnelPortals`: akustik tünel kutularından portal çiftleri.
+    /// Boşken `isOccluded` fail-open (false) — JS ile aynı.
+    portals: Vec<TunnelPortal>,
+    /// shutoko-map.js akış yumuşatması (`flowX/flowZ`): aynı karede gidilen yön,
+    /// `heading` değil. `stream_update` içinde `smooth_flow` ile beslenir.
+    flow_x: f64,
+    flow_z: f64,
+    prev_x: f64,
+    prev_z: f64,
+    prev_now: f64,
+    has_prev: bool,
 
     render: HashMap<usize, Vec<String>>,
     decoding: HashSet<usize>,
@@ -538,26 +699,41 @@ impl Inner {
         if initial && self.prepare.active { self.prepare.error = Some(msg); }
     }
 
-    fn stream_update(&mut self, engine: &mut Engine, x: f64, z: f64, heading: f64, speed: f64, now: f64, spawns: &mut Spawns) {
+    fn stream_update(&mut self, engine: &mut Engine, x: f64, z: f64, _heading: f64, _speed: f64, now: f64, spawns: &mut Spawns) {
+        // shutoko-map.js akış yumuşatması (yön `heading` değil, aynı karede gidilen yöndür).
+        (self.flow_x, self.flow_z) = smooth_flow(
+            self.flow_x, self.flow_z,
+            self.prev_x, self.prev_z, self.prev_now,
+            x, z, now, self.has_prev,
+        );
+        self.has_prev = true;
+        self.prev_x = x;
+        self.prev_z = z;
+        self.prev_now = now;
         let keep: HashSet<usize> = self.near(x, z, RETAIN_RADIUS).into_iter().collect();
         self.render_wanted = keep.clone();
         self.drop_unwanted_render(engine, &keep);
         let available = RENDER_SLOTS.saturating_sub(self.pending_renders());
         if available > 0 {
+            let (flow_x, flow_z) = (self.flow_x, self.flow_z);
+            // Yükseklik motor telemetrisinden gelir (JS `position.y || 0`); `update`
+            // imzasında ayrı `y` yoktur ama fizik adımı her karede telemetriyi tazeler.
+            let player_y = engine.physics.telemetry.native_pos.y as f64;
+            let portals = &self.portals;
             let mut candidates: Vec<usize> = self.near(x, z, RENDER_RADIUS).into_iter().filter(|t| {
                 self.tiles[*t].render.is_some() && !self.render.contains_key(t) && !self.is_pending(*t)
                     && !(self.render_retries.get(t).copied().unwrap_or(0.0) > now)
+                    // Tünel arkası uzak karolar yüklenmez (şüphede fail-open).
+                    && !tile_occluded(self.tiles[*t].bounds, x, Some(player_y), z, portals)
             }).collect();
-            if speed.abs() > 8.0 {
-                let fx = heading.sin() * speed.signum();
-                let fz = heading.cos() * speed.signum();
-                let weight = 0.6 * (speed.abs() / 25.0).min(1.0);
-                let rank = |t: &usize| {
-                    let b = &self.tiles[*t].bounds;
-                    let (dx, dz) = ((b[0] + b[3]) / 2.0 - x, (b[2] + b[5]) / 2.0 - z);
-                    dx.hypot(dz) - weight * (dx * fx + dz * fz)
-                };
-                candidates.sort_by(|a, b| rank(a).partial_cmp(&rank(b)).unwrap());
+            if flow_x.hypot(flow_z) > 8.0 && candidates.len() > 1 {
+                candidates.sort_by(|a, b| {
+                    let rank = |t: &usize| {
+                        let bounds = self.tiles[*t].bounds;
+                        flow_rank((bounds[0] + bounds[3]) / 2.0, (bounds[2] + bounds[5]) / 2.0, x, z, flow_x, flow_z)
+                    };
+                    rank(a).partial_cmp(&rank(b)).unwrap()
+                });
             }
             for t in candidates.into_iter().take(available) { self.start_render_decode(t, false, spawns); }
         }
@@ -713,6 +889,8 @@ impl MapStream {
         let gzip_dds = manifest.delivery.as_ref().map(|d| d.gzip_dds).unwrap_or(false);
         Ok(MapStream { inner: Rc::new(RefCell::new(Inner {
             base, manifest, tiles, index, gzip_dds,
+            portals: Vec::new(),
+            flow_x: 0.0, flow_z: 0.0, prev_x: 0.0, prev_z: 0.0, prev_now: 0.0, has_prev: false,
             render: HashMap::new(), decoding: HashSet::new(), awaiting_tex: Vec::new(), ready_to_add: VecDeque::new(),
             render_wanted: HashSet::new(), render_retries: HashMap::new(), textures: HashMap::new(),
             tex_done: VecDeque::new(), decode_done: VecDeque::new(),
@@ -752,6 +930,16 @@ impl MapStream {
         i.prepare.error.clone().or_else(|| i.last_error.clone()).unwrap_or_default()
     }
 
+    /// shutoko-map.js `buildTunnelPortals` girdisi: `acoustics.json` içeriği.
+    /// `set_acoustic_zones_json` ile beslenir; boşken `isOccluded` fail-open (false) — JS ile aynı.
+    pub fn set_acoustic_zones_json(&self, json: &str) -> Result<String, JsValue> {
+        let zones = acoustics::parse_zones(json);
+        let portals = tunnel_portals_from_zones(&zones);
+        let count = portals.len();
+        self.inner.borrow_mut().portals = portals;
+        Ok(format!("{{\"portals\":{count}}}"))
+    }
+
     pub fn prepare_cancel(&self) { self.inner.borrow_mut().prepare = PrepareJob::default(); }
 
     pub fn collision_ready(&self, x: f64, z: f64) -> bool {
@@ -767,5 +955,100 @@ impl MapStream {
         format!("{{\"collisionRevision\":{},\"activeCollision\":{},\"render\":{},\"pending\":{},\"textures\":{},\"lastError\":{}}}",
             i.collision_revision, i.active_collision.len(), i.render.len(), i.pending_renders(),
             i.textures.len(), serde_json::to_string(&i.last_error).unwrap_or_else(|_| "null".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tunnel_zone(center: [f64; 3], half: [f64; 3]) -> acoustics::Zone {
+        // Kimlik rotasyonu: eksenler dünya eksenleriyle aynı.
+        acoustics::Zone {
+            name: "tunnel".into(),
+            center,
+            half_size: half,
+            inverse_rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    /// Portal türetme: en uzun yatay eksen portal ekseni olur (JS `buildTunnelPortals`).
+    #[test]
+    fn tunnel_portal_derives_longest_horizontal_axis() {
+        // 200 m uzun (x), 8 m geniş (z), 6 m yüksek (y): tünel sayılır (uzunluk>=60, oran>=3).
+        let zones = vec![tunnel_zone([100.0, 5.0, 50.0], [100.0, 3.0, 4.0])];
+        let portals = tunnel_portals_from_zones(&zones);
+        assert_eq!(portals.len(), 1);
+        let portal = portals[0];
+        assert!((portal.nx - 1.0).abs() < 1e-9, "uzun eksen x olmalı");
+        assert!(portal.nz.abs() < 1e-9);
+        assert!((portal.half_len - 100.0).abs() < 1e-9);
+        assert!((portal.half_w - 4.0).abs() < 1e-9);
+        assert!((portal.half_h - 3.0).abs() < 1e-9);
+    }
+
+    /// Tünel olmayan kutudan portal çıkmaz (park/üstgeçit fail-open).
+    #[test]
+    fn non_tunnel_zone_yields_no_portal() {
+        let zones = vec![tunnel_zone([0.0, 0.0, 0.0], [5.0, 3.0, 5.0])];
+        assert!(tunnel_portals_from_zones(&zones).is_empty());
+    }
+
+    /// Portal arkasındaki uzak karo elenir; 150 m içi ve portal önü elenmez.
+    #[test]
+    fn occluded_tile_behind_tunnel_portal() {
+        // Portal: merkez (0,0,0), eksen +x, yarı-uzunluk 50, yarı-genişlik 6, yarı-yükseklik 4.
+        let portals = vec![TunnelPortal {
+            x: 0.0, y: 0.0, z: 0.0, nx: 1.0, nz: 0.0,
+            half_len: 50.0, half_w: 6.0, half_h: 4.0,
+        }];
+        // Oyuncu portalın batısında (x=-100), karo doğuda 300 m ötede ve eksende.
+        let far: [f64; 6] = [290.0, -5.0, -5.0, 310.0, 5.0, 5.0];
+        assert!(tile_occluded(far, -100.0, Some(0.0), 0.0, &portals));
+        // 150 m içi elenmez.
+        let near: [f64; 6] = [-10.0, -5.0, -5.0, 10.0, 5.0, 5.0];
+        assert!(!tile_occluded(near, -100.0, Some(0.0), 0.0, &portals));
+        // Portalın önündeki karo (aynı taraf) elenmez.
+        let front: [f64; 6] = [-310.0, -5.0, -5.0, -290.0, 5.0, 5.0];
+        assert!(!tile_occluded(front, -100.0, Some(0.0), 0.0, &portals));
+        // Yandan kaçık karo (yanal ofset > halfW + yarıçap) elenmez.
+        let side: [f64; 6] = [290.0, -5.0, 95.0, 310.0, 5.0, 105.0];
+        assert!(!tile_occluded(side, -100.0, Some(0.0), 0.0, &portals));
+    }
+
+    /// Yükseklik bilinmiyorsa fail-open (yanlış eleme yok).
+    #[test]
+    fn occlusion_without_height_is_fail_open() {
+        let portals = vec![TunnelPortal {
+            x: 0.0, y: 0.0, z: 0.0, nx: 1.0, nz: 0.0,
+            half_len: 50.0, half_w: 6.0, half_h: 4.0,
+        }];
+        let far: [f64; 6] = [290.0, -5.0, -5.0, 310.0, 5.0, 5.0];
+        assert!(!tile_occluded(far, -100.0, None, 0.0, &portals));
+    }
+
+    /// Akış ağırlığı: gidiş yönündeki karo öne çekilir, arkadaki itilir (JS `rank`).
+    #[test]
+    fn flow_rank_prefers_forward_tiles() {
+        // 20 m/s doğu akışı: doğudaki karo (300) batıdakinden (300) önce gelmeli.
+        let ahead = flow_rank(300.0, 0.0, 0.0, 0.0, 20.0, 0.0);
+        let behind = flow_rank(-300.0, 0.0, 0.0, 0.0, 20.0, 0.0);
+        assert!(ahead < 300.0, "gidiş yönü öne çekilmeli: {ahead}");
+        assert!(behind > 300.0, "ters yön itilmeli: {behind}");
+        // Durgun akışta (<8 m/s) ağırlık yok.
+        assert!((flow_rank(300.0, 0.0, 0.0, 0.0, 5.0, 0.0) - 300.0).abs() < 1e-9);
+    }
+
+    /// Akış yumuşatma: ilk karede ve `dt<=0` iken sıfırlanır (JS `else` kolu),
+    /// normal karede `k=min(1, dt*2)` ile hıza yaklaşır.
+    #[test]
+    fn smooth_flow_resets_on_first_and_stale_frame() {
+        assert_eq!(smooth_flow(9.0, 3.0, 0.0, 0.0, 0.0, 10.0, 0.0, 1000.0, false), (0.0, 0.0));
+        // Aynı milisaniye içinde ikinci kare: bayat yönle öncelik verilmez.
+        assert_eq!(smooth_flow(9.0, 3.0, 0.0, 0.0, 1000.0, 10.0, 0.0, 1000.0, true), (0.0, 0.0));
+        // 0,5 sn'de 10 m doğu: k=1 → akış ölçülen hıza oturur.
+        let (fx, fz) = smooth_flow(0.0, 0.0, 0.0, 0.0, 1000.0, 10.0, 0.0, 1500.0, true);
+        assert!((fx - 20.0).abs() < 1e-9, "akış hıza oturmalı: {fx}");
+        assert!(fz.abs() < 1e-9);
     }
 }

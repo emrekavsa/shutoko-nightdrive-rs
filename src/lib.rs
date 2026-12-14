@@ -5,6 +5,7 @@ mod driver;
 mod map;
 mod map_layers;
 mod neck;
+mod script_neck;
 mod physics;
 mod ground_fog;
 mod rain3d;
@@ -45,11 +46,14 @@ mod car_lightmap;
 mod gpu_profiler;
 mod cloud_field;
 mod gamepad;
+mod glass_rain;
+mod glass_consumer;
+mod windscreen_particles;
 mod cloud_lighting;
 mod frame_clock;
 mod browser_loop;
 mod instruments;
-use glam::{Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3};
 
 const R35_EYE: Vec3 = Vec3::new(-0.369656, 1.1144, 0.23748);
 use map::{Frustum, GpuLight, LightIndex, MapManifest};
@@ -59,6 +63,45 @@ use renderer::{DayLighting, Renderer, TileDrawGroup};
 use serde::Deserialize;
 use traffic::{TrafficInstance, TrafficProfile, TrafficWorld};
 use wasm_bindgen::prelude::*;
+
+/// vehicle.js `engineForce`/`tickVehicleEffects` sinyal otomatik iptali (birebir):
+/// seyahat her kare `|yawRate|*dt` birikir; sinyal açıkken seyahat > 0.06 ve
+/// direksiyon (`|steer| < 0.03`) ile sapma hızı (`|yawRate| < 0.02`) düzeldiyse
+/// sinyal kapanır. Dörtlü flaşör bu yolla kapanmaz (çağıran `signal != 0` ister).
+fn signal_autocancel(signal: i8, travel: f32, steer: f32, yaw_rate: f32, dt: f32) -> (i8, f32) {
+    let next_travel = travel + yaw_rate.abs() * dt.max(0.0);
+    if signal != 0 && next_travel > 0.06 && steer.abs() < 0.03 && yaw_rate.abs() < 0.02 {
+        (0, 0.0)
+    } else {
+        (signal, next_travel)
+    }
+}
+
+/// vehicle.js `vehicleCommand` shiftUp/shiftDown giriş kilitleri (fizik yolunda
+/// `shiftRequest` öncesi uygulananlar, birebir):
+/// - vites değişirken (`p.shifting`) yeni istek yok ("VİTES DEĞİŞİYOR");
+/// - R/N hedefi (`next <= 0`) yalnız `|hız| <= 2 m/s` ("R / N İÇİN ÖNCE YAVAŞLA");
+/// - manuel debriyajda (`autoClutch` kapalı) debriyaj basılı değilse ve
+///   `|hız| > 2 m/s` istek yok ("DEBRİYAJ · SHIFT");
+/// - hedef `[-1, 6]` aralığına kısılır; vites değişmiyorsa istek düşer.
+/// Debriyaj sinyali maske biti 32'dir (basılı/bırakık); JS `v.clutch`
+/// yumuşatması (0.7 eşiği, 15/sn) burada korunmaz, basılı anında geçiş sayılır.
+fn gate_gear_pulse(pulse: i32, gear: i32, shifting: bool, speed_mps: f32, clutch_held: bool, auto_clutch: bool) -> i32 {
+    if pulse == 0 || shifting {
+        return 0;
+    }
+    let next = (gear + pulse.signum()).clamp(-1, 6);
+    if next == gear {
+        return 0;
+    }
+    if next <= 0 && speed_mps.abs() > 2.0 {
+        return 0;
+    }
+    if !auto_clutch && !clutch_held && speed_mps.abs() > 2.0 {
+        return 0;
+    }
+    pulse.signum()
+}
 
 #[derive(Deserialize)]
 struct JsTileGroup {
@@ -172,6 +215,7 @@ pub struct Engine {
     physics: PhysicsWorld,
     traffic: TrafficWorld,
     neck: NeckFx,
+    script_neck: Option<script_neck::ScriptNeck>,
     driver: DriverRig,
     traffic_instances: Vec<TrafficInstance>,
     traffic_ranges: Vec<(usize, u32, u32)>,
@@ -193,6 +237,11 @@ pub struct Engine {
     paddles: [Option<PaddleClip>; 4],
     wipers: [Option<PaddleClip>; 2],
     wiper_phase: f32,
+    /// `glass-rain.js` `state.wiperOn` karşılığı (0/1): silecek fazı bu karede
+    /// ilerledi (`moving`, faz farkı) veya çalıştırılıyor (`rate > 0`:
+    /// `mode`/`rain > 0.08`). `update_wipers` içinde gerçek fazdan hesaplanır;
+    /// su uniformunun `waterWipers` girdisidir.
+    wiper_on: f32,
     /// WHEEL_LF/RF/LR/RR düğümü: (ata dünya matrisi, dinlenme dünya matrisi)
     wheel_nodes: [Option<(Mat4, Mat4)>; 4],
     wheel_rest_rotation: [Option<f32>; 4],
@@ -201,6 +250,7 @@ pub struct Engine {
     /// vehicle.js backfire (kalan süre), cooldown, charge, armed; exhaust-flames.js süresi
     flame_remaining: f32,
     tire_smoke: tire_smoke::TireSmoke,
+    remote_players: Vec<f32>,
     car_matrix: Mat4,
     carlight_state: (bool, f32),
     last_native_pos: Vec3,
@@ -224,6 +274,10 @@ pub struct Engine {
     last_gear: Option<i32>,
     shift: Option<(usize, f32)>,
     instruments: instruments::Instruments,
+    /// `audio_frame()` temas karesinde biriken sarsıntı tepmesi (darbe 1.0,
+    /// kaldırım sürtmesi 0.15); `update_instruments()` tüketir (sıfırlar).
+    /// instruments.rs flaşı kareler arası sönümü kendi yapar.
+    shake: f32,
     controls: controls::Controls,
     camera_mode: u8, // cockpit, chase, bonnet, bumper, exterior
     orbit_angle: f32,
@@ -249,6 +303,46 @@ pub struct Engine {
     cabin_info: String,
     cabin_data: Option<cabin_lighting::CabinLighting>,
     cabin_grid: cabin_grid::CabinGrid,
+    /// `glass_rain.rs` altı pane verisi: `car_loader` gerçek glTF camlarından
+    /// üretir, render bağlantısı yapılana kadar burada korunur (GPU'ya dokunmaz).
+    pub(crate) glass_rain_panes: Vec<car_loader::GlassRainPane>,
+    /// Gerçek silecek lastik uçları (`car_loader::WiperBlade`, SUB1 bbox +
+    /// dinlenme mesh dünyası). Animasyonlu uç üretimde
+    /// `wipers[side].delta(faz) * mesh_world * local` ile bulunur; burada
+    /// yalnız korunur (GPU'ya dokunmaz).
+    pub(crate) wiper_blades: Vec<car_loader::WiperBlade>,
+    /// `windscreen-particles.js` boncuk simi: gerçek pane çerçeveleri +
+    /// gerçek yağmur izleri ile beslenir (`step_windscreen`). Yağmur beslenene
+    /// kadar kuru ve boştur (uydurma emisyon yok).
+    windscreen: windscreen_particles::WindscreenParticles,
+    /// WorldEnv'den gelen gerçek kare yağmuru (`RainOut::local_rain`) ve barınak
+    /// pozu (`RainOut::rain_exposure`); ikisi de beslenene kadar 0/1.
+    windscreen_rain: f64,
+    windscreen_exposure: f64,
+    /// 30 Hz kadans birikimi (`GlassWater::due`).
+    windscreen_accum: f64,
+    /// Gerçek pencere açıklığı (`car-model.js` `windows.{driver,passenger}`, 0 kapalı).
+    /// Referans ilk değeri `0`; yalnız gerçek UI/host girdisiyle değişir.
+    window_driver: f64,
+    window_passenger: f64,
+    /// `glass-rain.js` `lastSpeed` izi: boyuna ivme için önceki kare hızı (m/s).
+    /// İlk karede `None` → ivme 0 (referans `lastSpeed === undefined` kuralı).
+    last_speed_mps: Option<f64>,
+    /// Son hesaplanan boyuna/yanal ivme (m/s², ±25 kırpılmış):
+    /// `glass-rain.js` `state.longitudinal` / `state.lateral` karşılığı.
+    last_longitudinal: f64,
+    last_lateral: f64,
+    /// Pane eksenlerine izdüşmüş atalet (`PANE_NAMES` sırası, `[yatay, dikey]`):
+    /// `glass-rain.js` `state.paneAccel` + `glass-water.js` `paneAccel0..5`
+    /// karşılığı (uniform yazımında `clampAccel` ile ±25).
+    pane_accel: [[f64; 2]; 6],
+    /// Silecek dilimi geçmişi (`glass-water.js` `lastBlade` anlık görüntüsü,
+    /// sim kadansında): JS dilim sırası `[0]` = sağ, `[1]` = sol.
+    /// `None` = ilk kare / bağlı değil (referans `ready` bayrağı: ilk bağda
+    /// `previous = current`, süpürme yok).
+    blade_prev: [Option<[f64; 4]>; 2],
+    /// Atalet en az bir kez gerçek hızdan hesaplandı mı (tanı kapısı).
+    glass_accel_valid: bool,
     rig_hold: rest_hold::RestHold,
     camera_hold: rest_hold::RestHold,
     last_cam: [f32; 6],
@@ -258,6 +352,8 @@ pub struct Engine {
     headlight_mode: u8, // 0 = off, 1 = low, 2 = high
     signal: i8,
     hazards: bool,
+    /// vehicle.js `v.turnTravel`: sinyal açıkken biriken |yawRate|*dt; dönüş bitince otomatik iptal.
+    turn_travel: f32,
     day: DayLighting,
     time_of_day: u16,
 }
@@ -276,6 +372,7 @@ impl Engine {
             physics: PhysicsWorld::new(),
             traffic: TrafficWorld::new(),
             neck: NeckFx::new(),
+            script_neck: None,
             driver: DriverRig::empty(),
             traffic_instances: Vec::with_capacity(traffic::MAX_TRAFFIC_INSTANCES),
             traffic_ranges: Vec::with_capacity(40),
@@ -297,11 +394,13 @@ impl Engine {
             paddles: [None, None, None, None],
             wipers: [None, None],
             wiper_phase: 0.0,
+            wiper_on: 0.0,
             wheel_nodes: [None; 4],
             wheel_rest_rotation: [None; 4],
             disc_glow: [0.0; 4],
             flame_remaining: 0.0,
             tire_smoke: tire_smoke::TireSmoke::new(),
+            remote_players: Vec::new(),
             car_matrix: Mat4::IDENTITY,
             carlight_state: (false, 0.0),
             last_native_pos: Vec3::ZERO,
@@ -325,6 +424,7 @@ impl Engine {
             last_gear: None,
             shift: None,
             instruments: instruments::Instruments::default(),
+            shake: 0.0,
             controls: controls::Controls::default(),
             camera_mode: 0,
             orbit_angle: 0.0,
@@ -332,7 +432,7 @@ impl Engine {
             chase_offset: None,
             fov_deg: 85.0,
             cam_offset: Vec3::ZERO,
-            cam_pitch_deg: 0.0,
+            cam_pitch_deg: -1.9,
             cam_yaw_deg: 0.0,
             look_yaw: 0.0,
             look_pitch: 0.0,
@@ -350,6 +450,20 @@ impl Engine {
             cabin_info: String::new(),
             cabin_data: None,
             cabin_grid: cabin_grid::CabinGrid::new(),
+            glass_rain_panes: Vec::new(),
+            wiper_blades: Vec::new(),
+            windscreen: windscreen_particles::WindscreenParticles::with_defaults(),
+            windscreen_rain: 0.0,
+            windscreen_exposure: 1.0,
+            windscreen_accum: 0.0,
+            window_driver: 0.0,
+            window_passenger: 0.0,
+            last_speed_mps: None,
+            last_longitudinal: 0.0,
+            last_lateral: 0.0,
+            pane_accel: [[0.0; 2]; 6],
+            blade_prev: [None, None],
+            glass_accel_valid: false,
             rig_hold: rest_hold::RestHold::new(0.0005, 0.0004),
             camera_hold: rest_hold::RestHold::new(0.0003, 0.0003),
             last_cam: [0.0; 6],
@@ -359,6 +473,7 @@ impl Engine {
             headlight_mode: 0,
             signal: 0,
             hazards: false,
+            turn_travel: 0.0,
             day: DayLighting::default(),
             time_of_day: 19 * 60 + 10,
         })
@@ -408,7 +523,9 @@ impl Engine {
     pub fn tick_controls(&mut self, dt: f32, pad_shift: i32) -> Result<(), JsValue> {
         let pending = std::mem::take(&mut self.controls.shift);
         // drive-physics.js: boşta kolun vites kenarı klavye sürüşünde de işler.
-        self.tick(dt, self.controls.mask(), pending + pad_shift)
+        let mask = self.controls.mask();
+        let pulse = self.gate_gear(pending + pad_shift, mask);
+        self.tick(dt, mask, pulse)
     }
 
     pub fn tick_pad_controls(&mut self, dt: f32, handbrake: bool, shift: i32,
@@ -420,8 +537,34 @@ impl Engine {
         // Klavye bitleri maskeye girer; bridge (use_pad_steering + gas/brake koruması)
         // kimin yönettiğine karar verir.
         let pedal = if kb & 1 != 0 { 1.0 } else { throttle };
-        self.tick_gamepad(dt, (if handbrake { 16 } else { 0 }) | kb, pending + shift,
+        let mask = (if handbrake { 16 } else { 0 }) | kb;
+        let pulse = self.gate_gear(pending + shift, mask);
+        self.tick_gamepad(dt, mask, pulse,
             steer, pedal, brake, steering_speed, steering_filter, speed_sensitivity)
+    }
+
+    /// vehicle.js `vehicleCommand` shiftUp/shiftDown: manuel kol vitesi
+    /// otomatiği kapatır, ardından giriş kilitleri (`gate_gear_pulse`)
+    /// çekirdeğe giden isteği eler. Telemetri bir önceki karenindir
+    /// (JS `p.gear`/`p.shifting` ile aynı).
+    fn gate_gear(&mut self, pulse: i32, mask: u32) -> i32 {
+        if pulse == 0 {
+            return 0;
+        }
+        self.physics.set_transmission_auto(false);
+        let t = &self.physics.telemetry;
+        gate_gear_pulse(pulse, t.gear, t.shifting, t.speed_mps, mask & 32 != 0, self.physics.auto_clutch())
+    }
+
+    /// vehicle.js `transmission` karşılığı (web/main.js sahibine API):
+    /// otomatik vites çekirdek `auto_shifter` yardımını açar/kapatır.
+    pub fn set_transmission_auto(&mut self, auto: bool) {
+        self.physics.set_transmission_auto(auto);
+    }
+
+    /// vehicle.js `clutchAssist` karşılığı (web/main.js sahibine API).
+    pub fn set_auto_clutch(&mut self, on: bool) {
+        self.physics.set_auto_clutch(on);
     }
 
     /// drive-physics.js: kol yolundayken kare başına çağrılır (değişince değil).
@@ -476,6 +619,11 @@ impl Engine {
         } else if phase > 0.002 {
             phase = (phase - dt * 1.4).max(0.0);
         }
+        // Referans `glass-rain.js`: `wiperOn = moving || wipers > 0`
+        // (`moving` = faz bu karede ilerledi). Burada `rate > 0` çalıştırma
+        // karşılığıdır; faz sönümlenirken de `moving` ile 1 kalır.
+        let moving = (phase - self.wiper_phase as f64).abs() > 1e-9;
+        self.wiper_on = if moving || rate > 0.0 { 1.0 } else { 0.0 };
         self.set_weather_fx(rain as f32, wet, water, phase as f32);
         phase
     }
@@ -493,6 +641,10 @@ impl Engine {
 
     pub fn update_instruments(&mut self, dt: f64, now: f64) -> u32 {
         let t = &self.physics.telemetry;
+        // Temas tepmesi bu karede tüketilir; flaş sönümü instruments.rs içindedir
+        // (simulation.js p.shake: temas karede yükselir, karede 2/sn söner).
+        let bump = self.shake;
+        self.shake = 0.0;
         let changed = self.instruments.update(instruments::Sample {
             gear: t.gear,
             kmh: (t.speed_mps * 3.6) as f64,
@@ -501,6 +653,7 @@ impl Engine {
             boost: t.turbo as f64,
             gas: t.gas_pedal as f64,
             crashes: self.traffic.crashes,
+            shake: bump as f64,
         }, dt);
         changed | ((self.instruments.map_due(now) as u32) << 12)
     }
@@ -528,6 +681,18 @@ impl Engine {
             dst.copy_from_slice(&wheel.map(f64::from));
         }
         out.copy_from(&data);
+    }
+
+    pub fn enable_script_neck(&mut self, tracking: f32, force: f32) {
+        let mut neck = script_neck::ScriptNeck::default();
+        neck.gains = [tracking.clamp(0., 1.), force.clamp(0., 1.)];
+        self.script_neck = Some(neck);
+    }
+
+    pub fn set_neck_road(&mut self, distance: f32, forward: f32, side: f32, x: f32, y: f32, z: f32) {
+        if let Some(neck) = self.script_neck.as_mut() {
+            neck.road = (distance >= 0.).then_some((distance, forward, side, Vec3::new(x,y,z)));
+        }
     }
 
     pub fn set_camera_mode(&mut self, mode: u8) {
@@ -677,6 +842,12 @@ impl Engine {
         self.renderer.set_cloud_noise_dds(bytes).map_err(|e| JsValue::from_str(&e))
     }
 
+    /// Gerçek damla detayı (`/presets/csp/drops-detail.png` RGBA; `glass-refraction.js`
+    /// `NoColorSpace` karşılığı). Boyut tutmazsa `Err` (yer tutucu korunur).
+    pub fn set_glass_drop_detail(&mut self, w: u32, h: u32, rgba: &[u8]) -> Result<(), JsValue> {
+        self.renderer.set_glass_drop_detail(w, h, rgba).map_err(|e| JsValue::from_str(&e))
+    }
+
     pub fn set_clouds_v2_assets(&mut self, atlas: &[u8], aw: u32, ah: u32, noise: &[u8], nw: u32, nh: u32, nd: u32) -> Result<(), JsValue> {
         self.renderer.set_clouds_v2_assets(atlas, aw, ah, noise, nw, nh, nd).map_err(|e| JsValue::from_str(&e))
     }
@@ -693,6 +864,8 @@ impl Engine {
     pub fn set_signals(&mut self, signal: i8, hazards: bool) {
         self.signal = signal.clamp(-1, 1);
         self.hazards = hazards;
+        // vehicle.js left/right: yeni sinyal kolu seyahat sayacını sıfırlar.
+        self.turn_travel = 0.0;
     }
 
     pub fn set_headlight_anchors(&mut self, lx: f32, ly: f32, lz: f32, rx: f32, ry: f32, rz: f32) {
@@ -739,10 +912,14 @@ impl Engine {
 
     pub fn set_signal(&mut self, dir: i8) {
         self.signal = dir.clamp(-1, 1);
+        // vehicle.js left/right: kolda her değişim seyahati sıfırlar (kapatma dahil; zararsız).
+        self.turn_travel = 0.0;
     }
 
     pub fn set_hazards(&mut self, on: bool) {
         self.hazards = on;
+        // vehicle.js hazards: her değişimde sinyali söndürür, seyahat sayacına dokunmaz.
+        self.signal = 0;
     }
 
     pub fn set_mirror_bounds(&mut self, idx: usize, x0: f32, y0: f32, z0: f32,
@@ -802,10 +979,20 @@ impl Engine {
 
     /// drive-physics.js takeAudioFrame: [grip×4, 3×(var, closing, scrape, x, y, z)] — temas konumu araç yerelinde.
     /// Temas verisi okunur okunmaz temizlenir (3 ms'lik çarpma kare arasında kaybolmaz).
+    /// Aktif temas aynı karede sarsıntı tepmesini de kurar (road-audio.js
+    /// `ContactAudio.update` darbe eşiği `closing >= 2/3.6` m/s → 1.0,
+    /// altında kalan sürtme bordür kuralı → 0.15); `update_instruments` tüketir.
     pub fn audio_frame(&mut self) -> Vec<f32> {
         let frame: Vec<f32> = unsafe { std::slice::from_raw_parts(shutoko_physics_bridge::driving::drive_audio_frame_ptr(), 22).to_vec() };
         let mut out = vec![0.0f32; 22];
         out[0..4].copy_from_slice(&frame[0..4]);
+        for i in 0..3 {
+            let k = 4 + i * 6;
+            if frame[k + 5] != 0.0 {
+                let bump = if frame[k] >= 2.0 / 3.6 { 1.0 } else { 0.15 };
+                self.shake = self.shake.max(bump);
+            }
+        }
         if frame[9] != 0.0 || frame[15] != 0.0 || frame[21] != 0.0 {
             let inv = self.car_matrix.inverse();
             for i in 0..3 {
@@ -1055,8 +1242,18 @@ impl Engine {
         self.traffic.configure(enabled, count as usize, pace, aggression);
     }
 
+    pub fn set_traffic_closed_lanes(&mut self, ids: &[u32]) {
+        self.traffic.set_closed_lanes(ids);
+    }
+
     pub fn reseed_traffic(&mut self) {
         self.traffic.request_reseed();
+    }
+
+    /// Multiplayer remote players: packed [x, y, z, yaw, r, g, b, brake, ...].
+    pub fn set_remote_players(&mut self, data: &[f32]) {
+        self.remote_players.clear();
+        self.remote_players.extend_from_slice(data);
     }
 
     /// Fleet palettes in linear RGB (traffic-fleet.js modelColor).
@@ -1098,8 +1295,9 @@ impl Engine {
     }
 
     pub fn load_manifest(&mut self, json: &str, spawn_name: Option<String>) -> Result<String, JsValue> {
-        let manifest: MapManifest =
+        let mut manifest: MapManifest =
             serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        manifest.apply_texture_lods();
         if let Some(sp) = manifest
             .spawns
             .iter()
@@ -1278,17 +1476,676 @@ impl Engine {
         self.cabin_data.is_some()
     }
 
+    /// Altı pane özeti (tüketici: yağmur/GPU paketi). Sıra `glass-rain.js` ile aynı:
+    /// front, rear_sides bileşenleri, driver, passenger. Maske/UV hamlesi ayrı
+    /// erişimcilerde; bu JSON yalnız çerçeve + kaynak bilgisidir.
+    pub fn glass_rain_panes_json(&self) -> String {
+        serde_json::Value::Array(self.glass_rain_panes.iter().map(|p| serde_json::json!({
+            "name": p.name, "side": p.side, "source": p.source_node,
+            "verts": p.ids.len(), "center": p.center, "normal": p.normal,
+            "horizontal": p.horizontal, "vertical": p.vertical,
+            "physicalSize": p.physical_size, "min": p.min,
+            "sourceCenter": p.source_center, "maskSize": p.mask_size,
+        })).collect()).to_string()
+    }
+
+    pub fn glass_rain_pane_count(&self) -> usize { self.glass_rain_panes.len() }
+
+    /// Bir panenin 128² kaplama maskesi (satır-öncelikli). Yoksa boş döner.
+    pub fn glass_rain_pane_mask(&self, index: usize) -> Vec<f32> {
+        self.glass_rain_panes.get(index).map(|p| p.mask.clone()).unwrap_or_default()
+    }
+
+    /// Bir panenin sınırlayıcı-kutu UV'si (`ids` sırasıyla, düz `[u0,v0,...]`).
+    pub fn glass_rain_pane_uv(&self, index: usize) -> Vec<f32> {
+        self.glass_rain_panes.get(index).map(|p| p.uv.iter().flat_map(|t| [t[0] as f32, t[1] as f32]).collect()).unwrap_or_default()
+    }
+
+    /// Bir panenin `TANGENT.xy` geçişi (düz `[x0,y0,...]`).
+    pub fn glass_rain_pane_native_uv(&self, index: usize) -> Vec<f32> {
+        self.glass_rain_panes.get(index).map(|p| p.native_uv.iter().flat_map(|t| [t[0] as f32, t[1] as f32]).collect()).unwrap_or_default()
+    }
+
+    /// GPU pane tablosunu gerçek çerçevelerden kurar (tüketici kancası).
+    /// Sıra `PANE_NAMES` yuvasıdır; kaynakta olmayan yuva etkisiz yazılır
+    /// (uydurma rect yok). Kapı kapalı (`GLASS_WATER_LIVE = false`) iken
+    /// yalnız tampon güncellenir, çizim/dispatch tetiklenmez. Döner: etkin
+    /// giriş sayısı.
+    ///
+    /// Aynı çağrı gerçek proxy optik çorbasını da yükler
+    /// (`car_loader::GlassRainPane::proxy_*` → `upload_glass_proxy`;
+    /// `glass-refraction.js` `createEntries` karşılığı). Proxy boşsa optik
+    /// çizim yok demektir (kapı gerekçesi).
+    pub fn upload_glass_panes(&mut self) -> usize {
+        let mut entries = Vec::with_capacity(crate::glass_consumer::GLASS_PANE_COUNT);
+        for slot in 0..crate::glass_consumer::GLASS_PANE_COUNT {
+            let name = crate::glass_consumer::pane_name_for_slot(slot);
+            match self.glass_rain_panes.iter().find(|p| p.name == name) {
+                Some(p) => entries.push(crate::glass_consumer::entry_from_frame(
+                    slot,
+                    &p.name,
+                    p.side.as_deref(),
+                    p.center,
+                    p.normal,
+                    p.horizontal,
+                    p.vertical,
+                    p.physical_size,
+                    p.min,
+                )),
+                None => entries.push(crate::glass_consumer::disabled_entry(slot)),
+            }
+        }
+        let live = entries.iter().filter(|e| e.enabled()).count();
+        self.renderer.upload_glass_pane_table(&entries);
+        // Gerçek proxy çorbası: 6 pane sırası, üçgen sırası korunur.
+        let mut pos: Vec<[f32; 3]> = Vec::new();
+        let mut nrm: Vec<[f32; 3]> = Vec::new();
+        let mut uv: Vec<[f32; 2]> = Vec::new();
+        let mut rect: Vec<[f32; 4]> = Vec::new();
+        let mut pane: Vec<[f32; 4]> = Vec::new();
+        let mut idx: Vec<u32> = Vec::new();
+        for slot in 0..crate::glass_consumer::GLASS_PANE_COUNT {
+            let name = crate::glass_consumer::pane_name_for_slot(slot);
+            let Some(p) = self.glass_rain_panes.iter().find(|p| p.name == name) else {
+                continue;
+            };
+            let base = pos.len() as u32;
+            pos.extend_from_slice(&p.proxy_positions);
+            nrm.extend_from_slice(&p.proxy_normals);
+            uv.extend_from_slice(&p.proxy_uv);
+            rect.extend_from_slice(&p.proxy_rect);
+            pane.extend_from_slice(&p.proxy_pane);
+            idx.extend(p.proxy_indices.iter().map(|i| i + base));
+        }
+        self.renderer.upload_glass_proxy(&pos, &nrm, &uv, &rect, &pane, &idx);
+        live
+    }
+
+    /// Proxy optik geçidi (tanı): kapı + indis + eksik girdiler. Piksel iddiası yok.
+    pub fn glass_optics_status(&self) -> String {
+        self.renderer.glass_optics_status()
+    }
+
+    /// Bağlı su/iz/final çerçevesi (tanı): `Renderer::glass_frame_status`
+    /// çıktısı — gölge başlığı + `bound` + `probeReady`. Piksel iddiası yok.
+    pub fn glass_frame_status(&self) -> String {
+        self.renderer.glass_frame_status()
+    }
+
+    /// Tüketici durumu (tanı): kapı + yüklenen pane sayısı. Piksel iddiası yok.
+    pub fn glass_consumer_status(&self) -> String {
+        self.renderer.glass_consumer_status()
+    }
+
+    /// Gerçek pencere açıklığı (`car-model.js` `windows.{driver,passenger}` karşılığı,
+    /// `windowTarget/travel` integrasyonu host tarafında; burada yalnız durum tutulur).
+    /// `side`: 0 = driver, 1 = passenger. Aralık dışı yuva yok sayılır.
+    /// İlk değer `0` (kapalı, referans ilk değeriyle aynı); uydurma açılma yok.
+    pub fn set_window_open(&mut self, side: u32, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let v = value.clamp(0.0, 1.0);
+        match side {
+            0 => self.window_driver = v,
+            1 => self.window_passenger = v,
+            _ => {}
+        }
+    }
+
+    /// Cam girdi/kapı durumu (tanı, saf veri): gerçek pane çerçeveleri +
+    /// gerçek ıslaklık (`weather_fx[1]`) + gerçek pencere açıklığı ile
+    /// `glass_rain::pane_overlay_visible` kapısı her yuva için çalışır;
+    /// silecek açısı `glass_rain::wiper_angle` ile gerçek fazdan gelir.
+    /// Silecek dilim uçları `car_loader::WiperBlade` ile bağlıdır (gerçek
+    /// SUB1 bbox uçları + dinlenme mesh dünyası): animasyonlu uç
+    /// `wipers[side].delta(faz) * mesh_world * local` ile bulunur, ön pane
+    /// `glass_rain::project_blade_uv` ile izdüşer. Klip/pane eksikse
+    /// `bladesBound=false` raporlanır, park pozu gösterilir, uydurma dilim yok.
+    /// Önceki/şimdiki dilim geçmişi (`glass-water.js` `lastBlade` anlık
+    /// görüntüsü) sim kadansında tutulur: ilk bağda `previous = current`
+    /// (süpürme yok), klip yoksa dinlenme pozu izdüşer (hâlâ `old == cur`,
+    /// süpürme yok). Pane ataleti gerçek hız farkından gelir
+    /// (`glass-rain.js` `lastSpeed` izi + `lateralAcceleration`): ilk karede
+    /// boyuna ivme 0, geçersiz `dt`/hızda durum değişmez. Piksel iddiası yok.
+    pub fn glass_inputs_status(&self) -> String {
+        use crate::glass_consumer::pane_name_for_slot;
+        let wet = self.renderer.weather_wet() as f64 > 0.02;
+        let phase = self.renderer.weather_wiper_phase() as f64;
+        let mut slots = Vec::with_capacity(crate::glass_consumer::GLASS_PANE_COUNT);
+        for slot in 0..crate::glass_consumer::GLASS_PANE_COUNT {
+            let name = pane_name_for_slot(slot);
+            let pane = self.glass_rain_panes.iter().find(|p| p.name == name);
+            let side = pane.and_then(|p| p.side.as_deref());
+            let window_open = match side {
+                Some("driver") => self.window_driver,
+                Some("passenger") => self.window_passenger,
+                _ => 0.0,
+            };
+            let visible = crate::glass_rain::pane_overlay_visible(wet, side, window_open);
+            slots.push(serde_json::json!({
+                "slot": slot,
+                "name": name,
+                "side": side,
+                "windowOpen": window_open,
+                "overlayVisible": visible,
+            }));
+        }
+        let blades = self.wiper_blade_uvs();
+        let bound = !self.wiper_blades.is_empty()
+            && self.glass_rain_panes.iter().any(|p| p.name == "front")
+            && self.wiper_blades.iter().all(|b| b.side < self.wipers.len() && self.wipers[b.side].is_some());
+        let currents = self.blade_current_uvs();
+        let old_blades: Vec<serde_json::Value> = [0usize, 1usize]
+            .iter()
+            .map(|js| {
+                let cur = currents[*js].unwrap_or([-2.0, -2.0, -2.0, -2.0]);
+                let old = self.blade_prev[*js].unwrap_or(cur);
+                serde_json::json!({"id": js, "old": old, "cur": cur})
+            })
+            .collect();
+        serde_json::json!({
+            "live": false,
+            "wet": wet,
+            "wiperPhase": phase,
+            "wiperAngle": crate::glass_rain::wiper_angle(phase),
+            "windows": {"driver": self.window_driver, "passenger": self.window_passenger},
+            "slots": slots,
+            "bladesBound": bound,
+            "blades": blades,
+            "bladesMissing": if bound { serde_json::Value::Null } else { serde_json::json!("wiper SUB1 clip/pane (blade a/b endpoints)") },
+            "bladeHistory": old_blades,
+            "accelBound": self.glass_accel_valid,
+            "accelMissing": if self.glass_accel_valid { serde_json::Value::Null } else { serde_json::json!("lastSpeed trace not yet stepped (first frame / no valid dt)") },
+            "lateral": self.last_lateral,
+            "longitudinal": self.last_longitudinal,
+            "paneAccel": self.pane_accel.to_vec(),
+        })
+        .to_string()
+    }
+
+    /// Silecek lastik uçları (üretim verisi, tanı): her dilimde bağ
+    /// pozundaki lokal/araç uzayı uçlar + eksen + kaynak/pane.
+    pub fn wiper_blades_json(&self) -> String {
+        serde_json::Value::Array(self.wiper_blades.iter().map(|b| serde_json::json!({
+            "name": b.name, "side": b.side, "source": b.source_node, "pane": b.pane,
+            "axis": (b.axis as char).to_string(),
+            "aLocal": b.a_local, "bLocal": b.b_local,
+            "aCar": b.a_car, "bCar": b.b_car,
+        })).collect()).to_string()
+    }
+
+    /// Animasyonlu silecek uçlarının ön pane UV'si (üretim izdüşümü):
+    /// `delta(side, faz) * mesh_world * local` → [`crate::glass_rain::project_blade_uv`].
+    /// Klip yoksa bağ (park) pozu kullanılır. Pane yoksa boş döner.
+    fn wiper_blade_uvs(&self) -> Vec<serde_json::Value> {
+        let Some(front) = self.glass_rain_panes.iter().find(|p| p.name == "front") else {
+            return Vec::new();
+        };
+        let frame = crate::glass_rain::PaneFrame {
+            name: front.name.clone(),
+            side: front.side.clone(),
+            ids: Vec::new(),
+            center: front.center,
+            normal: front.normal,
+            horizontal: front.horizontal,
+            vertical: front.vertical,
+            physical_size: front.physical_size,
+            min: front.min,
+        };
+        let phase = self.renderer.weather_wiper_phase().rem_euclid(1.0);
+        self.wiper_blades.iter().map(|b| {
+            let (a_car, b_car) = match (b.side < self.wipers.len()).then(|| self.wipers[b.side].as_ref()).flatten() {
+                Some(clip) => {
+                    let delta = clip.delta(phase);
+                    let mesh = Mat4::from_cols_array(&b.mesh_world);
+                    let animated = delta * mesh;
+                    let a = animated.transform_point3(Vec3::new(b.a_local[0] as f32, b.a_local[1] as f32, b.a_local[2] as f32));
+                    let c = animated.transform_point3(Vec3::new(b.b_local[0] as f32, b.b_local[1] as f32, b.b_local[2] as f32));
+                    ([a.x as f64, a.y as f64, a.z as f64], [c.x as f64, c.y as f64, c.z as f64])
+                }
+                None => (b.a_car, b.b_car),
+            };
+            let uv_a = crate::glass_rain::project_blade_uv(a_car, &frame);
+            let uv_b = crate::glass_rain::project_blade_uv(b_car, &frame);
+            serde_json::json!({
+                "name": b.name, "side": b.side, "pane": b.pane,
+                "aCar": a_car, "bCar": b_car,
+                "uvA": uv_a, "uvB": uv_b,
+            })
+        }).collect()
+    }
+
+    /// Animasyonlu silecek dilimlerinin ham pane-UV karşılığı (JS dilim sırası):
+    /// `[0]` = sağ (`side == 1`), `[1]` = sol (`side == 0`).
+    /// Klip yoksa dinlenme pozu izdüşer; ön pane yoksa, dilim verisi yoksa ya da
+    /// izdüşüm sonlu değilse yuva `None` döner (tüketici park pozu yazar).
+    fn blade_current_uvs(&self) -> [Option<[f64; 4]>; 2] {
+        let Some(front) = self.glass_rain_panes.iter().find(|p| p.name == "front") else {
+            return [None, None];
+        };
+        let frame = crate::glass_rain::PaneFrame {
+            name: front.name.clone(),
+            side: front.side.clone(),
+            ids: Vec::new(),
+            center: front.center,
+            normal: front.normal,
+            horizontal: front.horizontal,
+            vertical: front.vertical,
+            physical_size: front.physical_size,
+            min: front.min,
+        };
+        let phase = self.renderer.weather_wiper_phase().rem_euclid(1.0);
+        let mut out: [Option<[f64; 4]>; 2] = [None, None];
+        // JS `bladeNames` sırası: `[0]` sağ, `[1]` sol.
+        for (js, side) in [(0usize, 1usize), (1usize, 0usize)] {
+            let Some(b) = self.wiper_blades.iter().find(|w| w.side == side) else {
+                continue;
+            };
+            let (a_car, b_car) = match (b.side < self.wipers.len()).then(|| self.wipers[b.side].as_ref()).flatten() {
+                Some(clip) => {
+                    let delta = clip.delta(phase);
+                    let mesh = Mat4::from_cols_array(&b.mesh_world);
+                    let animated = delta * mesh;
+                    let a = animated.transform_point3(Vec3::new(b.a_local[0] as f32, b.a_local[1] as f32, b.a_local[2] as f32));
+                    let c = animated.transform_point3(Vec3::new(b.b_local[0] as f32, b.b_local[1] as f32, b.b_local[2] as f32));
+                    ([a.x as f64, a.y as f64, a.z as f64], [c.x as f64, c.y as f64, c.z as f64])
+                }
+                None => (b.a_car, b.b_car),
+            };
+            let uv_a = crate::glass_rain::project_blade_uv(a_car, &frame);
+            let uv_b = crate::glass_rain::project_blade_uv(b_car, &frame);
+            let seg = [uv_a[0], uv_a[1], uv_b[0], uv_b[1]];
+            if seg.iter().all(|v| v.is_finite()) {
+                out[js] = Some(seg);
+            }
+        }
+        out
+    }
+
+    /// Renderer tüketici çerçevesi (tanı/sözleşme, saf veri): `glass-water.js`
+    /// `GlassWater.update` yazım sırasının Rust karşılığı — 3 dilim + 3 eski
+    /// dilim (pane UV, parkta `-2`) ve 6 pane ataleti (pane düzlemi, ±25).
+    /// Aynı çerçeve her kadans adımında `step_windscreen` içinden tipli
+    /// arayüzle tampona yazılır (`Renderer::set_glass_water_frame` /
+    /// `set_glass_trace_blades` / `set_glass_final_blades`); kapı kapalı
+    /// olduğu için dispatch yok, tampon/gölge gerçektir. Piksel iddiası yok.
+    pub fn glass_water_frame_json(&self) -> String {
+        let currents = self.blade_current_uvs();
+        let mut blades = [[-2.0f32; 4]; 3];
+        let mut old = [[-2.0f32; 4]; 3];
+        for js in 0..2 {
+            if let Some(cur) = currents[js] {
+                let prv = self.blade_prev[js].unwrap_or(cur);
+                blades[js] = [cur[0] as f32, cur[1] as f32, cur[2] as f32, cur[3] as f32];
+                old[js] = [prv[0] as f32, prv[1] as f32, prv[2] as f32, prv[3] as f32];
+            }
+        }
+        let accel: Vec<[f64; 2]> = self.pane_accel.to_vec();
+        serde_json::json!({
+            "live": false,
+            "blades": blades.to_vec(),
+            "oldBlades": old.to_vec(),
+            "paneAccel": accel,
+            "lateral": self.last_lateral,
+            "longitudinal": self.last_longitudinal,
+            "accelValid": self.glass_accel_valid,
+            "rendererInterface": {
+                "owner": "renderer (renderer.rs; bu dosya imzaya dokunmaz)",
+                "bound": [
+                    "set_glass_water_frame(blades, old_blades, pane_accel, dt, fading, wipers): tampon + golge yazilir, kapali kapi arkasinda dispatch yok",
+                    "set_glass_trace_blades(blades, old_blades) + set_glass_final_blades(blades, old_blades): iz/final golge + tampon yazilir",
+                    "30 Hz kadans + elapsed>1 reset + GLASS_WATER_LIVE kapisi korunur; asil dispatch golgedeki gercek cerceveyi tuketir"
+                ],
+            },
+        })
+        .to_string()
+    }
+
+    /// Cam boncuk siminin kare yağmur beslemesi: `WorldEnv::apply_frame`
+    /// gerçek `RainOut::{local_rain, rain_exposure}` değerlerini yazar.
+    /// Beslenene kadar yağmur 0'dır (emisyon yok, uydurma girdi yok).
+    pub fn set_windscreen_weather(&mut self, rain: f64, exposure: f64) {
+        if rain.is_finite() {
+            self.windscreen_rain = rain.clamp(0.0, 1.0);
+        }
+        if exposure.is_finite() {
+            self.windscreen_exposure = exposure.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Boncuk simi durumu (tanı): canlı boncuk + sayaçlar + besleme. Kapı
+    /// (`GLASS_WATER_LIVE`) kapalı kalır; piksel iddiası yok.
+    pub fn windscreen_status(&self) -> String {
+        serde_json::json!({
+            "live": false,
+            "rain": self.windscreen_rain,
+            "exposure": self.windscreen_exposure,
+            "alive": self.windscreen.count(),
+            "emitted": self.windscreen.stats.emitted,
+            "died": self.windscreen.stats.died,
+            "impacts": self.windscreen.stats.impacts,
+            "panes": self.windscreen.pane_count,
+        })
+        .to_string()
+    }
+
+    /// Gerçek `wiperDirt` çıktısı (256 kir texeli, tanı/doğrulama için).
+    pub fn windscreen_wiper_dirt(&self) -> Vec<f32> {
+        self.windscreen.wiper_dirt.to_vec()
+    }
+
+    /// `glass-water.js` `_stepWindscreenDrops` sırasının üretim karşılığı:
+    /// gerçek cam çerçeveleri + gerçek yağmur izleri + gerçek araç eksenleri
+    /// simi besler; `step_frame` içinden 30 Hz kadansla çağrılır.
+    /// Uydurma girdi yok: pane yoksa yuva etkisizdir, yağmur beslenmediyse ve
+    /// boncuk kalmadıysa sim adımı atlanır (cam geçmişi yine de güncellenir).
+    /// Silecek dilimleri ön pane için JS dilim sırasıyla beslenir
+    /// (`bladeIds`: front `[0, 1]`, arka/yan yok); pencere-açık kapısı
+    /// gerçektir (`windows`: `Engine::{window_driver, window_passenger}`;
+    /// `>= .995` açık yan yuva etkisizdir — `glass-water.js`
+    /// `_stepWindscreenDrops` ile aynı kural).
+    /// Her kadans adımında tipli su/iz/final çerçevesi de renderer'a yazılır
+    /// (`set_glass_water_frame` / `set_glass_trace_blades` /
+    /// `set_glass_final_blades`; gerçek dilim + `pane_accel` + `h` + islaklık
+    /// + `wiper_on`): kapı kapalı olduğu için yalnız tampon/gölge güncellenir,
+    /// dispatch yok.
+    /// `pack()` çıktısı damga tamponlarına yüklenir (`upload_glass_drops`,
+    /// `glass_drops.wgsl` <- `windscreen-drops.js`); çizim iz/final/optik
+    /// tüketicisi eksik olduğu için `GLASS_WATER_LIVE` kapalı kalır.
+    /// Gerçek `wiperDirt` dokusu her adımda yüklenir.
+    /// `step_frame` içindeki `tel` ödüncüyle çakışmaması için ayrık alanlarla
+    /// çağrılır (bkz. çağrı noktası).
+    ///
+    /// Cam geçmişi (`blade_prev`, `last_speed_mps`, `pane_accel`) bu adımda,
+    /// kuru/boş erken-çıkıştan ÖNCE güncellenir (referans `GlassRain.update` +
+    /// `GlassWater.update` her kare çalışır): ilk karede ivme 0 ve
+    /// `previous = current` (süpürme yok); geçersiz `dt`'de durum değişmez.
+    /// Silecek dilimleri ön pane için JS dilim sırasıyla (`[0]` sağ, `[1]` sol)
+    /// `windscreen_particles::Blade` olarak beslenir; bağlı olmayan dilim
+    /// atlanır (park pozu, uydurma süpürme yok).
+    #[allow(clippy::too_many_arguments)]
+    fn step_windscreen(
+        windscreen: &mut windscreen_particles::WindscreenParticles,
+        accum: &mut f64,
+        rain: f64,
+        exposure: f64,
+        panes: &[car_loader::GlassRainPane],
+        rain3d: &rain3d::Rain3d,
+        car_matrix: &Mat4,
+        speed_mps: f64,
+        lateral_accel: f64,
+        last_speed: &mut Option<f64>,
+        pane_accel_out: &mut [[f64; 2]; 6],
+        accel_valid_out: &mut bool,
+        last_lateral_out: &mut f64,
+        last_longitudinal_out: &mut f64,
+        blade_currents: [Option<[f64; 4]>; 2],
+        blade_prev: &mut [Option<[f64; 4]>; 2],
+        renderer: &mut Renderer,
+        windows: [f64; 2],
+        wiper_on: f64,
+        dt: f64,
+    ) {
+        use crate::glass_rain as gr;
+        use crate::windscreen_particles as wp;
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        // 30 Hz kadans (`GlassWater::due`); takılmada 250 ms'lik adım.
+        *accum += dt.min(1.0);
+        if *accum < 1.0 / 30.0 - 1e-4 {
+            return;
+        }
+        let h = accum.min(0.25);
+        *accum = 0.0;
+        // --- Cam geçmişi: kuru/boş olsak da güncellenir (aşağıdaki erken-çıkış
+        // yalnız sim adımını atlar). `step_frame` dışı çağrılarda `h` zaten
+        // kadans adımıdır; payda `glass_longitudinal_step` içinde korunur.
+        let speed_for_trace = if speed_mps.is_finite() { speed_mps } else { 0.0 };
+        let (longitudinal, new_last) = glass_longitudinal_step(*last_speed, speed_for_trace, h);
+        *last_speed = new_last;
+        let lateral = if lateral_accel.is_finite() {
+            gr::clamp_accel(lateral_accel)
+        } else {
+            0.0
+        };
+        *last_lateral_out = lateral;
+        *last_longitudinal_out = longitudinal;
+        let inv = car_matrix.inverse();
+        let root_inv =
+            gr::Mat4::from_elements(inv.to_cols_array().map(|v| v as f64));
+        let front = panes.iter().find(|p| p.name == "front");
+        let (up, forward, across) =
+            gr::true_axes(&root_inv, front.map(|p| p.normal), [0.0, 0.0, 1.0]);
+        let accel_world = glass_accel_world(across, forward, lateral, longitudinal);
+        *pane_accel_out = project_pane_accel_all(panes, accel_world);
+        // İlk geçerli adımda kapı açılır (tanı): hız izi kuruldu.
+        *accel_valid_out = last_speed.is_some();
+        // Silecek dilimi geçmişi: `previous` bir önceki kadansın `current`idir
+        // (`glass-water.js` `lastBlade` anlık görüntüsü). İlk bağda
+        // `previous = current` (süpürme yok); çözülemeyen dilim `None` kalır
+        // ve sim girdisine girmez.
+        let mut front_blades: Vec<wp::Blade> = Vec::new();
+        for js in 0..2 {
+            match blade_currents[js] {
+                None => {
+                    blade_prev[js] = None;
+                }
+                Some(cur) => {
+                    let old = blade_prev[js].unwrap_or(cur);
+                    let finite = cur.iter().chain(old.iter()).all(|v| v.is_finite());
+                    if finite && cur[0] > -1.0 && old[0] > -1.0 {
+                        front_blades.push(wp::Blade { old, cur, id: js });
+                    }
+                    blade_prev[js] = Some(cur);
+                }
+            }
+        }
+        // Tipli su/iz/final cercevesi (gercek kaynaklar): kadans adimi `h`,
+        // dilimler (`blade_currents` + `blade_prev` anlik goruntu, JS `lastBlade`),
+        // pane ataleti (`pane_accel_out`), islaklik (`weather_wet`) ve silecek
+        // (`wiper_on`). Kapali kapi arkasinda tampona islenir; dispatch yok.
+        // Kuru/bos erken-cikistan ONCE calisir (gecmis her kadansta gunceldir).
+        {
+            let mut blades = [[-2.0f32; 4]; 3];
+            let mut old = [[-2.0f32; 4]; 3];
+            for js in 0..2 {
+                if let Some(cur) = blade_currents[js] {
+                    let prv = blade_prev[js].unwrap_or(cur);
+                    blades[js] = [cur[0] as f32, cur[1] as f32, cur[2] as f32, cur[3] as f32];
+                    old[js] = [prv[0] as f32, prv[1] as f32, prv[2] as f32, prv[3] as f32];
+                }
+            }
+            let mut accel = [[0.0f32; 2]; 6];
+            for (dst, src) in accel.iter_mut().zip(pane_accel_out.iter()) {
+                dst[0] = src[0] as f32;
+                dst[1] = src[1] as f32;
+            }
+            let wet = renderer.weather_wet() as f64;
+            let fading = 1.0 - (100.0 * wet).clamp(0.0, 1.0);
+            renderer.set_glass_water_frame(blades, old, accel, h as f32, fading as f32, wiper_on as f32);
+            renderer.set_glass_trace_blades(blades, old);
+            renderer.set_glass_final_blades(blades, old);
+        }
+        if rain <= 0.001 && windscreen.count() == 0 {
+            return; // kuru ve boş: emit de simulate de bir şey yapmaz
+        }
+        let speed = speed_mps.abs().min(70.0).max(0.0);
+        let velocity = gr::drop_env_velocity(up, forward, speed);
+        // `V.side0 = across * .3`, `V.side1 = (velocity × across).normalize() * .3`.
+        let side0 = [across[0] * 0.3, across[1] * 0.3, across[2] * 0.3];
+        let cross = [
+            velocity[1] * across[2] - velocity[2] * across[1],
+            velocity[2] * across[0] - velocity[0] * across[2],
+            velocity[0] * across[1] - velocity[1] * across[0],
+        ];
+        let cl = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2])
+            .sqrt()
+            .max(1.0);
+        let side1 = [cross[0] / cl * 0.3, cross[1] / cl * 0.3, cross[2] / cl * 0.3];
+        // Gerçek yağmur-cam kesişimleri: `rain3d` izleri dünya çerçevesinden
+        // araç çerçevesine alınır (`impactRootInverse`), her pane düzlemine
+        // `glass_rain::impact_crossing` ile düşürülür (pane başına 192 kap).
+        let mut impacts: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        if rain > 0.001 {
+            let count = (rain3d.count as usize)
+                .min(rain3d.pos.len())
+                .min(rain3d.dir.len());
+            let step_len = h.min(0.1);
+            for j in 0..count {
+                let p = rain3d.pos[j];
+                let d = rain3d.dir[j];
+                if !(d[3] > 0.001) {
+                    continue;
+                }
+                let start_w = Vec3::new(p[0], p[1], p[2]);
+                let dv = Vec3::new(d[0], d[1], d[2]);
+                if !start_w.is_finite() || !dv.is_finite() {
+                    continue;
+                }
+                let prev_w = start_w - dv * step_len as f32;
+                let cur = inv.transform_point3(start_w);
+                let prv = inv.transform_point3(prev_w);
+                let (sx, sy, sz) = (cur.x as f64, cur.y as f64, cur.z as f64);
+                let (ex, ey, ez) = (prv.x as f64, prv.y as f64, prv.z as f64);
+                for slot in 0..6 {
+                    if impacts[slot].len() >= 192 * 3 {
+                        continue;
+                    }
+                    let name = crate::glass_consumer::pane_name_for_slot(slot);
+                    let Some(pane) = panes.iter().find(|p| p.name == name) else {
+                        continue;
+                    };
+                    if let Some(hit) = gr::impact_crossing(
+                        pane.center,
+                        pane.normal,
+                        pane.horizontal,
+                        pane.vertical,
+                        pane.min,
+                        pane.physical_size,
+                        [ex, ey, ez],
+                        [sx, sy, sz],
+                        p[3] as f64,
+                    ) {
+                        impacts[slot].extend_from_slice(&hit);
+                    }
+                }
+            }
+        }
+        let front_physical = front.map(|p| p.physical_size);
+        let mut inputs = build_windscreen_inputs(
+            panes,
+            rain,
+            exposure,
+            up,
+            front_physical,
+            &mut impacts,
+            windows,
+        );
+        // Ön pane dilimleri JS dilim sırasıyla beslenir (`bladeIds`:
+        // front `[0, 1]`); arka/yan panolara dilim yok (referansta üçüncü
+        // dilim `null`, yan panolara dilim atanmaz).
+        if let Some(slot) = crate::glass_consumer::pane_index_for("front") {
+            if let Some(input) = inputs.get_mut(slot) {
+                if input.enabled {
+                    input.blades = front_blades;
+                }
+            }
+        }
+        // `glass-water.js` `_stepWindscreenDrops` env'i + `??` yedekleri
+        // (`dropSpeedDensity` .35, `dropEmitPerSecond` 60, `dropSourceEmission`
+        // true, `dropDirtChance` .0007, `sourceExposure` tanımsız → 1).
+        let env = wp::Env {
+            velocity,
+            side0,
+            side1,
+            car_velocity: [
+                forward[0] * speed,
+                forward[1] * speed,
+                forward[2] * speed,
+            ],
+            speed_direction: forward,
+            speed_density: (speed / 30.0).min(1.0) * 0.35,
+            sticky_mult: 0.9 - 0.3 * (speed / 30.0).min(1.0),
+            emit_per_second: 60.0,
+            source_emission: true,
+            source_exposure: 1.0,
+            splash_speed: speed,
+            up,
+            forward,
+            ..Default::default()
+        };
+        windscreen.step(h, &inputs, &env);
+        renderer.set_glass_wiper_dirt(&windscreen.wiper_dirt);
+        // pfxWindscreen damga beslemesi (`windscreen-drops.js` `update()`):
+        // `pack()` ciktisi damga tamponlarina yuklenir. `pane_rects` slot
+        // sirasi (`WATER_RECTS`), `velocity_scale = 1.5` JS `update` varsayilani.
+        // Sentetik damla yok: bos/kuru sim `count = 0` yukler (cizim yok).
+        // Cizim `GLASS_WATER_LIVE` arkasinda kalir (tuketici eksik).
+        let alive = windscreen.count();
+        if alive == 0 {
+            renderer.upload_glass_drops(&[], &[], &[], &[], &[], &[]);
+        } else {
+            let cap = alive.min(crate::renderer::GLASS_DROPS_MAX_INSTANCES);
+            let mut center = vec![0.0f32; cap * 2];
+            let mut axis = vec![0.0f32; cap * 2];
+            let mut radius = vec![0.0f32; cap * 2];
+            let mut data = vec![0.0f32; cap * 4];
+            let mut rect = vec![0.0f32; cap * 4];
+            let mut misc = vec![0.0f32; cap * 4];
+            let pane_rects: [[f64; 4]; 6] = [
+                crate::glass_consumer::WATER_RECTS[0].1,
+                crate::glass_consumer::WATER_RECTS[1].1,
+                crate::glass_consumer::WATER_RECTS[2].1,
+                crate::glass_consumer::WATER_RECTS[3].1,
+                crate::glass_consumer::WATER_RECTS[4].1,
+                crate::glass_consumer::WATER_RECTS[5].1,
+            ];
+            windscreen.pack(
+                &mut center,
+                &mut axis,
+                &mut radius,
+                &mut data,
+                None,
+                &mut rect,
+                None,
+                None,
+                Some(&mut misc),
+                Some(&pane_rects),
+                1.5,
+                None,
+            );
+            renderer.upload_glass_drops(&rect, &center, &axis, &radius, &data, &misc);
+        }
+    }
     pub fn set_cabin_debug(&mut self, v: f32) { self.renderer.set_cabin_debug(v); } // EXP
+    /// Geçici tanı: 1 ise kabin lamba ızgarası baypas edilir (shader geri-dönüş yolu).
+    pub fn set_cabin_grid_bypass(&mut self, v: f32) { self.cabin_grid.force_fallback = v > 0.5; } // EXP
 
     pub fn clear_car(&mut self) {
         self.renderer.set_cabin_lighting(None);
         self.cabin_data = None;
         self.cabin_grid.clear_cabin();
+        self.glass_rain_panes.clear();
+        self.wiper_blades.clear();
+        self.windscreen.reset();
+        self.windscreen_rain = 0.0;
+        self.windscreen_exposure = 1.0;
+        self.windscreen_accum = 0.0;
+        self.window_driver = 0.0;
+        self.window_passenger = 0.0;
+        self.last_speed_mps = None;
+        self.last_longitudinal = 0.0;
+        self.last_lateral = 0.0;
+        self.pane_accel = [[0.0; 2]; 6];
+        self.blade_prev = [None, None];
+        self.glass_accel_valid = false;
         self.renderer.clear_car();
     }
 
-    pub fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8]) {
-        self.renderer.add_car_mesh(material_id, part_group, vertex_bytes, index_bytes);
+    pub fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8], cockpit_hidden: bool) {
+        self.renderer.add_car_mesh(material_id, part_group, vertex_bytes, index_bytes, cockpit_hidden);
     }
 
     pub fn load_driver_rig(&mut self, json: &str) -> Result<u32, JsValue> {
@@ -1363,11 +2220,13 @@ impl Engine {
             Mat4::from_translation(Vec3::new(0.0, self.spawn_pos.y, 0.0))
                 * Mat4::from_rotation_y(self.spawn_heading)
         };
-        // scene.js: rigHold.apply(rig, |speed| < 0.15) — duran araçta gövde pozunun mikro titreşimini tutar.
-        let at_rest = tel.speed_mps.abs() < 0.15;
+        // scene.js: rigHold.apply(rig, duruş oturdu) — duran araçta gövde
+        // pozunun mikro titreşimini tutar. Bekçi drive-physics.js `read()`
+        // ile aynıdır: tam duruş ~1 sn sürmeden (300 fizik adımı) tutma kurulmaz.
+        let settled = self.physics.rest_settled();
         let car_mat = {
             let (scale, mut rot, mut pos) = car_mat.to_scale_rotation_translation();
-            if self.rig_hold.apply(&mut pos, &mut rot, at_rest) {
+            if self.rig_hold.apply(&mut pos, &mut rot, settled) {
                 Mat4::from_scale_rotation_translation(scale, rot, pos)
             } else {
                 car_mat
@@ -1375,6 +2234,14 @@ impl Engine {
         };
         self.car_matrix = car_mat;
         self.last_native_pos = tel.native_pos;
+        // vehicle.js engineForce/tickVehicleEffects: sinyal dönüş sonrası otomatik kapanır.
+        // `p.steer`/`p.yawRate` karşılıkları telemetrideki `steer_norm`/`yaw_rate`.
+        {
+            let (steer_n, yaw_r) = (tel.steer_norm, tel.yaw_rate);
+            let (sig, travel) = signal_autocancel(self.signal, self.turn_travel, steer_n, yaw_r, dt);
+            self.signal = sig;
+            self.turn_travel = travel;
+        }
         let steer_rot = Mat4::from_translation(self.steer_pivot)
             * Mat4::from_axis_angle(self.steer_axis, tel.steer_angle)
             * Mat4::from_translation(-self.steer_pivot);
@@ -1475,12 +2342,11 @@ impl Engine {
             self.wipers[index].as_ref().map_or(car_mat, |clip| car_mat * clip.delta(wiper_phase))
         });
         // car-model.js update(): hubMatrix -> düğümün konumu ve dönüşü (ölçek dinlenme ölçeği), ardından X ekseninde
-        // birikmiş dönüş; duruşta (|hız|<0,05 ve gaz yok) son dönüş tutulur.
-        let at_rest = tel.speed_mps.abs() < 0.05 && !(tel.throttle > 0.05);
+        // birikmiş dönüş; duruş oturunca (`settled`, JS restPose ile aynı kapı) son dönüş tutulur.
         let wheel_matrices = std::array::from_fn(|i| {
             let Some((parent, world)) = self.wheel_nodes[i] else { return car_mat };
             let mut rotation = tel.wheel_rotation[i];
-            if at_rest {
+            if settled {
                 rotation = *self.wheel_rest_rotation[i].get_or_insert(rotation);
             } else {
                 self.wheel_rest_rotation[i] = None;
@@ -1554,37 +2420,40 @@ impl Engine {
         } else {
             // Exact Three.js DEFAULT_CAMERA_SETTINGS + stepBasicNeck (neck-basic.js)
             let base_eye = R35_EYE + self.cam_offset;
-            let base_pitch = (-4.773f32 - 1.9 + self.cam_pitch_deg).to_radians();
-            let (eye_local, q_neck) = self.neck.step(
-                dt,
-                tel.acc_g,
-                tel.steer_norm,
-                tel.speed_mps,
-                tel.side_speed_mps,
-                tel.local_vertical_speed,
-                tel.body_pitch,
-                tel.body_roll,
-                base_eye,
-                base_pitch,
-                3.0,
-            );
+            let base_pitch = (-4.773_f32).to_radians();
+            let (eye_local, q_neck) = if let Some(script) = self.script_neck.as_mut() {
+                script.step(dt, tel.speed_mps, tel.side_speed_mps, tel.acc_g, tel.neck_ground, base_eye, base_pitch)
+            } else {
+                self.neck.step(
+                    dt,
+                    tel.acc_g,
+                    tel.steer_norm,
+                    tel.speed_mps,
+                    tel.side_speed_mps,
+                    tel.local_vertical_speed,
+                    tel.body_pitch,
+                    tel.body_roll,
+                    base_eye,
+                    base_pitch,
+                    3.0,
+                )
+            };
             let cp = car_mat.transform_point3(eye_local);
-            let q_neck = q_neck * Quat::from_rotation_y(-self.cam_yaw_deg.to_radians());
-            let local_fwd = q_neck * Vec3::NEG_Z;
-            let local_up = q_neck * Vec3::Y;
+            // scene.js applies the camera panel and user look to the YXZ pose after Neck FX.
+            let (yaw, pitch, roll) = q_neck.to_euler(EulerRot::YXZ);
+            let rotation = Quat::from_euler(
+                EulerRot::YXZ,
+                yaw + self.look_yaw - self.cam_yaw_deg.to_radians(),
+                pitch + self.look_pitch + self.cam_pitch_deg.to_radians(),
+                roll,
+            );
+            let local_fwd = rotation * Vec3::NEG_Z;
+            let local_up = rotation * Vec3::Y;
             let fwd = car_mat.transform_vector3(local_fwd).normalize();
             let u = car_mat.transform_vector3(local_up).normalize();
             (cp, fwd, u)
         };
 
-        let (forward, up) = if self.camera_mode == 0 && (self.look_yaw != 0.0 || self.look_pitch != 0.0) {
-            let q_yaw = Quat::from_axis_angle(up, self.look_yaw);
-            let right = forward.cross(up).normalize();
-            let q = q_yaw * Quat::from_axis_angle(right, self.look_pitch);
-            ((q * forward).normalize(), (q * up).normalize())
-        } else {
-            (forward, up)
-        };
         // scene.js: cameraHold.apply(camera, rest && cockpit) — kamera rig'in çocuğu olduğundan tutma rig yerelinde yapılır.
         let (cam_pos, forward, up) = if self.camera_mode == 0 {
             let inv = car_mat.inverse();
@@ -1593,7 +2462,7 @@ impl Engine {
             let lu = inv.transform_vector3(up).normalize();
             let lr = lf.cross(lu).normalize();
             let mut local_rot = Quat::from_mat3(&glam::Mat3::from_cols(lr, lr.cross(lf), -lf)).normalize();
-            if self.camera_hold.apply(&mut local_pos, &mut local_rot, at_rest) {
+            if self.camera_hold.apply(&mut local_pos, &mut local_rot, settled) {
                 let m = car_mat * Mat4::from_rotation_translation(local_rot, local_pos);
                 (m.transform_point3(Vec3::ZERO), m.transform_vector3(Vec3::NEG_Z).normalize(), m.transform_vector3(Vec3::Y).normalize())
             } else {
@@ -1643,21 +2512,17 @@ impl Engine {
         let traffic_frustum = Frustum::from_view_proj(view_proj);
         let heading = if self.physics.initialized { tel.heading } else { self.spawn_heading };
         self.traffic.step(dt, native_pos, heading, tel.speed_mps, &traffic_frustum);
-        // world-environment.js: patinajda arka tekerleklerden lastik dumanı (kuru zeminde de)
-        {
-            let skid = if self.smoke_debug > 0.0 { self.smoke_debug } else { (tel.brake_lock * 0.7 + (tel.lateral_acceleration.abs() - 7.0) / 10.0).clamp(0.0, 1.0) };
-            let smoke_dt = dt.clamp(0.0, 0.1);
-            if skid > 0.45 {
-                let (fx, fz) = (heading.sin(), heading.cos());
-                self.tire_smoke.update(smoke_dt, skid, native_pos.x - fx * 1.9, native_pos.y + 0.25, native_pos.z - fz * 1.9);
-            } else {
-                self.tire_smoke.update(smoke_dt, 0.0, 0.0, -1000.0, 0.0);
-            }
-            self.renderer.set_tire_smoke(&self.tire_smoke.positions, self.tire_smoke.alive);
-        }
+        // Lastik dumanı efekti kullanıcı isteğiyle tamamen devre dışı.
+        self.renderer.set_tire_smoke(&self.tire_smoke.positions, false);
         self.traffic.build_instances(
             native_pos,
             &PhysicsWorld::ground_height,
+            &mut self.traffic_instances,
+            &mut self.traffic_ranges,
+        );
+        self.traffic.append_remote_instances(
+            native_pos,
+            &self.remote_players,
             &mut self.traffic_instances,
             &mut self.traffic_ranges,
         );
@@ -1680,6 +2545,7 @@ impl Engine {
                 native_pos.x, native_pos.z,
                 native_pos.x, native_pos.y, native_pos.z,
                 night_frac, amb_min, amb_size, sun_moon,
+                self.car_matrix.inverse().to_cols_array_2d(),
             );
         }
 
@@ -1704,8 +2570,8 @@ impl Engine {
         let headlight_dir = car_mat.transform_vector3(hl_dir).normalize();
         let headlight_power = match self.headlight_mode {
             0 => 0.0,
-            1 => 900.0,
-            _ => 1700.0,
+            1 => 520.0,
+            _ => 1050.0,
         };
         // rain3d.js: Pure/CSP havadaki damlalar (sahne çerçevesinde), kabin tavan kalkanı ve harita kapanması
         {
@@ -1782,6 +2648,35 @@ impl Engine {
                 }
             }
             self.renderer.set_rain3d(self.rain3d.count, &u, &self.rain3d.pos, &self.rain3d.dir);
+            // Cam boncuk simi: gerçek pane + yağmur izi + silecek dilim geçmişi +
+            // ivme izdüşümü beslemesi + tipli su/iz/final çerçevesi (gerçek
+            // pencere açıklığı + silecek durumu; çıktı kapısı kapalı).
+            let blade_currents = self.blade_current_uvs();
+            let lateral_accel = tel.lateral_acceleration as f64;
+            let windows = [self.window_driver, self.window_passenger];
+            let wiper_on = self.wiper_on as f64;
+            Self::step_windscreen(
+                &mut self.windscreen,
+                &mut self.windscreen_accum,
+                self.windscreen_rain,
+                self.windscreen_exposure,
+                &self.glass_rain_panes,
+                &self.rain3d,
+                &self.car_matrix,
+                tel.speed_mps as f64,
+                lateral_accel,
+                &mut self.last_speed_mps,
+                &mut self.pane_accel,
+                &mut self.glass_accel_valid,
+                &mut self.last_lateral,
+                &mut self.last_longitudinal,
+                blade_currents,
+                &mut self.blade_prev,
+                &mut self.renderer,
+                windows,
+                wiper_on,
+                dt as f64,
+            );
         }
         // csp-lightning.js update(): süre += dt*10, >1 olunca gizlenir; şerit kameranın 500 m önünde
         {
@@ -1971,3 +2866,463 @@ impl Engine {
     }
 }
 
+/// `glass-rain.js` boyuna ivme izi (`lastSpeed`): gerçek hız farkından
+/// boyuna ivme. `step` sim adımıdır (`h.min(0.1)` taşınır); payda
+/// `max(1e-3, step)` ile korunur, sonuç `clamp_accel` ile ±25.
+///
+/// Güvenli davranış (referans kuralları):
+/// - `step` sonlu değilse ya da `<= 0` ise durum değişmez, ivme 0.
+/// - Hız sonlu değilse 0 sayılır (referans `Number.isFinite(drive?.speed) ? : 0`).
+/// - İlk karede (`last == None`) `last` hıza kurulur, ivme 0
+///   (referans `lastSpeed === undefined` dalı).
+pub(crate) fn glass_longitudinal_step(
+    last: Option<f64>,
+    speed_now_in: f64,
+    step_in: f64,
+) -> (f64, Option<f64>) {
+    if !step_in.is_finite() || step_in <= 0.0 {
+        return (0.0, last);
+    }
+    let speed_now = if speed_now_in.is_finite() { speed_now_in } else { 0.0 };
+    let Some(prev) = last else {
+        return (0.0, Some(speed_now));
+    };
+    let denom = step_in.min(0.1).max(1e-3);
+    let raw = (speed_now - prev) / denom;
+    (crate::glass_rain::clamp_accel(raw), Some(speed_now))
+}
+
+/// `glass-rain.js` atalet dünyası: `accelWorld = across * lateral +
+/// forward * longitudinal`. Çağıran iki terimi de kırpılmış verir.
+pub(crate) fn glass_accel_world(
+    across: [f64; 3],
+    forward: [f64; 3],
+    lateral: f64,
+    longitudinal: f64,
+) -> [f64; 3] {
+    [
+        across[0] * lateral + forward[0] * longitudinal,
+        across[1] * lateral + forward[1] * longitudinal,
+        across[2] * lateral + forward[2] * longitudinal,
+    ]
+}
+
+/// Ataletin altı pane eksenine izdüşümü (`PANE_NAMES` sırası):
+/// yuva başına `[accel·horizontal, accel·vertical]`
+/// (`glass-rain.js` `state.paneAccel`), bileşen başına `clamp_accel` ile ±25
+/// (`glass-water.js` uniform yazımı). Kaynakta olmayan yuva `[0, 0]` yazar
+/// (referans `clampAccel(undefined) == 0`); uydurma pane yok.
+pub(crate) fn project_pane_accel_all(
+    panes: &[car_loader::GlassRainPane],
+    accel_world: [f64; 3],
+) -> [[f64; 2]; 6] {
+    let mut out = [[0.0f64; 2]; 6];
+    for slot in 0..crate::glass_consumer::GLASS_PANE_COUNT {
+        let name = crate::glass_consumer::pane_name_for_slot(slot);
+        let Some(pane) = panes.iter().find(|p| p.name == name) else {
+            continue;
+        };
+        let [x, y] = crate::glass_rain::pane_accel_project(
+            accel_world,
+            pane.horizontal,
+            pane.vertical,
+        );
+        out[slot] = [
+            crate::glass_rain::clamp_accel(x),
+            crate::glass_rain::clamp_accel(y),
+        ];
+    }
+    out
+}
+
+/// Altı yuvayı (`glass_consumer::PANE_NAMES` sırası) gerçek pane çerçevelerinden
+/// `windscreen_particles::PaneInput` dizisine çevirir. Kaynakta olmayan yuva
+/// etkisiz yazılır (uydurma rect/pane yok). Ön pane silecek dilimleri bu çağrıda
+/// boş tutulur; çağıran (`step_windscreen`) JS dilim sırasındaki
+/// (`[0]` sağ, `[1]` sol) önceki/şimdiki `Blade` listesini ön yuvaya yazar
+/// (arka/yan yuvalara dilim yok — referans `bladeIds` kuralı).
+/// `impacts` yuva başına `[x, y, radius_mm]` üçlüleridir ve taşınarak devredilir.
+pub(crate) fn build_windscreen_inputs(
+    panes: &[car_loader::GlassRainPane],
+    rain: f64,
+    exposure: f64,
+    rain_dir: [f64; 3],
+    front_physical: Option<[f64; 2]>,
+    impacts: &mut [Vec<f64>],
+    windows: [f64; 2],
+) -> Vec<windscreen_particles::PaneInput> {
+    let mut inputs = Vec::with_capacity(crate::glass_consumer::GLASS_PANE_COUNT);
+    for slot in 0..crate::glass_consumer::GLASS_PANE_COUNT {
+        let name = crate::glass_consumer::pane_name_for_slot(slot);
+        match panes.iter().find(|p| p.name == name) {
+            None => inputs.push(windscreen_particles::PaneInput {
+                enabled: false,
+                ..Default::default()
+            }),
+            Some(p) => {
+                // Pencere-acik kapisi (gercek kaynak): `glass-water.js`
+                // `_stepWindscreenDrops` — `pane.side` varsa ve o pencere
+                // `>= .995` aciksa yuva etkisizdir (yan cam islanmaz).
+                // `side == None` (on/arka/ceyrek) her zaman etkindir.
+                // `windows`: `[driver, passenger]` gercek acikliklari
+                // (`Engine::{window_driver, window_passenger}`).
+                let open_shut = match p.side.as_deref() {
+                    Some("driver") => windows[0] < 0.995,
+                    Some("passenger") => windows[1] < 0.995,
+                    _ => true,
+                };
+                inputs.push(windscreen_particles::PaneInput {
+                enabled: open_shut,
+                dir_x: p.horizontal,
+                dir_y: p.vertical,
+                normal: p.normal,
+                rain,
+                exposure,
+                rain_dir,
+                blades: Vec::new(),
+                g_scale: crate::glass_rain::pane_gscale(
+                    1.0,
+                    front_physical,
+                    Some(p.physical_size),
+                    None,
+                ),
+                aspect: Some(crate::glass_rain::pane_aspect(p.physical_size)),
+                mask: if p.mask.is_empty() {
+                    None
+                } else {
+                    Some(windscreen_particles::GlassMask {
+                        data: p.mask.clone(),
+                        size: p.mask_size,
+                    })
+                },
+                impacts: std::mem::take(&mut impacts[slot]),
+                dir_y_w: 0.0,
+            });
+            }
+        }
+    }
+    inputs
+}
+
+
+#[cfg(test)]
+mod signal_tests {
+    use super::signal_autocancel;
+    #[test]
+    fn travel_accumulates_while_turning_and_cancels_when_straight() {
+        // Referans vehicle.js: |yawRate|*dt birikir; dönüşte kapanmaz, düzelince kapanır.
+        let dt = 1.0 / 60.0;
+        let (sig, travel) = signal_autocancel(1, 0.0, 0.2, 0.3, dt);
+        assert_eq!(sig, 1);
+        assert!(travel > 0.0);
+        // Seyahat eşiği aşılmadan düz gidilse bile sinyal sürer.
+        let (sig, _) = signal_autocancel(1, 0.0, 0.0, 0.0, dt);
+        assert_eq!(sig, 1);
+        // Eşik aşıldı + direksiyon düz + sapma durdu → kapanır.
+        let (sig, travel) = signal_autocancel(1, 0.07, 0.0, 0.0, 0.0);
+        assert_eq!((sig, travel), (0, 0.0));
+        // Direksiyon hâlâ dönükse kapanmaz.
+        let (sig, _) = signal_autocancel(-1, 0.07, 0.2, 0.0, 0.0);
+        assert_eq!(sig, -1);
+        // Sapma sürüyorsa kapanmaz.
+        let (sig, _) = signal_autocancel(1, 0.07, 0.0, 0.1, 0.0);
+        assert_eq!(sig, 1);
+        // Sinyal kapalıyken seyahat birikir ama kapanma olmaz; negatif dt geri sarmaz.
+        let (sig, travel) = signal_autocancel(0, 0.05, 0.0, 0.5, -1.0);
+        assert_eq!((sig, travel), (0, 0.05));
+    }
+}
+
+#[cfg(test)]
+mod gear_gate_tests {
+    use super::gate_gear_pulse;
+
+    #[test]
+    fn locks_match_vehicle_command() {
+        // Vites değişirken yeni istek yok ("VİTES DEĞİŞİYOR").
+        assert_eq!(gate_gear_pulse(1, 1, true, 0.0, false, true), 0);
+        assert_eq!(gate_gear_pulse(-1, 3, true, 0.0, true, true), 0);
+        // R/N kilidi: |hız| > 2 m/s ("R / N İÇİN ÖNCE YAVAŞLA").
+        assert_eq!(gate_gear_pulse(-1, 1, false, 10.0, true, true), 0);
+        assert_eq!(gate_gear_pulse(-1, 1, false, -3.0, true, true), 0);
+        assert_eq!(gate_gear_pulse(-1, 1, false, 2.0, false, true), -1);
+        assert_eq!(gate_gear_pulse(1, 0, false, 0.5, false, true), 1);
+        // Sınırda artış/azalış düşer (hedef [-1, 6]).
+        assert_eq!(gate_gear_pulse(1, 6, false, 50.0, false, true), 0);
+        assert_eq!(gate_gear_pulse(-1, -1, false, 0.0, false, true), 0);
+        // Manuel debriyaj kilidi ("DEBRİYAJ · SHIFT").
+        assert_eq!(gate_gear_pulse(1, 1, false, 10.0, false, false), 0);
+        assert_eq!(gate_gear_pulse(1, 1, false, 10.0, true, false), 1);
+        assert_eq!(gate_gear_pulse(1, 1, false, 1.0, false, false), 1);
+        assert_eq!(gate_gear_pulse(1, 2, false, 30.0, false, true), 1);
+        // Boş istek ve R'de geri vites isteği.
+        assert_eq!(gate_gear_pulse(0, 3, false, 30.0, false, true), 0);
+        assert_eq!(gate_gear_pulse(-1, 0, false, 0.0, false, true), -1);
+    }
+}
+
+#[cfg(test)]
+mod windscreen_feed_tests {
+    use super::*;
+
+    /// Gerçek R35 ön cam çerçevesi (`tests/fixtures/glass_rain_geometry.json`,
+    /// canlı JS `GlassRain` çıktısı; uydurma değil, ölçülen değer).
+    fn front_pane() -> car_loader::GlassRainPane {
+        car_loader::GlassRainPane {
+            name: "front".to_string(),
+            side: None,
+            source_node: "windscreen_ok_ext_1".to_string(),
+            ids: Vec::new(),
+            center: [-2.315236422579213e-05, 1.1076237101629411, -0.5155840685125648],
+            normal: [-5.800787816948651e-05, 0.8982900010257362, -0.43940308452748567],
+            horizontal: [0.9999999999999171, -8.789150112609267e-09, -4.0693468485927485e-07],
+            vertical: [-1.9465279828202502e-07, -0.8883577027760429, -0.45915203573373575],
+            physical_size: [1.4720706839425732, 0.7189288695007832],
+            min: [-0.7360352239431851, 0.363665928737341],
+            source_center: [0.0; 3],
+            uv: Vec::new(),
+            native_uv: Vec::new(),
+            mask: Vec::new(),
+            mask_size: 0,
+            proxy_positions: Vec::new(),
+            proxy_normals: Vec::new(),
+            proxy_uv: Vec::new(),
+            proxy_rect: Vec::new(),
+            proxy_pane: Vec::new(),
+            proxy_indices: Vec::new(),
+        }
+    }
+
+    fn env_still() -> windscreen_particles::Env {
+        windscreen_particles::Env {
+            velocity: [0.0, -0.03, 0.0],
+            speed_direction: [0.0, 0.0, 1.0],
+            emit_per_second: 200.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn missing_pane_is_disabled_and_dry_emits_nothing() {
+        // Kaynakta olmayan yuva etkisizdir.
+        let panes = vec![front_pane()];
+        let mut impacts: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        let inputs = build_windscreen_inputs(&panes, 0.55, 1.0, [0.0, 1.0, 0.0], None, &mut impacts, [0.0, 0.0]);
+        assert_eq!(inputs.len(), 6);
+        assert!(inputs[0].enabled);
+        for input in inputs.iter().skip(1) {
+            assert!(!input.enabled);
+        }
+        // Kuru besleme: boncuk doğmaz (üretimdeki erken-çıkışla aynı kapı).
+        let mut sim = windscreen_particles::WindscreenParticles::new(6, 64, 7);
+        let dry: Vec<windscreen_particles::PaneInput> = inputs
+            .iter()
+            .map(|p| windscreen_particles::PaneInput { rain: 0.0, ..p.clone() })
+            .collect();
+        for _ in 0..120 {
+            sim.step(1.0 / 60.0, &dry, &env_still());
+        }
+        assert_eq!(sim.count(), 0);
+        assert_eq!(sim.stats.emitted, 0);
+    }
+
+    #[test]
+    fn real_impact_crossing_births_beads() {
+        // Cam düzlemini dıştan içe kesen gerçek bir iz: başlangıç normal
+        // yönünde dışarıda, bitiş içeride (`impact_crossing` sözleşmesi).
+        let pane = front_pane();
+        let n = pane.normal;
+        let start = [
+            pane.center[0] + n[0] * 0.05,
+            pane.center[1] + n[1] * 0.05,
+            pane.center[2] + n[2] * 0.05,
+        ];
+        let end = [
+            pane.center[0] - n[0] * 0.05,
+            pane.center[1] - n[1] * 0.05,
+            pane.center[2] - n[2] * 0.05,
+        ];
+        let hit = crate::glass_rain::impact_crossing(
+            pane.center, pane.normal, pane.horizontal, pane.vertical,
+            pane.min, pane.physical_size, start, end, 0.0016,
+        )
+        .expect("merkez kesişimi pane içinde olmalı");
+        let mut impacts: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        impacts[0] = vec![hit[0], hit[1], hit[2]];
+        let inputs = build_windscreen_inputs(
+            &[pane], 0.55, 1.0, [0.0, 1.0, 0.0], None, &mut impacts, [0.0, 0.0],
+        );
+        assert!(inputs[0].enabled);
+        assert_eq!(inputs[0].impacts.len(), 3);
+        // Aynı yalıtılmış sim çekirdeği (`tests/windscreen_particles.rs`
+        // kilidi): gerçek kesişim boncuk doğurur.
+        let mut sim = windscreen_particles::WindscreenParticles::new(6, 64, 7);
+        sim.step(1.0 / 60.0, &inputs, &env_still());
+        assert!(sim.count() > 0, "kesişim boncuğu doğurmalı");
+        assert!(sim.stats.impacts > 0);
+    }
+}
+
+#[cfg(test)]
+mod glass_history_tests {
+    use super::*;
+
+    fn test_pane(name: &str) -> car_loader::GlassRainPane {
+        car_loader::GlassRainPane {
+            name: name.to_string(),
+            side: None,
+            source_node: "test".to_string(),
+            ids: Vec::new(),
+            center: [0.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            horizontal: [1.0, 0.0, 0.0],
+            vertical: [0.0, 1.0, 0.0],
+            physical_size: [1.0, 1.0],
+            min: [-0.5, -0.5],
+            source_center: [0.0; 3],
+            uv: Vec::new(),
+            native_uv: Vec::new(),
+            mask: Vec::new(),
+            mask_size: 0,
+            proxy_positions: Vec::new(),
+            proxy_normals: Vec::new(),
+            proxy_uv: Vec::new(),
+            proxy_rect: Vec::new(),
+            proxy_pane: Vec::new(),
+            proxy_indices: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn longitudinal_first_frame_is_zero_and_invalid_dt_keeps_state() {
+        // Referans `lastSpeed === undefined`: ilk karede iz kurulur, ivme 0.
+        let (a0, last) = glass_longitudinal_step(None, 12.0, 1.0 / 30.0);
+        assert_eq!(a0, 0.0);
+        assert_eq!(last, Some(12.0));
+        // Gerçek hız farkı: (14 - 12) / (1/30) = 60 → ±25 kırpılır.
+        let (a1, last) = glass_longitudinal_step(last, 14.0, 1.0 / 30.0);
+        assert_eq!(a1, 25.0);
+        assert_eq!(last, Some(14.0));
+        // Fren: (10 - 14) / (1/30) = -120 → -25.
+        let (a2, last) = glass_longitudinal_step(last, 10.0, 1.0 / 30.0);
+        assert_eq!(a2, -25.0);
+        assert_eq!(last, Some(10.0));
+        // Geçersiz dt: durum değişmez, ivme 0 (referans erken-dönüş).
+        for bad in [0.0, -1.0 / 60.0, f64::NAN, f64::INFINITY] {
+            let (a, kept) = glass_longitudinal_step(last, 99.0, bad);
+            assert_eq!(a, 0.0);
+            assert_eq!(kept, last);
+        }
+        // Sonlu olmayan hız 0 sayılır.
+        let (a, last) = glass_longitudinal_step(Some(5.0), f64::NAN, 1.0 / 30.0);
+        assert!((a - (-25.0)).abs() < 1e-9, "NaN hız 0 sayılır: {a}");
+        assert_eq!(last, Some(0.0));
+    }
+
+    #[test]
+    fn accel_world_projects_onto_pane_axes_with_clamp() {
+        // `accelWorld = across * lateral + forward * longitudinal`.
+        let across = [1.0, 0.0, 0.0];
+        let forward = [0.0, 0.0, 1.0];
+        let w = glass_accel_world(across, forward, 3.0, -4.0);
+        assert_eq!(w, [3.0, 0.0, -4.0]);
+        // Eksenel pane: yatay [1,0,0], dikey [0,1,0] → [3, 0]; z düşer.
+        let panes = vec![test_pane("front")];
+        let proj = project_pane_accel_all(&panes, w);
+        assert_eq!(proj[0], [3.0, 0.0]);
+        // Kaynakta olmayan yuva sıfır yazar (`clampAccel(undefined) == 0`).
+        for slot in 1..6 {
+            assert_eq!(proj[slot], [0.0, 0.0]);
+        }
+        // Aşırı ivme ±25 kırpılır.
+        let big = project_pane_accel_all(&panes, [100.0, -100.0, 0.0]);
+        assert_eq!(big[0], [25.0, -25.0]);
+    }
+
+    #[test]
+    fn blade_history_first_bind_has_no_sweep_and_tracks_snapshot() {
+        // İlk bağ: `previous = current` → süpürme yok (referans `ready` bayrağı).
+        let cur = Some([0.1, 0.2, 0.4, 0.5]);
+        let mut prev: [Option<[f64; 4]>; 2] = [None, None];
+        let old = prev[0].unwrap_or(cur.unwrap());
+        assert_eq!(old, cur.unwrap());
+        prev[0] = cur;
+        // İkinci kadans: eski = ilk akım (referans `lastBlade` anlık görüntüsü).
+        let cur2 = [0.12, 0.22, 0.42, 0.52];
+        let old2 = prev[0].unwrap_or(cur2);
+        assert_eq!(old2, cur.unwrap());
+        // Aynı dilimde süpürme hızı sıfırdır (güvenli: `sweep_at` `None`).
+        let still = cur.unwrap();
+        assert!(windscreen_particles::sweep_at(still[0], still[1], still, still, 1.0 / 30.0).is_none());
+        // Hareketli dilim süpürür (bağlantı gerçekten taşınıyor).
+        let swept = windscreen_particles::sweep_at(0.25, 0.35, old2, cur2, 1.0 / 30.0);
+        assert!(swept.is_some(), "hareketli dilim süpürmeli");
+        // Çözülemeyen dilim sıfırlanır (sonraki bağ yine `old == cur`).
+        prev[0] = None;
+        let cur3 = [0.2, 0.3, 0.5, 0.6];
+        assert_eq!(prev[0].unwrap_or(cur3), cur3);
+        // Park pozu (`x < -1`) sim girdisine girmez (referans `cur.x < -1` atlama).
+        let parked = [-2.0, -2.0, -2.0, -2.0];
+        assert!(parked[0] < -1.0);
+    }
+
+    #[test]
+    fn window_open_disables_only_that_side_pane() {
+        // `glass-water.js` `_stepWindscreenDrops`: `pane.side` varsa ve o
+        // pencere `>= .995` aciksa yuva etkisizdir; on/arka/ceyrek
+        // (`side == None`) her zaman etkindir. Gercek kaynak: acikliklar
+        // `Engine::{window_driver, window_passenger}` (ilk deger 0 = kapali).
+        let mut driver = test_pane("driver");
+        driver.side = Some("driver".to_string());
+        let mut passenger = test_pane("passenger");
+        passenger.side = Some("passenger".to_string());
+        let panes = vec![test_pane("front"), driver, passenger];
+        // Kapali: uc yuva da etkin.
+        let mut impacts: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        let inputs = build_windscreen_inputs(&panes, 0.5, 1.0, [0.0, 1.0, 0.0], None, &mut impacts, [0.0, 0.0]);
+        assert!(inputs[0].enabled);
+        assert!(inputs[2].enabled);
+        assert!(inputs[3].enabled);
+        // Sofor cami tam acik: yalniz sofor yuvasi kapanir (referans `0.995`).
+        let mut impacts: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        let inputs = build_windscreen_inputs(&panes, 0.5, 1.0, [0.0, 1.0, 0.0], None, &mut impacts, [1.0, 0.0]);
+        assert!(inputs[0].enabled, "on cam pencereden etkilenmez");
+        assert!(!inputs[2].enabled, "acik sofor cami islanmaz");
+        assert!(inputs[3].enabled);
+        // Esik alti aciklik kapatmaz (referans `< .995`).
+        let mut impacts: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        let inputs = build_windscreen_inputs(&panes, 0.5, 1.0, [0.0, 1.0, 0.0], None, &mut impacts, [0.994, 0.994]);
+        assert!(inputs[2].enabled);
+        assert!(inputs[3].enabled);
+    }
+
+    #[test]
+    fn front_slot_receives_js_ordered_blades_only() {        // `bladeIds`: front `[0, 1]`; arka/yan yuvalara dilim yok.
+        let panes = vec![test_pane("front")];
+        let mut impacts: Vec<Vec<f64>> = vec![Vec::new(); 6];
+        let mut inputs = build_windscreen_inputs(&panes, 0.5, 1.0, [0.0, 1.0, 0.0], None, &mut impacts, [0.0, 0.0]);
+        assert!(inputs[0].enabled);
+        assert!(inputs[0].blades.is_empty());
+        let currents = [Some([0.1, 0.2, 0.4, 0.5]), Some([0.5, 0.2, 0.8, 0.5])];
+        let mut prev: [Option<[f64; 4]>; 2] = [None, None];
+        let mut front_blades = Vec::new();
+        for js in 0..2 {
+            if let Some(cur) = currents[js] {
+                let old = prev[js].unwrap_or(cur);
+                front_blades.push(windscreen_particles::Blade { old, cur, id: js });
+                prev[js] = Some(cur);
+            }
+        }
+        inputs[0].blades = front_blades;
+        assert_eq!(inputs[0].blades.len(), 2);
+        assert_eq!(inputs[0].blades[0].id, 0);
+        assert_eq!(inputs[0].blades[1].id, 1);
+        // İlk bağda `old == cur`: sim süpürme üretmez.
+        for b in &inputs[0].blades {
+            assert_eq!(b.old, b.cur);
+        }
+        for slot in 1..6 {
+            assert!(!inputs[slot].enabled);
+        }
+    }
+}

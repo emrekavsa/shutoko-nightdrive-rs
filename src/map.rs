@@ -108,6 +108,45 @@ pub struct MapManifest {
     pub lights: Vec<ManifestLight>,
     #[serde(default)]
     pub tiles: HashMap<String, ManifestTile>,
+    #[serde(rename = "textureDimensions", default)]
+    pub texture_dimensions: HashMap<String, Vec<u32>>,
+    #[serde(rename = "textureLods", default)]
+    pub texture_lods: HashMap<String, HashMap<String, String>>,
+}
+
+impl MapManifest {
+    /// Applies the 2048 texture LOD cap to material texture slots so `Renderer`
+    /// looks up the exact same paths that `MapStream` decodes and uploads.
+    pub fn apply_texture_lods(&mut self) {
+        const TEXTURE_CAP: u32 = 2048;
+        const SLOTS: [&str; 9] = [
+            "map",
+            "normalMap",
+            "roughnessMap",
+            "metalnessMap",
+            "aoMap",
+            "detailMap",
+            "emissiveMap",
+            "alphaMap",
+            "detailNormalMap",
+        ];
+        for mat in &mut self.materials {
+            let Some(obj) = mat.as_object_mut() else { continue };
+            for slot in SLOTS {
+                let Some(path) = obj.get(slot).and_then(|v| v.as_str()) else { continue };
+                let Some(size) = self.texture_dimensions.get(path) else { continue };
+                if size.iter().copied().max().unwrap_or(0) > TEXTURE_CAP {
+                    if let Some(lod) = self
+                        .texture_lods
+                        .get(path)
+                        .and_then(|l| l.get(&TEXTURE_CAP.to_string()))
+                    {
+                        obj.insert(slot.to_string(), serde_json::Value::String(lod.clone()));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[repr(C)]
@@ -223,5 +262,38 @@ impl LightIndex {
                 color_power: [l.color[0], l.color[1], l.color[2], power],
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MapManifest;
+
+    #[test]
+    fn apply_texture_lods_rewrites_over_2048_slots() {
+        let json = r#"{
+            "materials": [{
+                "name": "mat_signs_tatsumi",
+                "map": "textures/sign_big.dds",
+                "emissiveMap": "textures/sign_em.dds",
+                "normalMap": "textures/sign_small.dds"
+            }],
+            "textureDimensions": {
+                "textures/sign_big.dds": [5120, 5120],
+                "textures/sign_em.dds": [3072, 3072],
+                "textures/sign_small.dds": [1024, 1024]
+            },
+            "textureLods": {
+                "textures/sign_big.dds": { "2048": "textures/sign_big-2048.dds" },
+                "textures/sign_em.dds": { "2048": "textures/sign_em-2048.dds" },
+                "textures/sign_small.dds": { "2048": "textures/sign_small-2048.dds" }
+            }
+        }"#;
+        let mut manifest: MapManifest = serde_json::from_str(json).unwrap();
+        manifest.apply_texture_lods();
+        let mat = manifest.materials[0].as_object().unwrap();
+        assert_eq!(mat["map"], "textures/sign_big-2048.dds");
+        assert_eq!(mat["emissiveMap"], "textures/sign_em-2048.dds");
+        assert_eq!(mat["normalMap"], "textures/sign_small.dds");
     }
 }

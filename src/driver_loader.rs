@@ -152,7 +152,30 @@ pub fn load_driver<S: DriverSink>(sink: &mut S, parsed: &DriverParsed, car_meta:
     for (i, n) in nodes_json.iter().enumerate() {
         if let Some(name) = n["name"].as_str().filter(|s| !s.is_empty()) { by_name.entry(name.to_string()).or_default().push(i); }
     }
+    // car-model.js `driverConfig.hideObjects`: gizli düğüm görünmezdir
+    // (R35 car.json: DRIVER:HELMET, DRIVER:GEO_Driver_FACE). JS önce tam adı,
+    // sonra `:ad` ile biteni arar; alt ağaçla birlikte gizlenir. Burada mesh
+    // yüklemesi atlanır (görünmez mesh GPU'ya çıkmaz).
     let driver = &car_meta["driver"];
+    let hide: Vec<String> = driver["hideObjects"].as_array().cloned().unwrap_or_default()
+        .iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect();
+    let mut hidden = vec![false; nodes_json.len()];
+    for (i, n) in nodes_json.iter().enumerate() {
+        let name = n["name"].as_str().unwrap_or("");
+        if hide.iter().any(|h| name == h || name.ends_with(&format!(":{h}"))) {
+            hidden[i] = true;
+        }
+    }
+    for i in 0..nodes_json.len() {
+        let mut p = parent_of[i];
+        while p >= 0 {
+            if hidden[p as usize] {
+                hidden[i] = true;
+                break;
+            }
+            p = parent_of[p as usize];
+        }
+    }
     if let Some(base_pose) = driver["basePose"].as_object() {
         for (name, entries) in base_pose {
             let mats: Vec<Value> = if entries.get(0).map(|e| e.is_array()).unwrap_or(false) { entries.as_array().cloned().unwrap() } else { vec![entries.clone()] };
@@ -207,7 +230,11 @@ pub fn load_driver<S: DriverSink>(sink: &mut S, parsed: &DriverParsed, car_meta:
     let joints = sink.load_driver_rig(&rig.to_string())?;
 
     let mut mesh_count = 0usize;
-    for n in &nodes_json {
+    for (node_idx, n) in nodes_json.iter().enumerate() {
+        // hideObjects: gizli düğümün mesh'i yüklenmez (car-model.js visible=false karşılığı).
+        if hidden[node_idx] {
+            continue;
+        }
         let (Some(mesh), Some(skin)) = (n["mesh"].as_u64(), n["skin"].as_u64()) else { continue };
         let j_off = skin_offsets.get(skin as usize).copied().unwrap_or(0) as f64;
         for prim in gltf["meshes"][mesh as usize]["primitives"].as_array().cloned().unwrap_or_default() {

@@ -17,37 +17,39 @@ const devPreferences = () => ({
 });
 
 // JS vite.config.mjs shutoko-music-probe birebir: aynı-origin sessiz prob + yardımcı
-// otomatik başlatma (yalnız dev). Müzik yardımcısı sunucuyla birlikte başlar,
+// otomatik başlatma (dev ve preview). Müzik yardımcısı sunucuyla birlikte başlar,
 // kapanınca kapanır. Port doluysa (yardımcı zaten elle açıksa) sessizce çıkar.
+function attachMusicHelper(server) {
+  const helper = spawn(process.execPath, [path.resolve(__dirname, "public/now-playing/helper.mjs")], { stdio: "ignore" });
+  helper.on("error", () => {});
+  const stop = () => { try { helper.kill(); } catch {} };
+  server.httpServer?.once("close", stop);
+  process.once("exit", stop);
+  server.middlewares.use("/__music-helper", async (_req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "no-store");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1500);
+    try {
+      const probe = await fetch("http://127.0.0.1:8794/media", {
+        signal: controller.signal,
+        headers: { Origin: "http://127.0.0.1:8781" },
+      });
+      const ct = probe.headers.get("content-type") || "";
+      res.end(JSON.stringify({ up: probe.ok && ct.startsWith("application/x-ndjson") }));
+      probe.body?.cancel?.().catch(() => {});
+    } catch {
+      res.end(JSON.stringify({ up: false }));
+    } finally {
+      clearTimeout(timeout);
+    }
+  });
+}
+
 const musicProbe = () => ({
   name: "shutoko-music-probe",
-  apply: "serve",
-  configureServer(server) {
-    const helper = spawn(process.execPath, [path.resolve(__dirname, "public/now-playing/helper.mjs")], { stdio: "ignore" });
-    helper.on("error", () => {});
-    const stop = () => { try { helper.kill(); } catch {} };
-    server.httpServer?.once("close", stop);
-    process.once("exit", stop);
-    server.middlewares.use("/__music-helper", async (_req, res) => {
-      res.setHeader("Content-Type", "application/json");
-      res.setHeader("Cache-Control", "no-store");
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
-      try {
-        const probe = await fetch("http://127.0.0.1:8794/media", {
-          signal: controller.signal,
-          headers: { Origin: "http://127.0.0.1:8781" },
-        });
-        const ct = probe.headers.get("content-type") || "";
-        res.end(JSON.stringify({ up: probe.ok && ct.startsWith("application/x-ndjson") }));
-        probe.body?.cancel?.().catch(() => {});
-      } catch {
-        res.end(JSON.stringify({ up: false }));
-      } finally {
-        clearTimeout(timeout);
-      }
-    });
-  },
+  configureServer: attachMusicHelper,
+  configurePreviewServer: attachMusicHelper,
 });
 
 export default defineConfig({

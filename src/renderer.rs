@@ -2,9 +2,16 @@ use crate::dds::parse_dds;
 use crate::map::{Frustum, ManifestMaterial};
 use crate::traffic::{TrafficInstance, MAX_TRAFFIC_INSTANCES};
 use bytemuck::{Pod, Zeroable};
+use crate::glass_consumer::{GlassFinalUniform, GlassPaneEntry, GlassTraceUniform};
 use glam::{Mat4, Vec3};
 use std::collections::{HashMap, HashSet};
 use wgpu::util::DeviceExt;
+
+/// R35 egzoz alevi CPU modeli (`src/exhaust-flames.js` zamanlama/zarf/kare
+/// seçimi 1:1; DDS doku + SpotLight için gereken tarayıcı/lib çağrıları rapor
+/// bölümündedir — bu dosya yalnız saat + uniform paketler).
+#[path = "exhaust_flame.rs"]
+mod exhaust_flame;
 
 const MSAA_SAMPLES: u32 = 4;
 const MIRROR_INTERVAL: f32 = 1.0 / 60.0;
@@ -62,6 +69,60 @@ struct WaterSimUniform {
     blades: [f32; 4],
     accel: [f32; 4],
 }
+
+/// `src/shaders/glass_water.wgsl` `GlassWaterUniform` ile birebir ayni duzen:
+/// header 8 x f32 (dt, field_push, carry, fading, fade_normal, fade_fast,
+/// reset, wipers) + 3 ön/arka silecek dilimi + 3 eski dilim + 6 pano ataleti.
+/// Kaynak: `src/glass-water-shaders.js` `waterStateShader` uniform listesi +
+/// `src/glass-water.js` `GlassWater.update` yazim sirasi. `pane_accel` WGSL'de
+/// `array<vec4<f32>, 6>` oldugu icin vec2 yerine vec4 tasiyip yalniz `.xy`
+/// okunur (w bos).
+#[repr(C)]
+#[derive(Copy, Clone, Pod, Zeroable)]
+struct GlassWaterUniform {
+    header: [f32; 8],
+    blades: [[f32; 4]; 3],
+    old_blades: [[f32; 4]; 3],
+    pane_accel: [[f32; 4]; 6],
+}
+
+/// Referans `WATER_SIZE` (glass-water-shaders.js: 2048x2048) + `WATER_RECTS`
+/// (6 pano tek atlas). Iz/final/optik pass'leri baska ajanlarda; burada yalniz
+/// durum pass'i (`step_glass_water`) calisir.
+const GLASS_WATER_SIZE: u32 = 2048;
+const GLASS_WATER_GROUPS: u32 = GLASS_WATER_SIZE / 8;
+/// Canli kapi: `false` iken 2048² dispatch + per-frame kopya kesinlikle calismaz.
+/// Acma kosulu (`glass_optics_status` `gateReady`): pane tablosu + proxy corba +
+/// damla girdisi + tipli dilim/atalet cercevesi + drop detail + probe — hepsi
+/// gercek hatta bagli (2026-12-13 dogrulandi). Buna ragmen kapali tutulur:
+/// kalici acma referans A/B + temiz-makine FPS kapisi + on-cam gorunum onayi
+/// bekler. Mevcut on-cam `windscreen_sim` yolu bu kapidan etkilenmez.
+const GLASS_WATER_LIVE: bool = false;
+/// pfxWindscreen damga cizimi (`glass_drops.wgsl` <- `windscreen-drops.js`).
+/// CPU `pack()` ciktisi buraya yuklenir; cizim `GLASS_WATER_LIVE` arkasinda
+/// state compute'tan sonra `write` dokusuna eklenir. 32768 instance ~2.3 MB
+/// (18 float/instance); asan canli sayi sessizce kesilir (pay bicme yok).
+pub(crate) const GLASS_DROPS_MAX_INSTANCES: usize = 32768;
+/// Park halindeki silecek dilimi: pano disinda (-2), supurme yapmaz.
+/// Kaynak: glass-water.js `setRain` ilk degeri `(-2,-2,-2,-2)`.
+const GLASS_PARKED_BLADE: [f32; 4] = [-2.0, -2.0, -2.0, -2.0];
+
+/// Tuketici zinciri olculeri. Kaynak: `glass-water.js` `TRACE_SIZE` 1024,
+/// `FINAL_SIZE` 2048; iz/final `Rgba8Unorm`, silecek kiri 256x1 `R32Float`.
+/// Mip zinciri: su her iki hedefte tam zincir (2048 -> 12 seviye, JS
+/// `generateMipmaps: true` x2; C terimi LOD 3.5 `water_write`i okur),
+/// izde `trace_read` tam zincir (1024 -> 11 seviye; final 16 tap LOD 4.5 okur),
+/// `trace_write` tek mip (JS `LinearFilter`, uretimsiz), final her iki hedefte
+/// tam zincir (2048 -> 12 seviye, JS `generateMipmaps: true` x2).
+/// Uretim `glass_mip.wgsl` blit zinciriyle `GLASS_WATER_LIVE` arkasinda calisir.
+const GLASS_TRACE_SIZE: u32 = 1024;
+const GLASS_TRACE_GROUPS: u32 = GLASS_TRACE_SIZE / 8;
+const GLASS_FINAL_SIZE: u32 = 2048;
+const GLASS_FINAL_GROUPS: u32 = GLASS_FINAL_SIZE / 8;
+/// Referans tam mip zinciri derinlikleri (1x1 dahil): 2048 -> 12, 1024 -> 11.
+const GLASS_WATER_MIP_COUNT: u32 = 12;
+const GLASS_TRACE_MIP_COUNT: u32 = 11;
+const GLASS_FINAL_MIP_COUNT: u32 = 12;
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -144,11 +205,13 @@ struct FrameUniform {
     shadow_view_proj: [[f32; 4]; 4],
     road: [f32; 4],        // x = uWet (ham), y = uRainWet (depo), z = uRainWater (depo), w = uRoadTime
     road_origin: [f32; 4], // xy = uRainOrigin (256 m ızgarasına oturmuş native konum)
+    flame_anim: [f32; 4], // x = kare karışımı, y = kare0 indisi, z = boy ölçeği, w = zarf (egzoz alevi)
 }
 
 /// Pure SkyCloudV2 (referans src/webgpu/pure-clouds-v2.js): örnekli quad bulutları.
 struct CloudsV2 {
     pipeline: wgpu::RenderPipeline,
+    pipeline_1x: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
     uniform_buf: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
@@ -343,9 +406,27 @@ struct GpuCarMaterial {
     polygon_offset: bool,
 }
 
+/// lens-stack.js kalite + hız kapısı (CPU tarafı): `performance` kalitede veya
+/// durma noktasındaki kamera (`|hız| < 2 m/s`, shader içi `speed < 2.0` erken
+/// çıkışın aynısı) bulanıklık geçişini koşmaz — referansta hareketsizken geçiş
+/// atıl (sabit) kaldığı için 0 maliyet.
+fn motion_blur_active(enabled: bool, speed_mps: f32) -> bool {
+    enabled && speed_mps.abs() >= 2.0
+}
+
+/// car-model.js L1459-1460 rearDisplay: `enabled = screenOn && (gear < 0 || screenPage == 3)`.
+fn rear_display_enabled(screen_on: bool, reverse: bool, screen_page: i32) -> bool {
+    screen_on && (reverse || screen_page == 3)
+}
+
+/// car-model.js L1461 müzik katmanı: yalnız ekran güçteyken ve arka kamera
+/// akışı alttayken değil (`screenOn && !rearDisplay.enabled`).
+fn music_overlay_allowed(screen_on: bool, pioneer_active: bool, rear_enabled: bool) -> bool {
+    screen_on && pioneer_active && !rear_enabled
+}
+
 // Keep culling and the GPU transform binding indexed by the same part slot.
-fn car_slot(group: u8) -> usize {
-    match group {
+fn car_slot(group: u8) -> usize {    match group {
         1 | 4..=8 => 1,
         2 | 3 => group as usize,
         30..=33 => group as usize - 26,
@@ -360,6 +441,7 @@ pub struct GpuCarMesh {
     local_bounds: Option<(Vec3, Vec3)>,
     pub material_id: u32,
     pub part_group: u8, // 0 = rigid body, 1 = steering wheel
+    pub cockpit_hidden: bool, // true = static R35 part (or descendant), skipped in cockpit main-pass
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
@@ -425,6 +507,22 @@ pub struct Renderer {
     exposure_ambient: f32,
     exposure_up_vis: f32,
     lamps2: [f32; 4],
+    /// Egzoz alevi saati (`exhaust_flame::FlameClock`): `lib.rs` JS `update()`
+    /// süre kuralını ve zarfı (`attack * release`) hesaplayıp `flame_intensity`
+    /// olarak geçirir; bu saat yalnız kareler arası yanma yaşını tutar
+    /// (0→pozitif kenarında sıfırlanır — zarf tek yanışta yükselip düştüğü için
+    /// kalan-süre `> duration + .01` testi burada çalışmaz).
+    flame_clock: exhaust_flame::FlameClock,
+    /// HKS EVC / arka ekran güç durumu (`vehicle.js` varsayılanı: açık, sayfa 0).
+    /// `car-model.js L1452-1460`: arka `power = screenOn`,
+    /// `enabled = screenOn && (geri vites || screenPage == 3)`, müzik katmanı
+    /// yalnız `screenOn && !rear.enabled` iken. `lib.rs` henüz geçirmediği için
+    /// `set_screen_state` ile sürülür (varsayılan açık = mevcut davranış).
+    screen_on: bool,
+    screen_page: i32,
+    /// lens-stack.js `lensQualityGate` (`performance` → kapalı):
+    /// `set_motion_blur_enabled` ile sürülür (varsayılan açık = balanced/high).
+    motion_blur_enabled: bool,
     weather_fx: [f32; 4],
     rain_pipeline: wgpu::RenderPipeline,
     smoke_pipeline: wgpu::RenderPipeline,
@@ -529,6 +627,121 @@ pub struct Renderer {
     water_sim_timer: f32,
     water_old_wiper_phase: f32,
     water_active_sec: f32,
+    /// 6 panolu gercek cam suyu durum pass'i (glass_water.wgsl, 2048 atlas).
+    /// On-cam `windscreen_sim` yolu aynen kalir; bu ikinci sim yan/arka camlar
+    /// + iz/final/optik altyapisidir. Gercek damla girdisi
+    /// (`glass_rain.rs`: `impact_crossing`/`impact_radius_mm`,
+    /// `drop_env_velocity`, `source_gscale`; kaynak `glass-water.js`
+    /// `_collectRainImpacts`/`_stepWindscreenDrops`/`_sourceGScale`) saf
+    /// matematik olarak port edildi; `WindscreenParticles` CPU simi
+    /// `Engine::step_windscreen` ile gercek pane/iz beslemesinde calisir,
+    /// damga cizimi (`glass_drops.wgsl` <- `windscreen-drops.js`) tampon
+    /// yuklemesiyle bagli (`upload_glass_drops`); silecek dilimleri +
+    /// pane ataleti tipli cerceveyle bagli (`set_glass_water_frame` /
+    /// `set_glass_trace_blades` / `set_glass_final_blades` ->
+    /// `glass_*_uniform` golgesi; `glass_frame_bound`).
+    /// `field_push/carry = 0` (damga hatti gercek; JS `prepare()` sonrasi).
+    /// Kapi kapali (`GLASS_WATER_LIVE = false`): uydurma emisyon yok,
+    /// bagli cerceve yokken dilimler parkta + atalet sifir, dispatch yok.
+    glass_water_pipeline: wgpu::ComputePipeline,
+    glass_water_uniform_buf: wgpu::Buffer,
+    glass_water_bg: wgpu::BindGroup,
+    glass_water_tex_read: wgpu::Texture,
+    glass_water_tex_write: wgpu::Texture,
+    glass_water_timer: f32,
+    glass_water_reset: f32,
+    glass_water_active_sec: f32,
+    /// pfxWindscreen damga cizimi (`windscreen-drops.js` portu, `glass_drops.wgsl`).
+    /// 6 instance tampon (`pack()` duzeni: rect/center/axis/radius/data/misc) +
+    /// yuklenen instance sayisi. Tampon guncelleme her zaman serbesttir (saf
+    /// veri); cizim `GLASS_WATER_LIVE` arkasinda state compute'tan sonra
+    /// `glass_water_tex_write` uzerine eklenir.
+    glass_drops_pipeline: wgpu::RenderPipeline,
+    glass_drops_rect_buf: wgpu::Buffer,
+    glass_drops_center_buf: wgpu::Buffer,
+    glass_drops_axis_buf: wgpu::Buffer,
+    glass_drops_radius_buf: wgpu::Buffer,
+    glass_drops_data_buf: wgpu::Buffer,
+    glass_drops_misc_buf: wgpu::Buffer,
+    glass_drops_count: u32,
+    /// Gercek cam tuketici zinciri (kapali kapi arkasinda): iz birikimi
+    /// (1024 `Rgba8Unorm` ping-pong), iz bulaniklastirma, final (2048
+    /// `Rgba8Unorm` ping-pong, optigin `blurredTraceMap`'i), 256x1 silecek
+    /// kiri (`R32Float`, `Engine::step_windscreen` her adimda gercek
+    /// `wiperDirt` ciktisini `set_glass_wiper_dirt` ile yukler; sim
+    /// calismadan once sifir),
+    /// sahne HDR yakalama (cozunmus HDR kopyasi; `glass-refraction.js`
+    /// `render` kopyasinin karsiligi) ve 6 girisli pane tablosu
+    /// (`glass_consumer.rs` + `Engine.glass_rain_panes`). Tum dispatch
+    /// `GLASS_WATER_LIVE` arkasinda; boru hatlari derleme dogrulamasi icin
+    /// baslatmada kurulur.
+    glass_trace_pipeline: wgpu::ComputePipeline,
+    glass_trace_uniform_buf: wgpu::Buffer,
+    glass_trace_bg: wgpu::BindGroup,
+    glass_trace_tex_read: wgpu::Texture,
+    glass_trace_tex_write: wgpu::Texture,
+    glass_trace_blur_pipeline: wgpu::ComputePipeline,
+    glass_trace_blur_bg: wgpu::BindGroup,
+    glass_final_pipeline: wgpu::ComputePipeline,
+    glass_final_uniform_buf: wgpu::Buffer,
+    glass_final_bg: wgpu::BindGroup,
+    glass_final_tex_read: wgpu::Texture,
+    glass_final_tex_write: wgpu::Texture,
+    glass_wiper_dirt_tex: wgpu::Texture,
+    glass_capture_tex: wgpu::Texture,
+    glass_capture_view: wgpu::TextureView,
+    glass_pane_buf: wgpu::Buffer,
+    glass_pane_count: u32,
+    /// Gerçek proxy optik çizimi (`glass-refraction.js` `render` karşılığı):
+    /// `glass_optics.wgsl` `vs_glass_optics` + `fs_glass_optics` pipeline'ı,
+    /// pane çorbası vertex/index tamponları, optik üniformu ve bağ grubu.
+    /// Su/iz/final/HDR dokuları mevcut tüketici hedeflerine bağlanır;
+    /// `drop_detail` gerçek `drops.dds` yokluğunda 1x1 nötr yer tutucudur
+    /// (kapı gerekçesi, `OPTICS_GATE_ITEMS`); ortam küpü `probe_cube`
+    /// görünümüdür. Kurulum derleme doğrulaması içindir; çizim + HDR
+    /// yakalama kopyası `GLASS_WATER_LIVE` arkasında kalır.
+    glass_optics_pipeline: wgpu::RenderPipeline,
+    glass_optics_bgl: wgpu::BindGroupLayout,
+    glass_optics_uniform_buf: wgpu::Buffer,
+    glass_optics_bg: wgpu::BindGroup,
+    glass_optics_pos_buf: wgpu::Buffer,
+    glass_optics_nrm_buf: wgpu::Buffer,
+    glass_optics_uv_buf: wgpu::Buffer,
+    glass_optics_rect_buf: wgpu::Buffer,
+    glass_optics_pane_buf: wgpu::Buffer,
+    glass_optics_idx_buf: wgpu::Buffer,
+    glass_optics_count: u32,
+    /// Optik ornekleyiciler (ayri): `s_clamp` su/iz/final/sahne/ortam icin
+    /// (`ClampToEdge`, referans render hedef varsayilani; su/iz/sahne okumalari
+    /// shader icinde rect/piksel kelepcelidir), `s_repeat` yalniz damla detayi
+    /// icin (`RepeatWrapping`, `rainUV*physical*detail_scale` 16+ karo tasmalidir).
+    /// Tek ortak `Repeat` sampler iz/sahne kenar taplarini komsu panoya/kopar,
+    /// detayda tekrari kapatmak karo dokuyu bozar; bu yuzden ikiye ayrildi.
+    glass_optics_sampler_clamp: wgpu::Sampler,
+    glass_optics_sampler_repeat: wgpu::Sampler,
+    /// Mip zinciri blit hatti (`glass_mip.wgsl`): su/iz/final LOD okumalari
+    /// (3.5/4.5) icin `GLASS_WATER_LIVE` arkasinda calisir. Kaynak bag + sampler
+    /// ortak; renk hedefi formati ayri oldugu icin iki pipeline
+    /// (float: su `Rgba16Float`, unorm: iz/final `Rgba8Unorm`).
+    glass_mip_bgl: wgpu::BindGroupLayout,
+    glass_mip_float_pipeline: wgpu::RenderPipeline,
+    glass_mip_unorm_pipeline: wgpu::RenderPipeline,
+    glass_drop_detail_view: wgpu::TextureView,
+    /// Gerçek `drops.dds` detayı yüklendi mi (`set_glass_drop_detail` ile
+    /// `upload_mipped` zinciri kurulduysa `true`). Kapı gerekçesi buradan okunur.
+    glass_drop_detail_real: bool,
+    glass_trace_timer: f32,
+    glass_trace_reset: f32,
+    /// Gerçek çerçeve gölgesi (`Engine::step_windscreen` → tipli arayüz):
+    /// `set_glass_water_frame` / `set_glass_trace_blades` /
+    /// `set_glass_final_blades` burayı yazar + üniform tamponuna işler.
+    /// Kapı kapalıyken dispatch çalışmaz ama tampon/gölge gerçektir
+    /// (parkta/sıfır varsayımı yok). `glass_frame_bound` = en az bir kez
+    /// sonlu gerçek çerçeve yazıldı (optik kapı girdisi `blade/accel`).
+    glass_water_uniform: GlassWaterUniform,
+    glass_trace_uniform: GlassTraceUniform,
+    glass_final_uniform: GlassFinalUniform,
+    glass_frame_bound: bool,
 
     sky_pipeline: wgpu::RenderPipeline,
     sky_bgl: wgpu::BindGroupLayout,
@@ -550,7 +763,9 @@ pub struct Renderer {
     frame_bind_group: wgpu::BindGroup,
 
     car_solid: [wgpu::RenderPipeline; 2],
+    car_solid_bias: [wgpu::RenderPipeline; 2],
     car_lit: [[wgpu::RenderPipeline; 2]; 2],
+    car_lit_bias: [[wgpu::RenderPipeline; 2]; 2],
     car_pipeline_opaque: wgpu::RenderPipeline,
     car_pipeline_double: wgpu::RenderPipeline,
     car_pipeline_opaque_bias: wgpu::RenderPipeline,
@@ -589,6 +804,19 @@ pub struct Renderer {
     display_sampler: wgpu::Sampler,
     car_materials: HashMap<u32, GpuCarMaterial>,
     car_meshes: Vec<GpuCarMesh>,
+    /// Pass 5: `part_group == 0` (rijit gövde) opak `car` çizimleri için
+    /// önceden kaydedilmiş paketler — [kokpit-dışı, kokpit] (ayrı
+    /// `cockpit_hidden` eleme). Hepsi `car_xform_bg_body` + `frame_bind_group`
+    /// kullanır; tampon içerikleri `queue.write_buffer` ile güncellendiği için
+    /// paket, içerik yerine kaynağı tutar. `car_gen` değişince (`clear_car` /
+    /// `add_car_mesh` / `add_car_material`) ya da `draw_mask & 8192` pipeline
+    /// seçimini değiştirince geçersizdir; o durumda doğrudan döngüye dönülür.
+    /// Kırpma (`outside()`) paket içinde yapılamaz: frustum-dışı gövde
+    /// parçaları yine çizilir ama tamamen kırpılır (piksel sonucu aynı).
+    car_static_bundles: [Option<wgpu::RenderBundle>; 2],
+    car_static_draws: [u32; 2],
+    car_static_gen: [u64; 2],
+    car_gen: u64,
 
     driver_pipeline: wgpu::RenderPipeline,
     driver_joints_buf: wgpu::Buffer,
@@ -614,6 +842,14 @@ pub struct Renderer {
     probe_anchor: Vec3,
     probe_anchor_native: Vec3,
     probe_primed: u32,
+    /// Son prefilter girdileri: tam tur bitse bile prefilter yalnız çapa
+    /// >0.5 m hareket ettiyse, aydınlatma/pozlama/hava değiştiyse ya da ilk
+    /// turda koşar; aksi halde önceki mip'ler yeniden kullanılır.
+    probe_prefilter_done: bool,
+    probe_prefilter_anchor: Vec3,
+    probe_prefilter_day: DayLighting,
+    probe_prefilter_weather: [f32; 4],
+    probe_prefilter_exposure: [f32; 2],
     pub mirror_frames: [u32; 3],
 
     mat_bind_group_layout: wgpu::BindGroupLayout,
@@ -1104,6 +1340,7 @@ impl Renderer {
                 shadow_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 road: [0.0; 4],
                 road_origin: [0.0; 4],
+                flame_anim: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -1271,6 +1508,763 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: water_sim_uniform_buf.as_entire_binding() },
             ],
         });
+        // 6 panolu gercek cam suyu durum simülasyonu (2048 atlas, RGBA16F).
+        // Kaynak ölçü/semantik: glass-water-shaders.js WATER_SIZE/WATER_RECTS +
+        // glass-water.js GlassWater.update (30 Hz kadans, waterReset, waterFading,
+        // parked blade, paneAccel). Iz/final/optik ve damga girdisi kapsam disi.
+        // Mip: her iki hedefte tam zincir (JS `generateMipmaps: true` x2, 12 seviye).
+        // Ornekleme gorunumleri tam zincirlidir (iz LOD 3.5 `write`i okur);
+        // depolama/render gorunumleri mip 0 ile sinirlidir (tek seviye yazar).
+        let glass_water_tex_read = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glass-water-read"),
+            size: wgpu::Extent3d { width: GLASS_WATER_SIZE, height: GLASS_WATER_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: GLASS_WATER_MIP_COUNT,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            // TEXTURE_BINDING (iz LOD + optik seviye-0) + COPY_DST (ping-pong) +
+            // RENDER_ATTACHMENT (mip blit hedefi, tum seviyeler).
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let glass_water_tex_write = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glass-water-write"),
+            size: wgpu::Extent3d { width: GLASS_WATER_SIZE, height: GLASS_WATER_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: GLASS_WATER_MIP_COUNT,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            // STORAGE (state compute, mip 0) + RENDER_ATTACHMENT (pfx damga cizimi
+            // `glass_drops.wgsl` state sonrasi `write`e ekler + mip blit hedefi) +
+            // TEXTURE_BINDING (iz hatti `write`i LOD 3.5 ile ornekler) +
+            // COPY_SRC (ping-pong kopya).
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        // Ornekleme: tam zincir (LOD 3.5 calisir). Depolama/render: mip 0.
+        let glass_water_read_view = glass_water_tex_read.create_view(&Default::default());
+        let glass_water_write_sample_view = glass_water_tex_write.create_view(&Default::default());
+        let glass_water_write_view = glass_water_tex_write.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let glass_water_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass_water.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_water.wgsl").into()),
+        });
+        let glass_water_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass-water-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: HDR_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let glass_water_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass-water-pl"),
+            bind_group_layouts: &[&glass_water_bgl],
+            push_constant_ranges: &[],
+        });
+        let glass_water_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("glass-water-compute"),
+            layout: Some(&glass_water_pl),
+            module: &glass_water_shader,
+            entry_point: Some("step_glass_water"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let glass_water_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glass-water-u"),
+            contents: bytemuck::bytes_of(&GlassWaterUniform {
+                // dt=0, field_push=1, carry=1 (parcacik hatti yokken JS ilk degeri),
+                // fading=0, fade_normal=.05/30, fade_fast=.4/30, reset=1, wipers=0.
+                header: [0.0, 1.0, 1.0, 0.0, 0.05 / 30.0, 0.4 / 30.0, 1.0, 0.0],
+                blades: [GLASS_PARKED_BLADE; 3],
+                old_blades: [GLASS_PARKED_BLADE; 3],
+                pane_accel: [[0.0; 4]; 6],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let glass_water_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-water-bg"),
+            layout: &glass_water_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&glass_water_read_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glass_water_write_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: glass_water_uniform_buf.as_entire_binding() },
+            ],
+        });
+        // Gercek cam tuketici zinciri (kapali kapi arkasinda): iz / bulanik
+        // iz / final + silecek kiri + sahne yakalama + pane tablosu.
+        // Kaynak: `glass-water.js` hedef/duzen (TRACE 1024, FINAL 2048,
+        // `Rgba8Unorm`, kir 256x1 `R32Float`, `NearestFilter`) +
+        // `glass-refraction.js` `render` sahne kopyasi. Boru hatlari derleme
+        // dogrulamasi icin kurulur; dispatch `GLASS_WATER_LIVE` arkasinda.
+        // Henuz bagli degil (kapali kalma gerekceleri): parcacik simi +
+        // damga cizimi (baska paket), mip zinciri uretimi (LOD 3.5/4.5
+        // kelepcelenir), gercek `wiperDirt`/dilim/atalet girdileri (asagida
+        // parkta/sifir), proxy optik cizimi (nitelikli geometri yok).
+        let glass_consumer_sampler_lin = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("glass-consumer-lin"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let glass_consumer_sampler_nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("glass-consumer-nearest"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        // Tuketici hedefleri: `trace_read` tam zincir (11 seviye, final LOD 4.5),
+        // `trace_write` tek mip (referans `LinearFilter`, uretimsiz),
+        // final her iki hedefte tam zincir (12 seviye, JS `generateMipmaps: true`).
+        // Ornekleme gorunumleri tam zincir; depolama/render gorunumleri mip 0.
+        let mk_consumer_target = |label: &str, size: u32, mips: u32| device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: mips,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let glass_trace_tex_read = mk_consumer_target("glass-trace-read", GLASS_TRACE_SIZE, GLASS_TRACE_MIP_COUNT);
+        let glass_trace_tex_write = mk_consumer_target("glass-trace-write", GLASS_TRACE_SIZE, 1);
+        let glass_final_tex_read = mk_consumer_target("glass-final-read", GLASS_FINAL_SIZE, GLASS_FINAL_MIP_COUNT);
+        let glass_final_tex_write = mk_consumer_target("glass-final-write", GLASS_FINAL_SIZE, GLASS_FINAL_MIP_COUNT);
+        let glass_trace_read_view = glass_trace_tex_read.create_view(&Default::default());
+        let glass_trace_read_store_view = glass_trace_tex_read.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let glass_trace_write_view = glass_trace_tex_write.create_view(&Default::default());
+        let glass_final_read_view = glass_final_tex_read.create_view(&Default::default());
+        let glass_final_write_view = glass_final_tex_write.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        // Silecek kiri: `WindscreenParticles` ciktisi `set_glass_wiper_dirt`
+        // ile gerceklenir; sim calismadan once sifir (kirsiz) baslar,
+        // Nearest orneklemeli `R32Float`.
+        let glass_wiper_dirt_tex = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("glass-wiper-dirt"),
+                size: wgpu::Extent3d { width: 256, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &vec![0u8; 256 * 4],
+        );
+        let glass_wiper_dirt_view = glass_wiper_dirt_tex.create_view(&Default::default());
+        // Sahne HDR yakalama: cozunmus HDR kopyasi (ic render boyutu).
+        // Kaynak: `glass-refraction.js` `capture` (`HalfFloat`, derinliksiz).
+        let glass_capture_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glass-capture"),
+            size: wgpu::Extent3d { width: internal_w, height: internal_h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let glass_capture_view = glass_capture_tex.create_view(&Default::default());
+        // Pane tablosu: 6 giris (`glass_consumer.rs`), once etkisiz;
+        // `upload_glass_panes` gercek cercevelerle doldurur.
+        let glass_pane_init: [GlassPaneEntry; 6] = crate::glass_consumer::default_table();
+        let glass_pane_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glass-pane-table"),
+            contents: bytemuck::cast_slice(&glass_pane_init),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        let glass_trace_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass_trace.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_trace.wgsl").into()),
+        });
+        let glass_trace_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass-trace-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let glass_trace_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass-trace-pl"),
+            bind_group_layouts: &[&glass_trace_bgl],
+            push_constant_ranges: &[],
+        });
+        let glass_trace_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("glass-trace-compute"),
+            layout: Some(&glass_trace_pl),
+            module: &glass_trace_shader,
+            entry_point: Some("step_glass_trace"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let glass_trace_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glass-trace-u"),
+            contents: bytemuck::bytes_of(&crate::glass_consumer::trace_uniform_default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        // Iz okur: onceki iz + su cifti (ornekleme: tam zincirli `write`
+        // LOD 3.5 + `read` seviye-0; depolama: mip 0 `write`) + kir; yazar:
+        // iz ciftinin yaz yuzu (mip 0).
+        let glass_trace_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-trace-bg"),
+            layout: &glass_trace_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&glass_trace_read_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glass_water_write_sample_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&glass_water_read_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&glass_wiper_dirt_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&glass_consumer_sampler_lin) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&glass_consumer_sampler_nearest) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&glass_trace_write_view) },
+                wgpu::BindGroupEntry { binding: 7, resource: glass_trace_uniform_buf.as_entire_binding() },
+            ],
+        });
+        let glass_trace_blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass_trace_blur.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_trace_blur.wgsl").into()),
+        });
+        let glass_trace_blur_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass-trace-blur-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let glass_trace_blur_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass-trace-blur-pl"),
+            bind_group_layouts: &[&glass_trace_blur_bgl],
+            push_constant_ranges: &[],
+        });
+        let glass_trace_blur_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("glass-trace-blur-compute"),
+            layout: Some(&glass_trace_blur_pl),
+            module: &glass_trace_blur_shader,
+            entry_point: Some("step_glass_trace_blur"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let glass_trace_blur_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-trace-blur-bg"),
+            layout: &glass_trace_blur_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&glass_trace_write_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glass_trace_read_store_view) },
+            ],
+        });
+        let glass_final_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass_trace_final.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_trace_final.wgsl").into()),
+        });
+        let glass_final_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass-final-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let glass_final_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass-final-pl"),
+            bind_group_layouts: &[&glass_final_bgl],
+            push_constant_ranges: &[],
+        });
+        let glass_final_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("glass-final-compute"),
+            layout: Some(&glass_final_pl),
+            module: &glass_final_shader,
+            entry_point: Some("step_glass_trace_final"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let glass_final_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glass-final-u"),
+            contents: bytemuck::bytes_of(&crate::glass_consumer::final_uniform_default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let glass_final_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-final-bg"),
+            layout: &glass_final_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&glass_trace_read_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glass_final_read_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&glass_final_write_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&glass_consumer_sampler_lin) },
+                wgpu::BindGroupEntry { binding: 4, resource: glass_final_uniform_buf.as_entire_binding() },
+            ],
+        });
+        // Gerçek proxy optik çizimi (`glass-refraction.js` `render` + `glMaterials`
+        // karşılığı): `glass_optics.wgsl` `vs_glass_optics`/`fs_glass_optics`.
+        // Su/iz/final/HDR dokuları mevcut tüketici hedeflerine bağlanır
+        // (water=su atlası read, trace=iz read, blurred=final read —
+        // `glass-refraction.js` waterMap/traceMap/blurredTraceTexture sırası;
+        // `glass_trace_final.wgsl` başka ajandadır, şeması değişirse bağ
+        // yeniden kurulur). `drop_detail` gerçek `drops.dds` yokluğunda 1x1
+        // nötr yer tutucudur (a=0 maske → detaysız; kapı gerekçesi).
+        // Ortam küpü `probe_cube` görünümüdür. Pipeline derleme doğrulaması
+        // için kurulur; çizim + HDR yakalama kopyası `GLASS_WATER_LIVE`
+        // arkasında kalır. Blend: standart şeffaf (SrcAlpha/OneMinusSrcAlpha);
+        // derinlik testi açık, yazma kapalı, polygonOffset -2 (JS ile aynı).
+        let glass_optics_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass_optics.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_optics.wgsl").into()),
+        });
+        let glass_optics_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass-optics-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry { binding: 0, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 4, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 5, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::Cube, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 6, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 7, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None },
+                // Yalniz damla detayi (`drop_detail`) tekrarli orneklenir.
+                wgpu::BindGroupLayoutEntry { binding: 8, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+            ],
+        });
+        let glass_optics_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass-optics-pl"),
+            bind_group_layouts: &[&glass_optics_bgl],
+            push_constant_ranges: &[],
+        });
+        let glass_optics_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("glass-optics"),
+            layout: Some(&glass_optics_pl),
+            vertex: wgpu::VertexState {
+                module: &glass_optics_shader,
+                entry_point: Some("vs_glass_optics"),
+                buffers: &[
+                    wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }] },
+                    wgpu::VertexBufferLayout { array_stride: 12, step_mode: wgpu::VertexStepMode::Vertex, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 1 }] },
+                    wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 2 }] },
+                    wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 3 }] },
+                    wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 4 }] },
+                ],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &glass_optics_shader,
+                entry_point: Some("fs_glass_optics"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, front_face: wgpu::FrontFace::Ccw, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+            multiview: None,
+            cache: None,
+        });
+        let glass_optics_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("glass-optics-u"),
+            contents: bytemuck::bytes_of(&crate::glass_consumer::optics_uniform_default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        // 1x1 nötr damla detayı: a=0 (maske yok → detay kapalı), rg=0.5 (düz
+        // normal). Gerçek `drops.dds`/`drops-detail.png` yüklenene kadar yer
+        // tutucu; kapı gerekçelerinden biridir.
+        let glass_drop_detail_tex = device.create_texture_with_data(
+            &queue,
+            &wgpu::TextureDescriptor {
+                label: Some("glass-drop-detail-placeholder"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[128, 128, 0, 0],
+        );
+        let glass_drop_detail_view = glass_drop_detail_tex.create_view(&Default::default());
+        // Optik ornekleyiciler (ayri baglar):
+        // - `s_clamp`: su/iz/final/sahne/ortam. Referans render hedefleri
+        //   `ClampToEdge` varsayilanidir (`glass-water.js` hedeflerinde sargı
+        //   ayari yok; `glass-refraction.js` capture ayni). Su okumalari shader
+        //   icinde rect'e, sahne okumalari piksele kelepcelidir; iz/final atlas
+        //   ici tam texel orneklenir. Ortak `Repeat` burada pano derzinden komsu
+        //   panoya ve sahne kenarindan karsiya tasirirdi.
+        // - `s_repeat`: yalniz damla detayi. Referans `glass-refraction.js`:
+        //   `RepeatWrapping` + `LinearMipmapLinear` (`generateMipmaps: true`);
+        //   detay UV'si (`rainUV*physical*detail_scale`, ~16 karo/m) pano disina
+        //   tasmak zorundadir, `Clamp` karoyu bozar.
+        let glass_optics_sampler_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("glass-optics-clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let glass_optics_sampler_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("glass-optics-repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let glass_optics_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-optics-bg"),
+            layout: &glass_optics_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&glass_water_read_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glass_trace_read_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&glass_final_read_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&glass_drop_detail_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&glass_capture_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&probe_cube_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&glass_optics_sampler_clamp) },
+                wgpu::BindGroupEntry { binding: 7, resource: glass_optics_uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&glass_optics_sampler_repeat) },
+            ],
+        });
+        // Mip zinciri blit hatti (`glass_mip.wgsl`): su/iz/final LOD okumalari
+        // (3.5/4.5) icin. Kaynak bag duzeni ortak (seviye gorunumu + linear
+        // sampler); renk hedefi formati ayri oldugu icin iki pipeline kurulur
+        // (su `Rgba16Float`, iz/final `Rgba8Unorm`). Derleme dogrulamasi icin
+        // kurulur; dispatch `GLASS_WATER_LIVE` arkasinda calisir.
+        let glass_mip_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass_mip.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_mip.wgsl").into()),
+        });
+        let glass_mip_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glass-mip-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let glass_mip_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass-mip-pl"),
+            bind_group_layouts: &[&glass_mip_bgl],
+            push_constant_ranges: &[],
+        });
+        let make_mip_pipeline = |format: wgpu::TextureFormat, label: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&glass_mip_pl),
+                vertex: wgpu::VertexState {
+                    module: &glass_mip_shader,
+                    entry_point: Some("vs_mip"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &glass_mip_shader,
+                    entry_point: Some("fs_mip"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let glass_mip_float_pipeline = make_mip_pipeline(HDR_FORMAT, "glass-mip-float");
+        let glass_mip_unorm_pipeline =
+            make_mip_pipeline(wgpu::TextureFormat::Rgba8Unorm, "glass-mip-unorm");
+        // Proxy pane çorbası tamponları (boş başlar; `upload_glass_proxy` doldurur).
+        // 6 pane, gerçek R35 ön camı ~binlerce üçgen; 65536 köşe payı (~2.6 MB).
+        const GLASS_OPTICS_MAX_VERTS: u64 = 65536;
+        let mk_optics_buf = |label: &str, bytes: u64| device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let glass_optics_pos_buf = mk_optics_buf("glass-optics-pos", GLASS_OPTICS_MAX_VERTS * 12);
+        let glass_optics_nrm_buf = mk_optics_buf("glass-optics-nrm", GLASS_OPTICS_MAX_VERTS * 12);
+        let glass_optics_uv_buf = mk_optics_buf("glass-optics-uv", GLASS_OPTICS_MAX_VERTS * 8);
+        let glass_optics_rect_buf = mk_optics_buf("glass-optics-rect", GLASS_OPTICS_MAX_VERTS * 16);
+        let glass_optics_pane_buf = mk_optics_buf("glass-optics-pane", GLASS_OPTICS_MAX_VERTS * 16);
+        let glass_optics_idx_buf = mk_optics_buf("glass-optics-idx", GLASS_OPTICS_MAX_VERTS * 4);
+        // pfxWindscreen damga cizimi (`windscreen-drops.js` -> `glass_drops.wgsl`).
+        // 6 instance tampon `pack()` duzeninde; cizim kapali kapi arkasinda
+        // state compute'tan sonra `glass_water_tex_write` uzerine eklenir.
+        // Blend JS ile birebir: src ONE / dst ONE_MINUS_SRC_ALPHA (premultiplied).
+        let glass_drops_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("glass_drops.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_drops.wgsl").into()),
+        });
+        let glass_drops_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("glass-drops-pl"),
+            bind_group_layouts: &[],
+            push_constant_ranges: &[],
+        });
+        let glass_drops_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("glass-drops"),
+            layout: Some(&glass_drops_pl),
+            vertex: wgpu::VertexState {
+                module: &glass_drops_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[
+                    wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 }] },
+                    wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Instance, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 1 }] },
+                    wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Instance, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 2 }] },
+                    wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Instance, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 3 }] },
+                    wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 4 }] },
+                    wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Instance, attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 5 }] },
+                ],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &glass_drops_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+                        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false },
+            multiview: None,
+            cache: None,
+        });
+        let mk_drops_buf = |label: &str, bytes: u64| device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bytes,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let glass_drops_rect_buf = mk_drops_buf("glass-drops-rect", (GLASS_DROPS_MAX_INSTANCES * 16) as u64);
+        let glass_drops_center_buf = mk_drops_buf("glass-drops-center", (GLASS_DROPS_MAX_INSTANCES * 8) as u64);
+        let glass_drops_axis_buf = mk_drops_buf("glass-drops-axis", (GLASS_DROPS_MAX_INSTANCES * 8) as u64);
+        let glass_drops_radius_buf = mk_drops_buf("glass-drops-radius", (GLASS_DROPS_MAX_INSTANCES * 8) as u64);
+        let glass_drops_data_buf = mk_drops_buf("glass-drops-data", (GLASS_DROPS_MAX_INSTANCES * 16) as u64);
+        let glass_drops_misc_buf = mk_drops_buf("glass-drops-misc", (GLASS_DROPS_MAX_INSTANCES * 16) as u64);
         // 512x512 Headlight SpotLight Shadow Map (scene.js:645)
         let shadow_depth_view = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -1655,7 +2649,13 @@ impl Renderer {
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &HashMap::from([("MAP_MODE".to_string(), if mode == 1 && samples == 1 { 3.0 } else { mode as f64 })]),
+                        constants: &HashMap::from([
+                            ("MAP_MODE".to_string(), if mode == 1 && samples == 1 { 3.0 } else { mode as f64 }),
+                            // 1x ayna/prob hatları ucuz yolu izler (map.wgsl `override MAP_CHEAP`);
+                            // 4x ana geçiş tam kalitede kalır. Bilinmeyen adlar yoksayılır, bu yüzden
+                            // wgsl tarafı inmeden de derlenir.
+                            ("MAP_CHEAP".to_string(), if samples == 1 { 1.0 } else { 0.0 }),
+                        ]),
                         ..Default::default()
                     },
                 }),
@@ -1845,10 +2845,18 @@ impl Renderer {
         let decal_bias = wgpu::DepthBiasState { constant: -2, slope_scale: -2.0, clamp: 0.0 };
         let car_solid = [Some(wgpu::Face::Back), None].map(|cull|
             car_variant(true, None, cull, None, true, MSAA_SAMPLES, no_bias, "car-solid"));
+        let car_solid_bias = [Some(wgpu::Face::Back), None].map(|cull|
+            car_variant(true, None, cull, None, true, MSAA_SAMPLES, decal_bias, "car-solid-bias"));
         let car_lit = [false, true].map(|receiver| {
             [Some(wgpu::Face::Back), None].map(|cull| {
                 car_variant(true, Some(receiver), cull, None, true, MSAA_SAMPLES, no_bias,
                     if receiver { "car-lit-cabin" } else { "car-lit-exterior" })
+            })
+        });
+        let car_lit_bias = [false, true].map(|receiver| {
+            [Some(wgpu::Face::Back), None].map(|cull| {
+                car_variant(true, Some(receiver), cull, None, true, MSAA_SAMPLES, decal_bias,
+                    if receiver { "car-lit-cabin-bias" } else { "car-lit-exterior-bias" })
             })
         });
         let make_car_pipeline = |cull, blend, write, samples, bias, label|
@@ -1989,8 +2997,9 @@ impl Renderer {
                 push_constant_ranges: &[],
             });
             let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("clouds-v2"),
+            let make_clouds_pipeline = |samples: u32, label: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
                 layout: Some(&pl),
                 vertex: wgpu::VertexState {
                     module: &shader,
@@ -2016,10 +3025,11 @@ impl Renderer {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: wgpu::MultisampleState { count: MSAA_SAMPLES, mask: !0, alpha_to_coverage_enabled: false },
+                multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
                 multiview: None,
                 cache: None,
-            });
+            })
+            };
             let mk_sampler = |repeat: bool| {
                 let mode = if repeat { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
                 device.create_sampler(&wgpu::SamplerDescriptor {
@@ -2030,7 +3040,8 @@ impl Renderer {
                 })
             };
             CloudsV2 {
-                pipeline,
+                pipeline: make_clouds_pipeline(MSAA_SAMPLES, "clouds-v2"),
+                pipeline_1x: make_clouds_pipeline(1, "clouds-v2-1x"),
                 bgl,
                 uniform_buf: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("clouds-v2-uniform"), size: 160, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
@@ -2421,7 +3432,7 @@ impl Renderer {
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 64, shader_location: 7 },
             ],
         };
-        let make_traffic_pipeline = |samples: u32, label: &str, prepassed: bool| {
+        let make_traffic_pipeline = |samples: u32, label: &str, prepassed: bool, cheap: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&traffic_pl),
@@ -2439,7 +3450,13 @@ impl Renderer {
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &HashMap::from([(
+                            "TRAFFIC_CHEAP".to_string(),
+                            if cheap { 1.0 } else { 0.0 },
+                        )]),
+                        ..Default::default()
+                    },
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -2464,8 +3481,8 @@ impl Renderer {
                 cache: None,
             })
         };
-        let traffic_pipeline_4x = make_traffic_pipeline(MSAA_SAMPLES, "traffic-4x", false);
-        let traffic_pipeline_1x = make_traffic_pipeline(1, "traffic-1x", false);
+        let traffic_pipeline_4x = make_traffic_pipeline(MSAA_SAMPLES, "traffic-4x", false, false);
+        let traffic_pipeline_1x = make_traffic_pipeline(1, "traffic-1x", false, true);
         let traffic_instance_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("traffic-instances"),
             contents: bytemuck::cast_slice(&vec![TrafficInstance::zeroed(); MAX_TRAFFIC_INSTANCES]),
@@ -2552,6 +3569,7 @@ impl Renderer {
                 shadow_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 road: [0.0; 4],
                 road_origin: [0.0; 4],
+                flame_anim: [0.0; 4],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
@@ -2851,7 +3869,7 @@ impl Renderer {
         let post_down_pipeline = make_post_pipeline("fs_down", HDR_FORMAT, "post-down");
         let post_up_pipeline = make_post_pipeline("fs_up", HDR_FORMAT, "post-up");
         let post_composite_pipeline = make_post_pipeline("fs_composite", HDR_FORMAT, "post-composite");
-        let post_motion_blur_pipeline = make_post_pipeline("fs_motion_blur", wgpu::TextureFormat::Rgba8Unorm, "post-motion-blur");
+        let post_motion_blur_pipeline = make_post_pipeline("fs_motion_blur", HDR_FORMAT, "post-motion-blur");
         let post_fxaa_pipeline = make_post_pipeline("fs_fxaa", wgpu::TextureFormat::Rgba8Unorm, "post-fxaa");
         let post_easu_pipeline = make_post_pipeline("fs_easu", wgpu::TextureFormat::Rgba8Unorm, "post-easu");
         let post_rcas_pipeline = make_post_pipeline("fs_rcas", present_format, "post-rcas");
@@ -3310,6 +4328,10 @@ impl Renderer {
             exposure_ambient: 0.0,
             exposure_up_vis: 1.0,
             lamps2: [0.0; 4],
+            flame_clock: exhaust_flame::FlameClock::new(),
+            screen_on: true,
+            screen_page: 0,
+            motion_blur_enabled: true,
             weather_fx: [0.0; 4],
             rain_pipeline,
             smoke_pipeline,
@@ -3414,6 +4436,70 @@ impl Renderer {
             water_sim_timer: 0.0,
             water_old_wiper_phase: 0.0,
             water_active_sec: 0.0,
+            glass_water_pipeline,
+            glass_water_uniform_buf,
+            glass_water_bg,
+            glass_water_tex_read,
+            glass_water_tex_write,
+            glass_water_timer: 0.0,
+            glass_water_reset: 1.0,
+            glass_water_active_sec: 0.0,
+            glass_drops_pipeline,
+            glass_drops_rect_buf,
+            glass_drops_center_buf,
+            glass_drops_axis_buf,
+            glass_drops_radius_buf,
+            glass_drops_data_buf,
+            glass_drops_misc_buf,
+            glass_drops_count: 0,
+            glass_trace_pipeline,
+            glass_trace_uniform_buf,
+            glass_trace_bg,
+            glass_trace_tex_read,
+            glass_trace_tex_write,
+            glass_trace_blur_pipeline,
+            glass_trace_blur_bg,
+            glass_final_pipeline,
+            glass_final_uniform_buf,
+            glass_final_bg,
+            glass_final_tex_read,
+            glass_final_tex_write,
+            glass_wiper_dirt_tex,
+            glass_capture_tex,
+            glass_capture_view,
+            glass_pane_buf,
+            glass_pane_count: 0,
+            glass_optics_pipeline,
+            glass_optics_bgl,
+            glass_optics_uniform_buf,
+            glass_optics_bg,
+            glass_optics_pos_buf,
+            glass_optics_nrm_buf,
+            glass_optics_uv_buf,
+            glass_optics_rect_buf,
+            glass_optics_pane_buf,
+            glass_optics_idx_buf,
+            glass_optics_count: 0,
+            glass_optics_sampler_clamp,
+            glass_optics_sampler_repeat,
+            glass_mip_bgl,
+            glass_mip_float_pipeline,
+            glass_mip_unorm_pipeline,
+            glass_drop_detail_view,
+            glass_drop_detail_real: false,
+            glass_trace_timer: 0.0,
+            glass_trace_reset: 1.0,
+            glass_water_uniform: GlassWaterUniform {
+                // Tampon ilk değeriyle aynı (JS `GlassWater` kurucu ilk değeri:
+                // `waterFieldPush = 1`, `waterCarry = 1`; drops bağlanınca 0,0).
+                header: [0.0, 1.0, 1.0, 0.0, 0.05 / 30.0, 0.4 / 30.0, 1.0, 0.0],
+                blades: [GLASS_PARKED_BLADE; 3],
+                old_blades: [GLASS_PARKED_BLADE; 3],
+                pane_accel: [[0.0; 4]; 6],
+            },
+            glass_trace_uniform: crate::glass_consumer::trace_uniform_default(),
+            glass_final_uniform: crate::glass_consumer::final_uniform_default(),
+            glass_frame_bound: false,
             sky_pipeline,
             sky_bgl,
             sky_sampler,
@@ -3431,7 +4517,9 @@ impl Renderer {
             frame_uniform_buf,
             frame_bind_group,
             car_solid,
+            car_solid_bias,
             car_lit,
+            car_lit_bias,
             car_pipeline_opaque,
             car_pipeline_double,
             car_pipeline_opaque_bias,
@@ -3468,6 +4556,10 @@ impl Renderer {
             display_sampler,
             car_materials: HashMap::new(),
             car_meshes: Vec::new(),
+            car_static_bundles: [None, None],
+            car_static_draws: [0, 0],
+            car_static_gen: [u64::MAX, u64::MAX],
+            car_gen: 0,
             driver_pipeline,
             driver_joints_buf,
             driver_xform_bg,
@@ -3490,6 +4582,11 @@ impl Renderer {
             probe_anchor: Vec3::ZERO,
             probe_anchor_native: Vec3::ZERO,
             probe_primed: 0,
+            probe_prefilter_done: false,
+            probe_prefilter_anchor: Vec3::ZERO,
+            probe_prefilter_day: DayLighting::default(),
+            probe_prefilter_weather: [0.0; 4],
+            probe_prefilter_exposure: [0.0; 2],
             mirror_frames: [0; 3],
             mat_bind_group_layout,
             sampler,
@@ -3790,6 +4887,464 @@ impl Renderer {
 
     pub fn set_weather_fx(&mut self, rain: f32, wet: f32, water: f32, wiper_phase: f32) {
         self.weather_fx = [rain.clamp(0.0, 1.0), wet.clamp(0.0, 1.0), water.clamp(0.0, 1.0), wiper_phase];
+    }
+
+    /// Islaklık sinyali okuması (`weather_fx[1]`, `render_glass_optics` kuru-cam
+    /// kararıyla aynı kaynak): pencere-açık kapısı bu değerle çalışır.
+    pub fn weather_wet(&self) -> f32 {
+        self.weather_fx[1]
+    }
+
+    /// Silecek fazı okuması (`weather_fx[3]`): cam girdi durumu bu değerle çalışır.
+    pub fn weather_wiper_phase(&self) -> f32 {
+        self.weather_fx[3]
+    }
+
+    /// GPU pane tablosunu yazar (6 giris). Cizim/dispatch tetiklemez;
+    /// kapali kapi (`GLASS_WATER_LIVE = false`) iken yalniz tampon guncellenir.
+    pub fn upload_glass_pane_table(&mut self, entries: &[GlassPaneEntry]) {
+        if entries.len() != crate::glass_consumer::GLASS_PANE_COUNT { return; }
+        self.queue.write_buffer(&self.glass_pane_buf, 0, bytemuck::cast_slice(entries));
+        self.glass_pane_count = entries.len() as u32;
+    }
+
+    /// Tuketici durumu (tani): kapali kapi + yuklenen pane sayisi.
+    /// `GLASS_WATER_LIVE` yalniz tum gercek girdiler bagli ve dogrulanabilir
+    /// oldugunda acilir; su an kapali tutulur (gerekceler `glass_optics_status`).
+    pub fn glass_consumer_status(&self) -> String {
+        serde_json::json!({
+            "live": GLASS_WATER_LIVE,
+            "paneCount": self.glass_pane_count,
+            "traceSize": GLASS_TRACE_SIZE,
+            "finalSize": GLASS_FINAL_SIZE,
+            "waterSize": GLASS_WATER_SIZE,
+        })
+        .to_string()
+    }
+
+    /// Tipli cam suyu cercevesi (`Engine::step_windscreen` -> su uniformu).
+    /// Kaynak yazim sirasi `glass-water.js` `GlassWater.update` (satir 165-197):
+    /// `waterDt` (30 Hz kadans adimi, <=0.25) + `waterFading`
+    /// (`1 - min(1, max(0, 100*wetness))`) + `waterWipers` (0/1) + 3 dilim +
+    /// 3 eski dilim (pane UV, parkta `-2`) + 6 pane ataleti (pane duzlemi,
+    /// `clampAccel` +-25). `reset` bu imzada yoktur: ic `glass_water_reset`
+    /// bayragi korunur (JS `waterReset`: ilk kare 1, `elapsed > 1` sarsintida
+    /// yeniden 1). `field_push`/`carry`: gercek damga hatti baglidir
+    /// (`windscreen_particles` CPU simi + `upload_glass_drops` + `glass_drops`
+    /// cizimi; `particle-stamp.js` yedegi yok) -> JS `prepare()` sonrasi gibi
+    /// `0, 0` yazilir. Sonlu olmayan girdi reddedilir (tampon/golge degismez,
+    /// `false` doner); uydurma tamamlama yok. Kapi kapaliyken dispatch
+    /// calismaz ama tampon + golge gercektir.
+    pub fn set_glass_water_frame(
+        &mut self,
+        blades: [[f32; 4]; 3],
+        old_blades: [[f32; 4]; 3],
+        pane_accel: [[f32; 2]; 6],
+        dt: f32,
+        fading: f32,
+        wipers: f32,
+    ) -> bool {
+        let finite = |v: f32| v.is_finite();
+        if !(finite(dt) && dt > 0.0 && dt <= 0.25 && finite(fading) && finite(wipers))
+            || !blades.iter().flatten().all(|v| finite(*v))
+            || !old_blades.iter().flatten().all(|v| finite(*v))
+            || !pane_accel.iter().flatten().all(|v| finite(*v))
+        {
+            return false;
+        }
+        let clamp_a = |v: f32| v.clamp(-25.0, 25.0);
+        let mut accel4 = [[0.0f32; 4]; 6];
+        for (dst, src) in accel4.iter_mut().zip(pane_accel.iter()) {
+            dst[0] = clamp_a(src[0]);
+            dst[1] = clamp_a(src[1]);
+        }
+        let faded = fading.clamp(0.0, 1.0);
+        let wip = if wipers > 0.5 { 1.0 } else { 0.0 };
+        self.glass_water_uniform = GlassWaterUniform {
+            header: [
+                dt,
+                0.0,
+                0.0,
+                faded,
+                0.05 / 30.0,
+                0.4 / 30.0,
+                self.glass_water_reset,
+                wip,
+            ],
+            blades,
+            old_blades,
+            pane_accel: accel4,
+        };
+        self.queue.write_buffer(
+            &self.glass_water_uniform_buf,
+            0,
+            bytemuck::bytes_of(&self.glass_water_uniform),
+        );
+        self.glass_frame_bound = true;
+        true
+    }
+
+    /// Tipli iz dilimleri (gercek silecek cercevesi -> iz uniformu).
+    /// Baslik korunur (kadans/reset/fading dispatch'e aittir); yalniz
+    /// `blades`/`old_blades` tasinir. Sonlu olmayan girdi reddedilir.
+    pub fn set_glass_trace_blades(
+        &mut self,
+        blades: [[f32; 4]; 3],
+        old_blades: [[f32; 4]; 3],
+    ) -> bool {
+        if !blades.iter().flatten().all(|v| v.is_finite())
+            || !old_blades.iter().flatten().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        self.glass_trace_uniform.blades = blades;
+        self.glass_trace_uniform.old_blades = old_blades;
+        self.queue.write_buffer(
+            &self.glass_trace_uniform_buf,
+            0,
+            bytemuck::bytes_of(&self.glass_trace_uniform),
+        );
+        true
+    }
+
+    /// Tipli final dilimleri (iz ile ayni sozlesme -> final uniformu).
+    pub fn set_glass_final_blades(
+        &mut self,
+        blades: [[f32; 4]; 3],
+        old_blades: [[f32; 4]; 3],
+    ) -> bool {
+        if !blades.iter().flatten().all(|v| v.is_finite())
+            || !old_blades.iter().flatten().all(|v| v.is_finite())
+        {
+            return false;
+        }
+        self.glass_final_uniform.blades = blades;
+        self.glass_final_uniform.old_blades = old_blades;
+        self.queue.write_buffer(
+            &self.glass_final_uniform_buf,
+            0,
+            bytemuck::bytes_of(&self.glass_final_uniform),
+        );
+        true
+    }
+
+    /// Ortam kupu hazirligi (gercek kaynak): `probe.capture` karsiligi
+    /// `probe_cube` en az bir tam 6-yuz turunu bitirince hazirdir
+    /// (`probe_primed >= 6`; `exposure` kup okumasi da ayni esigi kullanir).
+    pub fn probe_ready(&self) -> bool {
+        self.probe_primed >= 6
+    }
+
+    /// Bagli cerceve durumu (tani, saf veri): golge basligi + bag bayragi.
+    /// Piksel iddiasi yok.
+    pub fn glass_frame_status(&self) -> String {
+        let h = self.glass_water_uniform.header;
+        serde_json::json!({
+            "live": GLASS_WATER_LIVE,
+            "bound": self.glass_frame_bound,
+            "dt": h[0],
+            "fieldPush": h[1],
+            "carry": h[2],
+            "fading": h[3],
+            "reset": h[6],
+            "wipers": h[7],
+            "blades": self.glass_water_uniform.blades.to_vec(),
+            "oldBlades": self.glass_water_uniform.old_blades.to_vec(),
+            "paneAccel": self.glass_water_uniform.pane_accel.iter().map(|a| [a[0], a[1]]).collect::<Vec<_>>(),
+            "probeReady": self.probe_ready(),
+        })
+        .to_string()
+    }
+
+    /// Gerçek proxy pane çorbasını yükler (`car_loader::GlassRainPane::proxy_*`
+    /// alanlarının birleşimi). Tampon güncelleme kapıdan bağımsızdır (saf
+    /// veri); çizim `GLASS_WATER_LIVE` arkasında kalır. Döner: yüklenen indis
+    /// sayısı (0 = çizim yok).
+    pub fn upload_glass_proxy(
+        &mut self,
+        pos: &[[f32; 3]],
+        nrm: &[[f32; 3]],
+        uv: &[[f32; 2]],
+        rect: &[[f32; 4]],
+        pane: &[[f32; 4]],
+        idx: &[u32],
+    ) -> u32 {
+        let n = pos.len().min(nrm.len()).min(uv.len()).min(rect.len()).min(pane.len());
+        let ni = idx.len().min(n as usize);
+        if n == 0 || ni == 0 {
+            self.glass_optics_count = 0;
+            return 0;
+        }
+        // Düz dilimlerle yaz (bytemuck: [[f32; N]] → &[f32] yeniden yorumlanır).
+        let flat = |v: &[f32], buf: &wgpu::Buffer| self.queue.write_buffer(buf, 0, bytemuck::cast_slice(v));
+        flat(bytemuck::cast_slice(&pos[..n]), &self.glass_optics_pos_buf);
+        flat(bytemuck::cast_slice(&nrm[..n]), &self.glass_optics_nrm_buf);
+        flat(bytemuck::cast_slice(&uv[..n]), &self.glass_optics_uv_buf);
+        flat(bytemuck::cast_slice(&rect[..n]), &self.glass_optics_rect_buf);
+        flat(bytemuck::cast_slice(&pane[..n]), &self.glass_optics_pane_buf);
+        self.queue.write_buffer(&self.glass_optics_idx_buf, 0, bytemuck::cast_slice(&idx[..ni]));
+        self.glass_optics_count = ni as u32;
+        ni as u32
+    }
+
+    /// Gerçek damla detayı (`/presets/csp/drops-detail.png` RGBA'sı; JS tarafı
+    /// `createImageBitmap` + `NoColorSpace`, `flipY` yok). Referans
+    /// `glass-refraction.js`: `RepeatWrapping` + `LinearMipmapLinear` + tam mip
+    /// zinciri (`generateMipmaps: true`); zincir `upload_mipped` ile CPU'da
+    /// kurulur, optik bağ grubu gerçek görünüme yeniden bağlanır.
+    /// Boyut/uzunluk tutmazsa `Err` döner, bayrak ve yer tutucu korunur.
+    pub fn set_glass_drop_detail(&mut self, w: u32, h: u32, rgba: &[u8]) -> Result<(), String> {
+        if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize {
+            return Err("glass drop detail size mismatch".into());
+        }
+        let (_tex, view) = upload_mipped(&self.device, &self.queue, "glass-drop-detail", w, h, rgba, false);
+        self.glass_drop_detail_view = view;
+        let water_view = self.glass_water_tex_read.create_view(&Default::default());
+        let trace_view = self.glass_trace_tex_read.create_view(&Default::default());
+        let final_view = self.glass_final_tex_read.create_view(&Default::default());
+        let probe_view = self.probe_cube.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
+        self.glass_optics_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glass-optics-bg"),
+            layout: &self.glass_optics_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&water_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&trace_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&final_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.glass_drop_detail_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.glass_capture_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&probe_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.glass_optics_sampler_clamp) },
+                wgpu::BindGroupEntry { binding: 7, resource: self.glass_optics_uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&self.glass_optics_sampler_repeat) },
+            ],
+        });
+        self.glass_drop_detail_real = true;
+        Ok(())
+    }
+
+    /// Mip zinciri blit: `tex`in 1..mip_count seviyelerini bir onceki seviyeden
+    /// `glass_mip.wgsl` tek linear tap ile uretir (2x kutu ortalamasi).
+    /// Sira disi cagrilmaz: su `write` damgadan sonra + iz okumadan once,
+    /// `trace_read` blurdan sonra + finalden once, `final_read`/`water_read`
+    /// kopyadan sonra. `GLASS_WATER_LIVE` arkasinda calisir.
+    fn blit_glass_mips(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        bgl: &wgpu::BindGroupLayout,
+        pipeline: &wgpu::RenderPipeline,
+        sampler: &wgpu::Sampler,
+        tex: &wgpu::Texture,
+        _size: u32,
+        mip_count: u32,
+    ) {
+        for level in 1..mip_count {
+            let src_view = tex.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level - 1,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            let dst_view = tex.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("glass-mip-bg"),
+                layout: bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("glass-mip"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &dst_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &bg, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Proxy optik geçidi (tanı): kapı + yüklenen indis + eksik girdiler.
+    /// `GLASS_WATER_LIVE` kapalıyken çizim/HDR kopyası çalışmaz; `missing`
+    /// listesi `glass_consumer::OPTICS_GATE_ITEMS` sırasıyla kapıyı kapalı
+    /// tutan ilk gerekçeden başlar (hepsi açıkça yazılır, "tamam" denmez).
+    pub fn glass_optics_status(&self) -> String {
+        // Canlı kodda bağlı olanlar: proxy mesh/UV (yüklenen indis),
+        // optics pipeline (kurulu), HDR capture (hedef mevcut), sampler bağları,
+        // su/iz/final mip zinciri (`glass_mip.wgsl` blit + render sırası bağlı).
+        // Gercek kaynakla izlenenler: dilim/atalet (`glass_frame_bound`,
+        // tipli cerceve yazilinca acar), probe (`probe_ready`, 6-yuz turu).
+        // `drop detail` `set_glass_drop_detail` ile gerçek
+        // `drops-detail.png` RGBA'sı yüklenince açılır.
+        let proxy_ok = self.glass_optics_count > 0;
+        // Gercek kaynaklar: dilim/atalet = tipli cerceve baglandi mi
+        // (`set_glass_water_frame` sonlu veri); probe = en az bir tam 6-yuz
+        // turu bitti mi (`probe_ready`). Ikisi de henuz saglanmadiysa kapali
+        // kalir; uydurma `true` yok.
+        let gate = crate::glass_consumer::optics_gate(&[
+            ("proxy mesh", proxy_ok),
+            ("rainUV/rect", proxy_ok),
+            ("optics pipeline", true),
+            ("HDR capture", true),
+            ("drop detail", self.glass_drop_detail_real),
+            ("mip chain", true),
+            ("blade/accel", self.glass_frame_bound),
+            ("env probe", self.probe_ready()),
+        ]);
+        serde_json::json!({
+            "live": GLASS_WATER_LIVE,
+            "indexCount": self.glass_optics_count,
+            "gateReady": gate.ready,
+            "missing": gate.missing,
+            "missingAll": crate::glass_consumer::OPTICS_GATE_ITEMS.iter().map(|(k, why)| format!("{k}: {why}")).collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    /// Proxy optik geçişi (`glass-refraction.js` `render` karşılığı).
+    /// Sıra: çözülmüş HDR → `glass_capture_tex` kopyası (ekran koordinatı
+    /// 1:1 korunur) → proxy camlar ana derinliğe karşı `Load` ile çizilir
+    /// (`autoClear = false` karşılığı).
+    /// Kapı kapalı (`GLASS_WATER_LIVE = false`) veya proxy boşken veya kuru
+    /// camda erken dönülür: kopya + çizim kesinlikle çalışmaz. Kuru-cam kararı
+    /// JS ile aynı kaynaktan gelir (`wet` sinyali: `weather_fx[1] > .02`).
+    pub fn render_glass_optics(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: Mat4,
+        view_proj: Mat4,
+        car_model: Mat4,
+    ) {
+        if !GLASS_WATER_LIVE || self.glass_optics_count == 0 {
+            return;
+        }
+        if self.weather_fx[1] <= 0.02 && self.weather_fx[0] <= 0.02 {
+            return;
+        }
+        let (w, h) = (self.rain3d_size.0.max(1), self.rain3d_size.1.max(1));
+        self.queue.write_buffer(
+            &self.glass_optics_uniform_buf,
+            0,
+            bytemuck::bytes_of(&crate::glass_consumer::GlassOpticsUniform {
+                resolution: [w as f32, h as f32],
+                scene_rain: self.weather_fx[0],
+                fading_inv: (100.0 * self.weather_fx[1]).clamp(0.0, 1.0),
+                detail_scale: [25.0 / 1.5083317, 0.0, 0.0, 0.0],
+                view_proj: view_proj.to_cols_array_2d(),
+                view: view.to_cols_array_2d(),
+                model: car_model.to_cols_array_2d(),
+                camera_world: view.inverse().to_cols_array_2d(),
+            }),
+        );
+        // Çözülmüş HDR'nin kopyası (optik `uGlassScene` karşılığı).
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.hdr_resolve_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo { texture: &self.glass_capture_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        // Proxy camlar ana geçişin derinlik tamponuna karşı çizilir.
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("glass-optics"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.hdr_resolve_view,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: self.prof.rp("glass-optics"),
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.glass_optics_pipeline);
+        pass.set_bind_group(0, &self.glass_optics_bg, &[]);
+        pass.set_vertex_buffer(0, self.glass_optics_pos_buf.slice(..));
+        pass.set_vertex_buffer(1, self.glass_optics_nrm_buf.slice(..));
+        pass.set_vertex_buffer(2, self.glass_optics_uv_buf.slice(..));
+        pass.set_vertex_buffer(3, self.glass_optics_rect_buf.slice(..));
+        pass.set_vertex_buffer(4, self.glass_optics_pane_buf.slice(..));
+        pass.set_index_buffer(self.glass_optics_idx_buf.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.glass_optics_count, 0, 0..1);
+    }
+
+    /// Gercel `wiperDirt` yuklemesi: `WindscreenParticles` sim ciktisi
+    /// (256 `R32Float` kir texeli). Tuketici kapisi (`GLASS_WATER_LIVE`) buna
+    /// bagli degildir; sim calismadan once doku sifir kalir.
+    pub fn set_glass_wiper_dirt(&mut self, dirt: &[f32; 256]) {
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.glass_wiper_dirt_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(dirt),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256 * 4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 256, height: 1, depth_or_array_layers: 1 },
+        );
+    }
+
+    /// pfxWindscreen `pack()` ciktisini damga instance tamponlarina yukler.
+    /// Kaynak duzen `windscreen-drops.js` `update()` + `windscreen-particles.js`
+    /// `pack()`: rect/center/axis/radius/data/misc, `velocity_scale = 1.5`
+    /// cagiran tarafta (`Engine::step_windscreen`) verilir. Bos dilimler
+    /// (`count = 0`) cizim yapmaz. Tampon guncelleme kapidan bagimsizdir;
+    /// cizim `GLASS_WATER_LIVE` arkasinda kalir.
+    pub fn upload_glass_drops(
+        &mut self,
+        rect: &[f32],
+        center: &[f32],
+        axis: &[f32],
+        radius: &[f32],
+        data: &[f32],
+        misc: &[f32],
+    ) {
+        let n = (center.len() / 2)
+            .min(rect.len() / 4)
+            .min(axis.len() / 2)
+            .min(radius.len() / 2)
+            .min(data.len() / 4)
+            .min(misc.len() / 4)
+            .min(GLASS_DROPS_MAX_INSTANCES);
+        if n == 0 {
+            self.glass_drops_count = 0;
+            return;
+        }
+        self.queue.write_buffer(&self.glass_drops_rect_buf, 0, bytemuck::cast_slice(&rect[..n * 4]));
+        self.queue.write_buffer(&self.glass_drops_center_buf, 0, bytemuck::cast_slice(&center[..n * 2]));
+        self.queue.write_buffer(&self.glass_drops_axis_buf, 0, bytemuck::cast_slice(&axis[..n * 2]));
+        self.queue.write_buffer(&self.glass_drops_radius_buf, 0, bytemuck::cast_slice(&radius[..n * 2]));
+        self.queue.write_buffer(&self.glass_drops_data_buf, 0, bytemuck::cast_slice(&data[..n * 4]));
+        self.queue.write_buffer(&self.glass_drops_misc_buf, 0, bytemuck::cast_slice(&misc[..n * 4]));
+        self.glass_drops_count = n as u32;
+    }
+
+    /// Damga teshisi: yuklenen instance sayisi + kapi. Piksel iddiasi yok.
+    pub fn glass_drops_status(&self) -> String {
+        serde_json::json!({
+            "live": GLASS_WATER_LIVE,
+            "count": self.glass_drops_count,
+            "max": GLASS_DROPS_MAX_INSTANCES,
+        })
+        .to_string()
     }
 
     /// scene.js: starMap (Pure stars-2k) + nebulaMap (makeNebulaTexture); ham RGBA, flipY=false.
@@ -4213,10 +5768,25 @@ impl Renderer {
                 polygon_offset,
             },
         );
+        self.car_gen = self.car_gen.wrapping_add(1);
     }
 
     pub fn set_pioneer_music_active(&mut self, active: bool) {
         self.pioneer_music_active = active;
+    }
+
+    /// vehicle.js `screenOn`/`screenPage`: arka ekran + müzik katmanı güç kapısı
+    /// (car-model.js L1452-1461). Varsayılan açık/sayfa 0 = mevcut davranış.
+    pub fn set_screen_state(&mut self, screen_on: bool, screen_page: i32) {
+        self.screen_on = screen_on;
+        self.screen_page = screen_page;
+    }
+
+    /// lens-stack.js `lensQualityGate`: `performance` kalitede motion blur kapalı.
+    /// Varsayılan açık (balanced/high). Hız kapısı (`|hız| < 2 m/s`) geçitte CPU
+    /// tarafında uygulanır; shader içi `speed < 2.0` erken çıkışı yedekte durur.
+    pub fn set_motion_blur_enabled(&mut self, enabled: bool) {
+        self.motion_blur_enabled = enabled;
     }
 
     /// Araç mesh ve malzemelerini temizler (kaplama değişiminde yeniden yükleme için); dokular aynı kimlikle üzerine yazılır.
@@ -4263,7 +5833,13 @@ impl Renderer {
         self.mirror_visible = [false; 3];
         self.car_meshes.clear();
         self.halo_meshes.clear();
-        self.car_materials.clear();
+        // Skin reloads replace the car, but the driver meshes keep their material IDs.
+        let driver_meshes = &self.driver_meshes;
+        self.car_materials.retain(|id, _| driver_meshes.iter().any(|mesh| mesh.material_id == *id));
+        self.car_gen = self.car_gen.wrapping_add(1);
+        // Proxy optik çorbası araçla birlikte düşer (kapı zaten kapalı).
+        self.glass_optics_count = 0;
+        self.glass_pane_count = 0;
     }
 
     /// Direksiyon LED halo geometrisi (vertex: pos, nrm, uv; indekssiz).
@@ -4279,7 +5855,7 @@ impl Renderer {
         self.halo_meshes.push((led, material_id, vb, (vertex_bytes.len() / 32) as u32));
     }
 
-    pub fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8]) {
+    pub fn add_car_mesh(&mut self, material_id: u32, part_group: u8, vertex_bytes: &[u8], index_bytes: &[u8], cockpit_hidden: bool) {
         if vertex_bytes.is_empty() || index_bytes.is_empty() {
             return;
         }
@@ -4307,10 +5883,12 @@ impl Renderer {
             local_bounds,
             material_id,
             part_group,
+            cockpit_hidden,
             vertex_buffer,
             index_buffer,
             index_count: (index_bytes.len() / 4) as u32,
         });
+        self.car_gen = self.car_gen.wrapping_add(1);
     }
 
     pub fn add_driver_mesh(&mut self, material_id: u32, vertex_bytes: &[u8], index_bytes: &[u8]) {
@@ -4331,6 +5909,7 @@ impl Renderer {
             local_bounds: None,
             material_id,
             part_group: 0,
+            cockpit_hidden: false,
             vertex_buffer,
             index_buffer,
             index_count: (index_bytes.len() / 4) as u32,
@@ -4643,6 +6222,62 @@ impl Renderer {
         visible_tiles
     }
 
+    /// Pass 5: rijit gövde (`part_group == 0`) opak `car` çizimlerini tek
+    /// `RenderBundle` olarak önceden kaydeder. Seçim mantığı ana geçişteki
+    /// doğrudan döngüyle birebirdir (RPM kapısı yalnız 10..29'u etkiler, 0'ı
+    /// etkilemez). `frame` / malzeme / gövde bağ grupları kararlı nesnelerdir
+    /// (içerik her kare `write_buffer` ile güncellenir, paket kaynağı tutar).
+    /// `draw_mask & 8192` pipeline seçimini değiştirdiği için paket yalnız bu
+    /// bit kapalıyken kullanılır (çağıran tarafta korunur).
+    fn record_car_static(&self, cockpit_view: bool) -> (wgpu::RenderBundle, u32) {
+        let mut enc = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
+            label: Some(if cockpit_view { "car-static-cockpit" } else { "car-static-chase" }),
+            color_formats: &[Some(HDR_FORMAT)],
+            depth_stencil: Some(wgpu::RenderBundleDepthStencil {
+                format: wgpu::TextureFormat::Depth32Float, depth_read_only: false, stencil_read_only: true,
+            }),
+            sample_count: MSAA_SAMPLES,
+            multiview: None,
+        });
+        enc.set_bind_group(0, &self.frame_bind_group, &[]);
+        let mut car_double = None;
+        let mut draws = 0u32;
+        for m in &self.car_meshes {
+            if m.part_group != 0 { continue; }
+            if cockpit_view && m.cockpit_hidden { continue; }
+            let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
+            if mat.transparent || mat.is_glass { continue; }
+            let surface = if mat.solid && !mat.polygon_offset { mat.lit_surface } else { None };
+            let surface_bias = if mat.solid && mat.polygon_offset { mat.lit_surface } else { None };
+            let key = (mat.double_sided, mat.polygon_offset, mat.solid, surface, surface_bias);
+            if car_double != Some(key) {
+                enc.set_pipeline(match (mat.double_sided, mat.polygon_offset) {
+                    (double, false) if mat.solid => match surface {
+                        Some(receiver) => &self.car_lit[receiver as usize][double as usize],
+                        None => &self.car_solid[double as usize],
+                    },
+                    (double, true) if mat.solid => match surface_bias {
+                        Some(receiver) => &self.car_lit_bias[receiver as usize][double as usize],
+                        None => &self.car_solid_bias[double as usize],
+                    },
+                    (false, false) => &self.car_pipeline_opaque,
+                    (true, false) => &self.car_pipeline_double,
+                    (false, true) => &self.car_pipeline_opaque_bias,
+                    (true, true) => &self.car_pipeline_double_bias,
+                });
+                car_double = Some(key);
+            }
+            enc.set_bind_group(1, &mat.bind_group, &[]);
+            enc.set_bind_group(2, &self.car_xform_bg_body, &[]);
+            enc.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+            enc.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            enc.draw_indexed(0..m.index_count, 0, 0..1);
+            draws += 1;
+        }
+        let label = if cockpit_view { "car-static-cockpit" } else { "car-static-chase" };
+        (enc.finish(&wgpu::RenderBundleDescriptor { label: Some(label) }), draws)
+    }
+
     fn record_tile(&self, tile: &GpuRenderTile, groups: &[TileDrawGroup], frame: &wgpu::BindGroup, main: bool) -> wgpu::RenderBundle {
         let mut enc = self.device.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
             label: Some("opaque map tile"),
@@ -4657,8 +6292,26 @@ impl Renderer {
         enc.set_bind_group(2, &self.road_bg, &[]);
         enc.set_vertex_buffer(0, tile.vertex_buffer.slice(..));
         enc.set_index_buffer(tile.index_buffer.slice(..), tile.index_format);
+        // Mode-4-first (TBDR Early-Z / HSR): MAP_MODE 4 toplu işleri (alfa
+        // testsiz, erken derinlik yazan) MAP_MODE 1 (4x MSAA alpha-to-coverage
+        // çit/bitki/yol boyası) ve MAP_MODE 0 (discard kesmelerinden) önce
+        // çizilir; Apple M4 TBDR gizli-yüzey temizliği, 4x MSAA örnek başına
+        // gölgelemeden önce tıkanan A2C/discard parçalarını eler. Kararlı ve
+        // deterministik: (mod sırası, malzeme, özgün sıra).
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by_key(|&i| {
+            let mat = self.materials.get(&groups[i].material_id).unwrap_or(&self.default_material);
+            let mode_rank = match mat.mode {
+                4 => 0u8,
+                1 => 1,
+                0 => 2,
+                _ => 3,
+            };
+            (mode_rank, groups[i].material_id, i)
+        });
         let mut active = None;
-        for g in groups {
+        for &i in &order {
+            let g = &groups[i];
             let mat = self.materials.get(&g.material_id).unwrap_or(&self.default_material);
             if mat.transparent { continue; }
             let key = (main, mat.double_sided, mat.rank, mat.mode);
@@ -4834,6 +6487,18 @@ impl Renderer {
             if headlight_mode == 2 { 4.0 } else { 0.0 },
         ];
         let inv_vp = view_proj.inverse();
+        // Egzoz alevi saati (`exhaust_flame::FlameClock`): `lib.rs` JS `update()`
+        // kuralıyla zarfı hesaplayıp `flame_intensity` olarak geçirir; burası
+        // yalnız 0→pozitif kenarında sıfırlanan yanma yaşını tutar ve boy
+        // rampası (`anim.z`) için `flame_anim` paketini kurar.
+        let flame_anim = self.flame_clock.update(flame_intensity, dt);
+        // car-model.js L1452-1461: arka ekran güç + sayfa kapısı; müzik katmanı
+        // yalnız ekran güçteyken ve arka akış kapalıyken (`car.wgsl` else-if
+        // önceliğiyle aynı: geri vites akışı müziği ezer).
+        let rear_enabled =
+            rear_display_enabled(self.screen_on, self.lamps2[0] > 0.5, self.screen_page);
+        let music_overlay =
+            music_overlay_allowed(self.screen_on, self.pioneer_music_active, rear_enabled);
         // scene.js setQuality: far gölgesi her kalitede kapalı (castShadow=false); gölge geçişi çalışmaz
         let run_shadow = false;
         self.shadow_frame = self.shadow_frame.wrapping_add(1);
@@ -4867,7 +6532,7 @@ impl Renderer {
                 sun_dir: day.sun_dir,
                 sun_color: day.sun_color,
                 car_lamps2: self.lamps2,
-                car_lamps3: [engine_rpm, if engine_rpm < 7200.0 || ((time * 12.0) as u32) % 2 != 0 { 1.0 } else { 0.0 }, if self.pioneer_music_active { 1.0 } else { 0.0 }, flame_intensity],
+                car_lamps3: [engine_rpm, if engine_rpm < 7200.0 || ((time * 12.0) as u32) % 2 != 0 { 1.0 } else { 0.0 }, if music_overlay { 1.0 } else { 0.0 }, flame_intensity],
                 car_discs: brake_disc_glow,
                 hemi_sky: day.hemi_sky,
                 hemi_ground: day.hemi_ground,
@@ -4882,6 +6547,7 @@ impl Renderer {
                 shadow_view_proj: shadow_vp.to_cols_array_2d(),
                 road: [self.road_wet, self.road_wet_res, self.road_water_res, self.road_clock],
                 road_origin: [self.road_origin[0], self.road_origin[1], self.road_rain, self.road_ready],
+                flame_anim,
             }),
         );
         self.queue.write_buffer(
@@ -5093,6 +6759,287 @@ impl Renderer {
             }
         }
 
+        // DEVRE DISI (maliyet kapisi): 6 panolu gercek cam suyu durum pass'i
+        // (glass_water.wgsl, 2048 atlas, 30 Hz) `GLASS_WATER_LIVE == false` iken
+        // dispatch + kopya + damga cizimi kesinlikle calismaz: sonuc henuz
+        // acilma kosulunu saglamiyor (asagidaki kapilar).
+        // Gercek girdi matematigi `glass_rain.rs`'te port edildi
+        // (`impact_crossing`, `drop_env_velocity`, `source_gscale`;
+        // kaynak `glass-water.js` + `windscreen-particles.js`); bagli olan:
+        // parcacik simi portu (`windscreen_particles.rs` +
+        // `Engine::step_windscreen`) ve atlas damga pass'i (`glass_drops.wgsl`
+        // <- `windscreen-drops.js`, `upload_glass_drops` ile beslenir) +
+        // tipli su/iz/final cercevesi (`set_glass_water_frame` /
+        // `set_glass_trace_blades` / `set_glass_final_blades`: gercek silecek
+        // dilimleri + pane ataleti, kapali kapi arkasinda tampona islenir).
+        // Kalan baglanti (kapiyi acmadan once): damga detayi (`drops.dds`,
+        // `set_glass_drop_detail` ile gercek PNG yuklenir), ortam kubu
+        // (`probe.capture` karsiligi `probe_ready`: 6-yuz turu) ve proxy optik
+        // cizimi (`glass-refraction.js` `render` karsiligi). Hepsi baglanmadan,
+        // kapı gerekçesi (`glass_optics_status`) `ready` demeden kapiyi acma
+        // (`GLASS_WATER_LIVE = true`): uydurma emisyon yasak.
+        // Yapi gelecekteki gercek entegrasyon icin korunur.
+        // On-cam windscreen_sim'e dokunmaz; ikinci ping-pong doku ciftidir.
+        // Semantik: glass-water.js GlassWater.update — dt=min(.25, elapsed),
+        // elapsed>1 -> waterReset=1, waterFading=1-min(1,max(0,100*wetness)),
+        // fade .05/30 + .4/30, field_push/carry=0 (damga hatti gercek),
+        // dilimler/atalet bagli cerceve golgesinden (`glass_frame_bound`).
+        if GLASS_WATER_LIVE {
+            if self.weather_fx[0] > 0.002 {
+                self.glass_water_active_sec = 4.0;
+            } else if self.glass_water_active_sec > 0.0 {
+                self.glass_water_active_sec = (self.glass_water_active_sec - dt).max(0.0);
+            }
+            if self.glass_water_active_sec > 0.0 {
+            self.glass_water_timer += dt;
+            if self.glass_water_timer >= 1.0 / 30.0 {
+                let elapsed = self.glass_water_timer;
+                let step_dt = elapsed.min(0.25);
+                self.glass_water_timer = 0.0;
+                let wiper_phase = self.weather_fx[3];
+                let wiper_moving = (wiper_phase - self.water_old_wiper_phase).abs() > 0.0005;
+                let wet = self.weather_fx[1].clamp(0.0, 1.0);
+                let fading = 1.0 - (100.0 * wet).clamp(0.0, 1.0);
+                let reset = if self.glass_water_reset > 0.5 || elapsed > 1.0 { 1.0 } else { 0.0 };
+                // Gercek cerceve baglandiysa gerged dilimler/atalet + damga
+                // anahtari (`field_push`/`carry` = 0, drops hatti gercek)
+                // golgeden gelir; baglanmadiysa parkta/sifir + yedek (1, 1).
+                let (staged_blades, staged_old, staged_accel, staged_push_carry) = if self.glass_frame_bound {
+                    let u = &self.glass_water_uniform;
+                    (u.blades, u.old_blades, u.pane_accel, (u.header[1], u.header[2]))
+                } else {
+                    ([GLASS_PARKED_BLADE; 3], [GLASS_PARKED_BLADE; 3], [[0.0; 4]; 6], (1.0, 1.0))
+                };
+                self.queue.write_buffer(
+                    &self.glass_water_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&GlassWaterUniform {
+                        header: [
+                            step_dt,
+                            staged_push_carry.0,
+                            staged_push_carry.1,
+                            fading,
+                            0.05 / 30.0,
+                            0.4 / 30.0,
+                            reset,
+                            if wiper_moving { 1.0 } else { 0.0 },
+                        ],
+                        blades: staged_blades,
+                        old_blades: staged_old,
+                        pane_accel: staged_accel,
+                    }),
+                );
+                self.glass_water_reset = 0.0;
+                {
+                    let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("glass-water-sim"),
+                        timestamp_writes: self.prof.cp("glass-water-sim"),
+                    });
+                    cpass.set_pipeline(&self.glass_water_pipeline);
+                    cpass.set_bind_group(0, &self.glass_water_bg, &[]);
+                    cpass.dispatch_workgroups(GLASS_WATER_GROUPS, GLASS_WATER_GROUPS, 1);
+                }
+                // pfxWindscreen damga cizimi (`windscreen-drops.js` portu):
+                // state compute'tan SONRA `write` uzerine eklenir (JS
+                // `GlassWater.update`: quad render, sonra drops.render(write)).
+                // `Engine::step_windscreen` pack tamponlarini yukler; burada
+                // yalniz kapali kapi arkasinda cizilir.
+                if self.glass_drops_count > 0 {
+                    // Damga `write`in mip 0 katmanina eklenir (tek seviye yazar).
+                    let write_view = self.glass_water_tex_write.create_view(&wgpu::TextureViewDescriptor {
+                        base_mip_level: 0,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    });
+                    let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("glass-drops"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &write_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+                    rpass.set_pipeline(&self.glass_drops_pipeline);
+                    rpass.set_vertex_buffer(0, self.glass_drops_rect_buf.slice(..));
+                    rpass.set_vertex_buffer(1, self.glass_drops_center_buf.slice(..));
+                    rpass.set_vertex_buffer(2, self.glass_drops_axis_buf.slice(..));
+                    rpass.set_vertex_buffer(3, self.glass_drops_radius_buf.slice(..));
+                    rpass.set_vertex_buffer(4, self.glass_drops_data_buf.slice(..));
+                    rpass.set_vertex_buffer(5, self.glass_drops_misc_buf.slice(..));
+                    rpass.draw(0..6, 0..self.glass_drops_count);
+                }
+                // Su mip zinciri: damga sonrasi `write`in tam zinciri uretilir
+                // (iz C terimi LOD 3.5 buradan okur), sonra ping-pong kopya
+                // (`write` mip 0 -> `read` mip 0) + `read` zincir esitleme.
+                // Referans: `glass-water.js` su hedefleri `generateMipmaps: true` x2.
+                Self::blit_glass_mips(
+                    &self.device,
+                    &mut encoder,
+                    &self.glass_mip_bgl,
+                    &self.glass_mip_float_pipeline,
+                    &self.glass_optics_sampler_clamp,
+                    &self.glass_water_tex_write,
+                    GLASS_WATER_SIZE,
+                    GLASS_WATER_MIP_COUNT,
+                );
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.glass_water_tex_write,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.glass_water_tex_read,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d { width: GLASS_WATER_SIZE, height: GLASS_WATER_SIZE, depth_or_array_layers: 1 },
+                );
+                Self::blit_glass_mips(
+                    &self.device,
+                    &mut encoder,
+                    &self.glass_mip_bgl,
+                    &self.glass_mip_float_pipeline,
+                    &self.glass_optics_sampler_clamp,
+                    &self.glass_water_tex_read,
+                    GLASS_WATER_SIZE,
+                    GLASS_WATER_MIP_COUNT,
+                );
+                // Tuketici zinciri (kapali kapi arkasi): iz -> bulanik iz ->
+                // final + sahne HDR yakalama. `GLASS_WATER_LIVE == false`
+                // iken bu dal hic calismaz; derleme dogrulamasi icin kurulur.
+                // Dilimler/atalet yukaridaki gercek cerceve golgesinden gelir
+                // (bagli degilse parkta; uydurma emisyon yok). `wiperDirt`
+                // gercek sim ciktisidir (`set_glass_wiper_dirt`).
+                // Bagli: su/iz/final mip zinciri uretimi (LOD 3.5/4.5).
+                // Dilimler gercek cerceve golgesinden gelir (bagli degilse
+                // parkta; uydurma emisyon yok).
+                let (trace_blades, trace_old) = if self.glass_frame_bound {
+                    (self.glass_trace_uniform.blades, self.glass_trace_uniform.old_blades)
+                } else {
+                    ([GLASS_PARKED_BLADE; 3], [GLASS_PARKED_BLADE; 3])
+                };
+                let (final_blades, final_old) = if self.glass_frame_bound {
+                    (self.glass_final_uniform.blades, self.glass_final_uniform.old_blades)
+                } else {
+                    ([GLASS_PARKED_BLADE; 3], [GLASS_PARKED_BLADE; 3])
+                };
+                self.glass_trace_timer += step_dt;
+                let trace_reset = if self.glass_trace_reset > 0.5 || elapsed > 1.0 { 1.0 } else { 0.0 };
+                self.queue.write_buffer(
+                    &self.glass_trace_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&GlassTraceUniform {
+                        header: [step_dt, time, trace_reset, 0.4, 0.05, 0.02, 0.005, fading],
+                        blades: trace_blades,
+                        old_blades: trace_old,
+                    }),
+                );
+                self.queue.write_buffer(
+                    &self.glass_final_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&GlassFinalUniform {
+                        header: [step_dt, 0.4, 0.02, fading, trace_reset, 0.0, 0.0, 0.0],
+                        blades: final_blades,
+                        old_blades: final_old,
+                    }),
+                );
+                self.glass_trace_reset = 0.0;
+                {
+                    let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("glass-trace-sim"),
+                        timestamp_writes: self.prof.cp("glass-trace-sim"),
+                    });
+                    cpass.set_pipeline(&self.glass_trace_pipeline);
+                    cpass.set_bind_group(0, &self.glass_trace_bg, &[]);
+                    cpass.dispatch_workgroups(GLASS_TRACE_GROUPS, GLASS_TRACE_GROUPS, 1);
+                }
+                {
+                    let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("glass-trace-blur"),
+                        timestamp_writes: self.prof.cp("glass-trace-blur"),
+                    });
+                    cpass.set_pipeline(&self.glass_trace_blur_pipeline);
+                    cpass.set_bind_group(0, &self.glass_trace_blur_bg, &[]);
+                    cpass.dispatch_workgroups(GLASS_TRACE_GROUPS, GLASS_TRACE_GROUPS, 1);
+                }
+                // Iz mip zinciri: blur `trace_read`in mip 0 katmanini yazar;
+                // final 16 tap LOD 4.5 buradan okur. Referans: `traceRead`
+                // `generateMipmaps: true` (11 seviye), `traceWrite` tek mip.
+                Self::blit_glass_mips(
+                    &self.device,
+                    &mut encoder,
+                    &self.glass_mip_bgl,
+                    &self.glass_mip_unorm_pipeline,
+                    &self.glass_optics_sampler_clamp,
+                    &self.glass_trace_tex_read,
+                    GLASS_TRACE_SIZE,
+                    GLASS_TRACE_MIP_COUNT,
+                );
+                {
+                    let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("glass-final-sim"),
+                        timestamp_writes: self.prof.cp("glass-final-sim"),
+                    });
+                    cpass.set_pipeline(&self.glass_final_pipeline);
+                    cpass.set_bind_group(0, &self.glass_final_bg, &[]);
+                    cpass.dispatch_workgroups(GLASS_FINAL_GROUPS, GLASS_FINAL_GROUPS, 1);
+                }
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.glass_final_tex_write,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.glass_final_tex_read,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d { width: GLASS_FINAL_SIZE, height: GLASS_FINAL_SIZE, depth_or_array_layers: 1 },
+                );
+                // Final mip zinciri: referans `finalRead`/`finalWrite`
+                // `generateMipmaps: true` (12 seviye). Optik su an yalniz seviye 0
+                // okur; zincir parite + olasi LOD tuketimi icin esitlenir.
+                Self::blit_glass_mips(
+                    &self.device,
+                    &mut encoder,
+                    &self.glass_mip_bgl,
+                    &self.glass_mip_unorm_pipeline,
+                    &self.glass_optics_sampler_clamp,
+                    &self.glass_final_tex_read,
+                    GLASS_FINAL_SIZE,
+                    GLASS_FINAL_MIP_COUNT,
+                );
+                // Sahne HDR yakalama: cozunmus HDR'nin kopyasi (optik
+                // `uGlassScene` karsiligi; `glass-refraction.js` `render`).
+                // Hedef ic render boyutundadir (`rain3d_size` ile ayni).
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.hdr_resolve_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.glass_capture_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::Extent3d { width: self.rain3d_size.0, height: self.rain3d_size.1, depth_or_array_layers: 1 },
+                );
+            }
+        }
+        }
+
         let frustum = Frustum::from_view_proj(view_proj);
         self.prepare_traffic_bundles(traffic_ranges, traffic_instances, &frustum);
         let parts = [
@@ -5285,7 +7232,7 @@ impl Renderer {
                         sun_dir: day.sun_dir,
                         sun_color: day.sun_color,
                         car_lamps2: self.lamps2,
-                        car_lamps3: [engine_rpm, if engine_rpm < 7200.0 || ((time * 12.0) as u32) % 2 != 0 { 1.0 } else { 0.0 }, 0.0, 0.0],
+                        car_lamps3: [engine_rpm, if engine_rpm < 7200.0 || ((time * 12.0) as u32) % 2 != 0 { 1.0 } else { 0.0 }, 0.0, flame_intensity],
                         car_discs: brake_disc_glow,
                         hemi_sky: day.hemi_sky,
                         hemi_ground: day.hemi_ground,
@@ -5300,6 +7247,7 @@ impl Renderer {
                         shadow_view_proj: shadow_vp.to_cols_array_2d(),
                         road: [0.0; 4],
                         road_origin: [0.0; 4],
+                        flame_anim,
                     }),
                 );
 
@@ -5329,19 +7277,11 @@ impl Renderer {
                 let mut opaque = Vec::new();
                 let mut blended: Vec<(&GpuRenderTile, &TileDrawGroup, &GpuMaterial)> = Vec::new();
                 self.collect_map(&m_frustum, native_pos, m_pos, idx + 1, &m.frame_bind_group, &mut opaque, &mut blended, &mut draw_calls);
+                // Pass 4 (M4 TBDR HSR): map_opaque -> traffic -> car -> sky ->
+                // clouds_v2 -> map_blend. Opak geometri önce derinliği yazar;
+                // sky/clouds_v2 LessEqual ile tıkanan piksellerde elenir.
                 mpass.execute_bundles(opaque.into_iter().map(|(_, bundle)| bundle));
-                // Şeffaf harita malzemeleri opaklardan sonra, karışımlı pipeline ile
-                mpass.set_bind_group(0, &m.frame_bind_group, &[]);
-                for (tile, g, mat) in &blended {
-                    mpass.set_pipeline(&self.map_pipelines[&(false, mat.double_sided, 0, 2)]);
-mpass.set_bind_group(2, &self.road_bg, &[]);
-                    mpass.set_vertex_buffer(0, tile.vertex_buffer.slice(..));
-                    mpass.set_index_buffer(tile.index_buffer.slice(..), tile.index_format);
-                    mpass.set_bind_group(1, &mat.bind_group, &[]);
-                    mpass.draw_indexed(g.index_start..g.index_start + g.index_count, g.base_vertex, 0..1);
-                    draw_calls += 1;
-                }
-                // Instanced traffic in mirror
+                // Instanced traffic in mirror (opak, derinlik yazar)
                 if !traffic_ranges.is_empty() {
                     mpass.set_pipeline(&self.traffic_pipeline_1x);
                     mpass.set_bind_group(0, &m.frame_bind_group, &[]);
@@ -5371,6 +7311,13 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                         if cm.part_group == 40 { continue; }
                         // Yan aynalarda (idx 1, 2) direksiyon/ibreler/LED'ler dışarıdan görünmez; gereksiz draw call atlanır.
                         if idx > 0 && ((cm.part_group >= 1 && cm.part_group <= 33) || cm.part_group == 41) { continue; }
+                        // İç dikiz aynasında (idx 0) kokpit-içi parçalar ayna kamerasının
+                        // arkasında kalır: direksiyon (1), ibreler (2,3,30,31),
+                        // vites kulakçıkları (32,33), vites (41), dash LED'leri
+                        // (4..8, 10..29). Gövde (0), silecekler (34,35),
+                        // tekerlekler (36..39) ve arka cam çerçevesi korunur.
+                        // Sürücü mesh'leri zaten hiç çizilmez (ayna kamerasının arkası).
+                        if idx == 0 && matches!(cm.part_group, 1..=8 | 10..=33 | 41) { continue; }
                         let Some(mat) = self.car_materials.get(&cm.material_id) else { continue };
                         if mat.is_mirror || mat.transparent || mat.is_glass { continue; }
                         if car_double != Some(mat.double_sided) {
@@ -5389,6 +7336,28 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                 mpass.set_pipeline(&self.sky_pipeline_1x);
                 mpass.set_bind_group(0, &m.sky_bind_group, &[]);
                 mpass.draw(0..3, 0..1);
+                // Pure SkyCloudV2 (1x): LessEqual + yazmasız; tünel/köprü
+                // aynalarında opak geometri arkasında kalan bulutlar elenir.
+                if self.clouds_v2.count > 0 {
+                    if let Some(bg) = &self.clouds_v2.bind_group {
+                        mpass.set_pipeline(&self.clouds_v2.pipeline_1x);
+                        mpass.set_bind_group(0, &m.frame_bind_group, &[]);
+                        mpass.set_bind_group(1, bg, &[]);
+                        mpass.set_vertex_buffer(0, self.clouds_v2.instance_buf.slice(..));
+                        mpass.draw(0..6, 0..self.clouds_v2.count);
+                    }
+                }
+                // Şeffaf harita malzemeleri opaklardan sonra, karışımlı pipeline ile
+                mpass.set_bind_group(0, &m.frame_bind_group, &[]);
+                for (tile, g, mat) in &blended {
+                    mpass.set_pipeline(&self.map_pipelines[&(false, mat.double_sided, 0, 2)]);
+mpass.set_bind_group(2, &self.road_bg, &[]);
+                    mpass.set_vertex_buffer(0, tile.vertex_buffer.slice(..));
+                    mpass.set_index_buffer(tile.index_buffer.slice(..), tile.index_format);
+                    mpass.set_bind_group(1, &mat.bind_group, &[]);
+                    mpass.draw_indexed(g.index_start..g.index_start + g.index_count, g.base_vertex, 0..1);
+                    draw_calls += 1;
+                }
             }
         }
         if probe_cycle_complete {
@@ -5410,21 +7379,58 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                     wgpu::Extent3d { width: PROBE_SIZE, height: PROBE_SIZE, depth_or_array_layers: 1 },
                 );
             }
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("reflection-probe-prefilter"),
-                timestamp_writes: self.prof.cp("reflection-probe-prefilter"),
-            });
-            pass.set_pipeline(&self.probe_filter);
-            for (index, group) in self.probe_filter_groups.iter().enumerate() {
-                let size = PROBE_SIZE >> (index + 1);
-                pass.set_bind_group(0, group, &[]);
-                pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 6);
+            // Hammersley prefilter (48 tap) yalnız sahne değiştiyse koşar:
+            // çapa >0.5 m hareketi, gün ışığı/pozlama/hava değişimi ya da ilk
+            // tur. Aksi halde önceki filtreli mip'ler yeniden kullanılır.
+            let anchor_moved = !self.probe_prefilter_done
+                || self.probe_anchor.distance(self.probe_prefilter_anchor) > 0.5;
+            let day_changed = !self.probe_prefilter_done
+                || bytemuck::bytes_of(&day) != bytemuck::bytes_of(&self.probe_prefilter_day);
+            let weather_changed = !self.probe_prefilter_done
+                || self.weather_fx != self.probe_prefilter_weather;
+            let exposure_changed = !self.probe_prefilter_done
+                || [self.exposure_ambient, self.exposure_up_vis] != self.probe_prefilter_exposure;
+            if anchor_moved || day_changed || weather_changed || exposure_changed {
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("reflection-probe-prefilter"),
+                        timestamp_writes: self.prof.cp("reflection-probe-prefilter"),
+                    });
+                    pass.set_pipeline(&self.probe_filter);
+                    for (index, group) in self.probe_filter_groups.iter().enumerate() {
+                        let size = PROBE_SIZE >> (index + 1);
+                        pass.set_bind_group(0, group, &[]);
+                        pass.dispatch_workgroups(size.div_ceil(8), size.div_ceil(8), 6);
+                    }
+                }
+                self.probe_prefilter_anchor = self.probe_anchor;
+                self.probe_prefilter_day = day;
+                self.probe_prefilter_weather = self.weather_fx;
+                self.probe_prefilter_exposure = [self.exposure_ambient, self.exposure_up_vis];
+                self.probe_prefilter_done = true;
             }
         }
 
         // Main HDR 4x MSAA pass -> resolves into hdr_resolve_view (Rgba16Float)
 
         let visible_tiles;
+
+        // Ölü MSAA derinlik yükü yok: derinlik yalnız gerçek tüketiciler için saklanır
+        // (rain3d / haze / SSLR / motion-blur / kokpit LED halo derinlik örnekler).
+        // Tüketici yoksa Discard (4x MSAA resolve bant genişliği korunur).
+        let mb_active_for_depth =
+            motion_blur_active(self.motion_blur_enabled, speed_mps) && self.draw_mask & 256 == 0;
+        let halo_blink_for_depth =
+            engine_rpm < 7200.0 || ((time * 12.0) as u32) % 2 != 0;
+        let halo_needs_depth = cockpit_view
+            && halo_blink_for_depth
+            && engine_rpm >= 2900.0
+            && !self.halo_meshes.is_empty();
+        let need_depth_store = self.rain3d_count > 0
+            || self.haze_params[0] > 0.0
+            || self.road_wet > 0.002
+            || mb_active_for_depth
+            || halo_needs_depth;
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -5441,7 +7447,7 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
+                        store: if need_depth_store { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                     }),
                     stencil_ops: None,
                 }),
@@ -5450,12 +7456,34 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
             });
 
             // Opaque near geometry occludes map fragments before shading.
+            // Pass 5: rijit gövde (part_group == 0) tek pakette çizilir — ana
+            // geçişte ~200+ `car` draw'ı 1 `execute_bundles` çağrısına iner.
             if !self.car_meshes.is_empty() && self.draw_mask & 32 == 0 {
+                let bundle_ok = self.draw_mask & 8192 == 0;
+                let mut bundled = false;
+                if bundle_ok {
+                    let slot = usize::from(cockpit_view);
+                    let stale = self.car_static_bundles[slot].is_none()
+                        || self.car_static_gen[slot] != self.car_gen;
+                    if stale {
+                        let (bundle, draws) = self.record_car_static(cockpit_view);
+                        self.car_static_bundles[slot] = Some(bundle);
+                        self.car_static_draws[slot] = draws;
+                        self.car_static_gen[slot] = self.car_gen;
+                    }
+                    if let Some(bundle) = &self.car_static_bundles[slot] {
+                        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                        pass.execute_bundles(std::iter::once(bundle));
+                        draw_calls += self.car_static_draws[slot];
+                        bundled = true;
+                    }
+                }
                 pass.set_bind_group(0, &self.frame_bind_group, &[]);
                 let mut car_double = None;
                 for m in &self.car_meshes {
+                    if bundled && m.part_group == 0 { continue; }
                     if outside(m, &main_views) { continue; }
-                    if cockpit_view && m.part_group == 40 { continue; }
+                    if cockpit_view && m.cockpit_hidden { continue; }
                     let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
                     if mat.transparent || mat.is_glass { continue; }
                     if m.part_group >= 10 && m.part_group <= 29 {
@@ -5468,12 +7496,21 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
                     let surface = if mat.solid && !mat.polygon_offset && self.draw_mask & 8192 == 0 {
                         mat.lit_surface
                     } else { None };
-                    let key = (mat.double_sided, mat.polygon_offset, mat.solid, surface);
+                    // SOLID_CAR + decal_bias: opak decal'lar HSR/erken-Z'yi korur
+                    // (Apple M4 TBDR'da !SOLID_CAR discard geri dönüşü yasaktı).
+                    let surface_bias = if mat.solid && mat.polygon_offset && self.draw_mask & 8192 == 0 {
+                        mat.lit_surface
+                    } else { None };
+                    let key = (mat.double_sided, mat.polygon_offset, mat.solid, surface, surface_bias);
                     if car_double != Some(key) {
                         pass.set_pipeline(match (mat.double_sided, mat.polygon_offset) {
                             (double, false) if mat.solid => match surface {
                                 Some(receiver) => &self.car_lit[receiver as usize][double as usize],
                                 None => &self.car_solid[double as usize],
+                            },
+                            (double, true) if mat.solid => match surface_bias {
+                                Some(receiver) => &self.car_lit_bias[receiver as usize][double as usize],
+                                None => &self.car_solid_bias[double as usize],
                             },
                             (false, false) => &self.car_pipeline_opaque,
                             (true, false) => &self.car_pipeline_double,
@@ -5515,39 +7552,9 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
             if self.draw_mask & 1 == 0 {
                 pass.execute_bundles(opaque.into_iter().map(|(_, bundle)| bundle));
             }
-            // 2. Sky dome
-            if self.draw_mask & 2 == 0 {
-                pass.set_pipeline(&self.sky_pipeline);
-                pass.set_bind_group(0, &self.sky_bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            }
-
-            // 2.05 Pure SkyCloudV2 örnekli bulutlar (referans renderOrder 1001, derinlik testli, yazmasız)
-            if self.clouds_v2.count > 0 && self.draw_mask & 4 == 0 {
-                if let Some(bg) = &self.clouds_v2.bind_group {
-                    pass.set_pipeline(&self.clouds_v2.pipeline);
-                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                    pass.set_bind_group(1, bg, &[]);
-                    pass.set_vertex_buffer(0, self.clouds_v2.instance_buf.slice(..));
-                    pass.draw(0..6, 0..self.clouds_v2.count);
-                }
-            }
-
-            // 2.1 Şeffaf harita malzemeleri (ksPerPixelReflection camları): gökyüzünden sonra, karışımlı (katman ofseti korunur)
-            if !blended.is_empty() && self.draw_mask & 8 == 0 {
-                pass.set_bind_group(0, &self.frame_bind_group, &[]);
-                for (tile, g, mat) in &blended {
-                    pass.set_pipeline(&self.map_pipelines[&(true, mat.double_sided, mat.rank, 2)]);
-pass.set_bind_group(2, &self.road_bg, &[]);
-                    pass.set_vertex_buffer(0, tile.vertex_buffer.slice(..));
-                    pass.set_index_buffer(tile.index_buffer.slice(..), tile.index_format);
-                    pass.set_bind_group(1, &mat.bind_group, &[]);
-                    pass.draw_indexed(g.index_start..g.index_start + g.index_count, g.base_vertex, 0..1);
-                    draw_calls += 1;
-                }
-            }
-
-            // 2.5 Instanced traffic (main view)
+            // 2. Instanced traffic (main view, opak): gökyüzü/bulutlardan önce —
+            // opak trafik derinliği yazar, sky/clouds_v2 LessEqual ile tıkanan
+            // piksellerde elenir (Apple M4 TBDR HSR; piksel sonucu aynı).
             if self.use_indirect() && !self.traffic_exec.is_empty() && self.draw_mask & 16 == 0 {
                 // Önceden kaydedilmiş paketler: her kare yalnız küçük bir indirect-argüman tamponu yazılır.
                 pass.execute_bundles(self.traffic_exec.iter().filter_map(|&m| self.traffic_bundles[m].as_ref().map(|(b, _)| b)));
@@ -5572,6 +7579,38 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                     }
                 }
             }
+            // 3. Sky dome (derinlik LessEqual, yazmasız: yalnız depth == 1.0 pikselleri boyar)
+            if self.draw_mask & 2 == 0 {
+                pass.set_pipeline(&self.sky_pipeline);
+                pass.set_bind_group(0, &self.sky_bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+
+            // 3.05 Pure SkyCloudV2 örnekli bulutlar (referans renderOrder 1001, derinlik testli, yazmasız)
+            if self.clouds_v2.count > 0 && self.draw_mask & 4 == 0 {
+                if let Some(bg) = &self.clouds_v2.bind_group {
+                    pass.set_pipeline(&self.clouds_v2.pipeline);
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    pass.set_bind_group(1, bg, &[]);
+                    pass.set_vertex_buffer(0, self.clouds_v2.instance_buf.slice(..));
+                    pass.draw(0..6, 0..self.clouds_v2.count);
+                }
+            }
+
+            // 3.1 Şeffaf harita malzemeleri (ksPerPixelReflection camları): gökyüzünden sonra, karışımlı (katman ofseti korunur)
+            if !blended.is_empty() && self.draw_mask & 8 == 0 {
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                for (tile, g, mat) in &blended {
+                    pass.set_pipeline(&self.map_pipelines[&(true, mat.double_sided, mat.rank, 2)]);
+pass.set_bind_group(2, &self.road_bg, &[]);
+                    pass.set_vertex_buffer(0, tile.vertex_buffer.slice(..));
+                    pass.set_index_buffer(tile.index_buffer.slice(..), tile.index_format);
+                    pass.set_bind_group(1, &mat.bind_group, &[]);
+                    pass.draw_indexed(g.index_start..g.index_start + g.index_count, g.base_vertex, 0..1);
+                    draw_calls += 1;
+                }
+            }
+
             // Paketler ve gökyüzü pass durumunu değiştirir; araç çizimleri çerçeve bağlamasını bekler.
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
             if !self.car_meshes.is_empty() && self.draw_mask & 64 == 0 {
@@ -5589,7 +7628,7 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                 let mut glass_double = None;
                 for m in &self.car_meshes {
                     if outside(m, &main_views) { continue; }
-                    if cockpit_view && m.part_group == 40 { continue; }
+                    if cockpit_view && m.cockpit_hidden { continue; }
                     let Some(mat) = self.car_materials.get(&m.material_id) else { continue };
                     if !mat.transparent && !mat.is_glass { continue; }
                     if glass_double != Some((mat.double_sided, mat.polygon_offset)) {
@@ -5656,6 +7695,15 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                 pass.draw(0..6, 0..self.splash_count);
                 draw_calls += 1;
             }
+        }
+
+        // Gerçek proxy optik geçişi (`glass-refraction.js` `render` sırası):
+        // ana HDR çözümü → capture kopyası → proxy çizimi → post zinciri.
+        // Kapı kapalı (`GLASS_WATER_LIVE = false`) veya proxy boşken erken
+        // döner (kopya + çizim kesinlikle çalışmaz); render sırası korunur.
+        {
+            let optics_view = self.post_proj.inverse() * view_proj;
+            self.render_glass_optics(&mut encoder, optics_view, view_proj, car_model_matrix);
         }
 
         // road-water.js: wet/depth/clock (clock yalnız ıslakken ilerler, mod 1024), RainPuddles.setWindow pencere orijini (256 m ızgara)
@@ -5849,15 +7897,24 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                 cpass.set_pipeline(&self.exposure_update_pipeline);
                 cpass.dispatch_workgroups(1, 1, 1);
             }
+            // Pass 3: kuru havada (bloom_strength <= 0.0001) bloom-down (4x) +
+            // bloom-up (3x) atlanır (~0.36 ms); post-composite 1x1 siyah dokuyla
+            // (katkı bitsel 0) temiz çalışır. Eski yol (pp-filter kapalı,
+            // p[7].z <= 0.5) sabit 0.42 katsayıyla çalıştığı için orada atlama yapılmaz.
+            let bloom_strength = self.post_profile[7][0];
+            let bloom_active = self.post_profile[7][2] <= 0.5 || bloom_strength > 0.0001;
             let n = self.bloom.down_views.len();
-            for i in 0..n {
-                let pipe = if i == 0 { &self.post_down_first_pipeline } else { &self.post_down_pipeline };
-                run_post(&mut encoder, "bloom-down", &self.bloom.down_views[i], pipe, if i == 0 && sslr_active { &self.bloom.wet_down_bg } else { &self.bloom.down_bgs[i] });
+            if bloom_active {
+                for i in 0..n {
+                    let pipe = if i == 0 { &self.post_down_first_pipeline } else { &self.post_down_pipeline };
+                    run_post(&mut encoder, "bloom-down", &self.bloom.down_views[i], pipe, if i == 0 && sslr_active { &self.bloom.wet_down_bg } else { &self.bloom.down_bgs[i] });
+                }
+                for i in (0..n - 1).rev() {
+                    run_post(&mut encoder, "bloom-up", &self.bloom.up_views[i], &self.post_up_pipeline, &self.bloom.up_bgs[i]);
+                }
             }
-            for i in (0..n - 1).rev() {
-                run_post(&mut encoder, "bloom-up", &self.bloom.up_views[i], &self.post_up_pipeline, &self.bloom.up_bgs[i]);
-            }
-            run_post(&mut encoder, "post-composite", &self.bloom.ldr_view, &self.post_composite_pipeline, &self.bloom.composite_bg[sslr_active as usize]);
+            run_post(&mut encoder, "post-composite", &self.bloom.ldr_view, &self.post_composite_pipeline,
+                if bloom_active { &self.bloom.composite_bg[sslr_active as usize] } else { &self.bloom.composite_black_bg[sslr_active as usize] });
             // Direksiyon LED halo'ları (composer.js: ppFilter geçişinden sonra, yalnız kokpitte; webgpu/wheel-lights.js)
             const HALO_RPM: [f32; 5] = [2900.0, 4500.0, 5500.0, 6500.0, 7000.0];
             let halo_blink = engine_rpm < 7200.0 || ((time * 12.0) as u32) % 2 != 0;
@@ -5885,10 +7942,19 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                     hp.draw(0..*count, 0..1);
                 }
             }
-            // Referans webgpu/composer.js: motion blur yok; doğrudan ldr_view -> FXAA -> FSR 1.0 -> ekran
-            run_post(&mut encoder, "post-fxaa", &self.bloom.fxaa_view, &self.post_fxaa_pipeline, &self.bloom.fxaa_bg);
-            // FSR 1.0 (webgpu/fsr.js): EASU 1080p → canvas (gamma 2.0, RGBA8), RCAS → ekran
-            run_post(&mut encoder, "post-easu", &self.fsr_easu_view, &self.post_easu_pipeline, &self.bloom.easu_bg);
+            // lens-stack.js sırası: tonemap -> motion blur -> FXAA (DOF R35'te kapalı).
+            // CPU kapısı: kalite kapısı kapalıysa veya kamera duruyorsa geçiş
+            // koşmaz (0 maliyet); shader içi speed/kokpit/gökyüzü erken çıkışları
+            // yedekte durur. Ölçüm maskesi 256 (composite+fxaa) bulanıklığı da atlar.
+            let mb_wanted = motion_blur_active(self.motion_blur_enabled, speed_mps)
+                && self.draw_mask & 256 == 0;
+            if mb_wanted {
+                run_post(&mut encoder, "post-motion-blur", &self.bloom.mb_view, &self.post_motion_blur_pipeline, &self.bloom.mb_bg);
+            }
+            // 4x MSAA varken post-fxaa ince kokpit yazilarini bulandirmamasi icin atlanir (~0.21 ms kazanc).
+            // FSR 1.0 (webgpu/fsr.js): EASU 1080p -> canvas (gamma 2.0, RGBA8), RCAS -> ekran
+            run_post(&mut encoder, "post-easu", &self.fsr_easu_view, &self.post_easu_pipeline,
+                if mb_wanted { &self.bloom.easu_mb_bg } else { &self.bloom.easu_ldr_bg });
             run_post(&mut encoder, "post-rcas", &target_view, &self.post_rcas_pipeline, &self.fsr_rcas_bg);
         }
 
@@ -6132,13 +8198,17 @@ struct BloomChain {
     down_bgs: Vec<wgpu::BindGroup>,
     up_bgs: Vec<wgpu::BindGroup>,
     composite_bg: [wgpu::BindGroup; 2],
+    composite_black_bg: [wgpu::BindGroup; 2],
     wet_down_bg: wgpu::BindGroup,
     ldr_view: wgpu::TextureView,
     mb_bg: wgpu::BindGroup,
     mb_view: wgpu::TextureView,
     fxaa_bg: wgpu::BindGroup,
+    fxaa_mb_bg: wgpu::BindGroup,
     fxaa_view: wgpu::TextureView,
     easu_bg: wgpu::BindGroup,
+    easu_ldr_bg: wgpu::BindGroup,
+    easu_mb_bg: wgpu::BindGroup,
 }
 
 fn make_bloom_chain(
@@ -6211,14 +8281,35 @@ fn make_bloom_chain(
     };
     let wet_down_bg = mk_bg("wet-bloom-down", wet, wet);
     let composite_bg = [hdr, wet].map(|src| mk_bg("post-comp", src, &up_views[0]));
+    // Pass 3: bloom atlandığında (strength <= 0.0001) composite bayat doku
+    // yerine 1x1 siyah örnekler — katkı bitsel 0 olur, geçişler koşmaz.
+    // (wgpu dokuları sıfır-ilklenir, yazma gerekmez.)
+    let black_view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("bloom-black"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let composite_black_bg = [hdr, wet].map(|src| mk_bg("post-comp-black", src, &black_view));
     // Preserve linear shadow detail until FXAA encodes gamma-2 for FSR.
     let ldr_view = mk_ldr("post-ldr", HDR_FORMAT);
     let mb_bg = mk_bg("post-mb", &ldr_view, hdr);
-    let mb_view = mk_ldr("post-mb-out", wgpu::TextureFormat::Rgba8Unorm);
+    // Bulanık ara hedef doğrusal HDR'de tutulur (8-bit'e kısılsaydı parlak
+    // far/alev kuyrukları 1.0'da kırpılırdı); FXAA buradan okuyup gamma-2 kodlar.
+    let mb_view = mk_ldr("post-mb-out", HDR_FORMAT);
     let fxaa_bg = mk_bg("post-fxaa", &ldr_view, hdr);
+    let fxaa_mb_bg = mk_bg("post-fxaa-mb", &mb_view, hdr);
     let fxaa_view = mk_ldr("post-fxaa-out", wgpu::TextureFormat::Rgba8Unorm);
     let easu_bg = mk_bg("post-easu", &fxaa_view, hdr);
-    BloomChain { wet_down_bg, down_views, up_views, down_bgs, up_bgs, composite_bg, ldr_view, mb_bg, mb_view, fxaa_bg, fxaa_view, easu_bg }
+    let easu_ldr_bg = mk_bg("post-easu-ldr", &ldr_view, hdr);
+    let easu_mb_bg = mk_bg("post-easu-mb", &mb_view, hdr);
+    BloomChain { wet_down_bg, down_views, up_views, down_bgs, up_bgs, composite_bg, composite_black_bg, ldr_view, mb_bg, mb_view, fxaa_bg, fxaa_mb_bg, fxaa_view, easu_bg, easu_ldr_bg, easu_mb_bg }
 }
 
 // FSR çıktı hedefi: EASU sonucu (RGBA8, gamma 2.0) ve RCAS'ın bu hedefi okuyan bind group'u.
@@ -6554,5 +8645,39 @@ mod map_packing_tests {
             json!({"name":"a","unknown":true}), json!({"name":"b","unknown":false}),
         ]).unwrap();
         assert_eq!(ids, [0,0,2,3,4,5,6,7,8,9,10,11]);
+    }
+}
+
+#[cfg(test)]
+mod post_parity_tests {
+    use super::*;
+
+    #[test]
+    fn motion_blur_bypass_matches_reference() {
+        // lens-stack.js quality gate + shader `speed < 2.0` erken çıkışı.
+        assert!(motion_blur_active(true, 2.0));
+        assert!(motion_blur_active(true, -30.0));
+        assert!(!motion_blur_active(true, 1.99));
+        assert!(!motion_blur_active(true, 0.0));
+        assert!(!motion_blur_active(false, 30.0));
+    }
+
+    #[test]
+    fn rear_display_power_matches_car_model() {
+        // car-model.js L1459-1460: enabled = screenOn && (geri || sayfa 3).
+        assert!(rear_display_enabled(true, true, 0));
+        assert!(rear_display_enabled(true, false, 3));
+        assert!(!rear_display_enabled(true, false, 0));
+        assert!(!rear_display_enabled(true, false, 2));
+        assert!(!rear_display_enabled(false, true, 3));
+    }
+
+    #[test]
+    fn music_overlay_yields_to_rear_feed_and_power() {
+        // car-model.js L1461: screenOn && !rear.enabled iken müzik katmanı.
+        assert!(music_overlay_allowed(true, true, false));
+        assert!(!music_overlay_allowed(true, true, true));
+        assert!(!music_overlay_allowed(false, true, false));
+        assert!(!music_overlay_allowed(true, false, false));
     }
 }

@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: assettokavsa-relay
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: "node --check server/relay.mjs"
+    startCommand: "node server/relay.mjs"
+    healthCheckPath: /
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://assettokavsa.vercel.app
