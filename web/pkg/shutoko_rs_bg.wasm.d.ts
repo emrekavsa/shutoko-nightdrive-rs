@@ -1,6 +1,7 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const track_ray_height: (a: number, b: number, c: number, d: number) => number;
 export const track_drop_tile: (a: number) => void;
 export const drive_init: (a: number) => number;
 export const drive_config: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
@@ -18,7 +19,6 @@ export const drive_condition: (a: number) => number;
 export const drive_car_pack_buffer: (a: number) => number;
 export const drive_car_pack_apply: (a: number) => number;
 export const track_spawn: (a: number, b: number, c: number) => void;
-export const track_ray_height: (a: number, b: number, c: number, d: number) => number;
 export const drive_gamepad_script_dt: (a: number) => void;
 export const drive_traffic_disable: (a: number) => void;
 export const drive_gamepad_race_tuning: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;

@@ -545,6 +545,19 @@ pub fn brake_lights(speed: f32, desired: f32) -> bool {
     desired < speed - 0.8 || (speed < 0.25 && desired < 0.25)
 }
 
+/// Snap `pos.y` to the local road mesh when the authored lane height drifts
+/// (lane_change_path / bezier connectors / authored variance). Returns `g`
+/// when finite and within `max_delta`, else keeps `pos.y` (never teleports
+/// onto an overpass deck far above/below).
+pub fn snap_y_to_ground(pos: Vec3, ground: &dyn Fn(f32, f32) -> f32, max_delta: f32) -> f32 {
+    let g = ground(pos.x, pos.z);
+    if g.is_finite() && (g - pos.y).abs() <= max_delta {
+        g
+    } else {
+        pos.y
+    }
+}
+
 fn world_position(native: Vec3, player: Vec3) -> Vec3 {
     Vec3::new(player.x - native.x, native.y, player.z - native.z)
 }
@@ -1225,6 +1238,10 @@ impl TrafficWorld {
             if !chunk.iter().all(|v| v.is_finite()) {
                 continue;
             }
+            // Guard against absurd heights (corrupt snapshot / stale origin).
+            if chunk[8].abs() > 5000.0 {
+                continue;
+            }
             let slot = chunk[0] as usize;
             if slot >= MAX_TRAFFIC_INSTANCES {
                 continue;
@@ -1266,7 +1283,11 @@ impl TrafficWorld {
         // Keep slot order deterministic (spec: cars.iter().take(32)).
         // `self.cars` is already sorted by priority each step; take in order.
         for c in sorted.drain(..) {
-            let (pos, dir, roll) = c.pose_with_roll(&self.lanes, self.accumulator, &sampler);
+            let (mut pos, dir, roll) = c.pose_with_roll(&self.lanes, self.accumulator, &sampler);
+            if c.wreck.is_none() {
+                let py = pos.y;
+                pos.y = snap_y_to_ground(pos, &|x, z| ground(Vec3::new(x, py, z)), 1.5);
+            }
             let fwd = Vec3::new(-dir.x, dir.y, -dir.z).normalize_or_zero();
             let yaw = (-fwd.x).atan2(-fwd.z);
             let pitch = fwd.y.clamp(-1.0, 1.0).asin();
@@ -1290,6 +1311,13 @@ impl TrafficWorld {
             ]);
         }
         out
+    }
+
+    /// Grounded alias for `export_snapshot` (same ground-snapped output).
+    /// Kept so both `export_snapshot(&ground)` and
+    /// `export_snapshot_grounded(&ground)` call shapes compile.
+    pub fn export_snapshot_grounded(&self, ground: &dyn Fn(Vec3) -> f32) -> Vec<f32> {
+        self.export_snapshot(ground)
     }
 
     pub fn take_guest_hits(&mut self) -> Vec<f32> {
@@ -2253,6 +2281,11 @@ impl TrafficWorld {
                 || (car.planned.is_some() && car.stopped_for > 14.0)
                 // Çıkmaz tuzak: görüş dışı 4 sn+, görüş içi dahil 6 sn+ düşer (mesafeden bağımsız).
                 || (dead_end_trap && (hidden || car.stopped_for > 6.0))
+                // Gişe/rampa ağzında hayalet duruş: önü geometrik boşken 6 sn+ şerit sonuna yakın takılan araç temizlenir.
+                || (car.wreck.is_none()
+                    && car.watchdog_stuck > 6.0
+                    && car.stopped_for > 6.0
+                    && remaining < 8.0)
                 // Takılı GC (görüşten bağımsız): yolu açık ama 15 sn+ kıpırdamayan
                 // ya da 20 sn+ tamamen donmuş hiçbir sağlıklı araç ölümsüz kalmaz.
                 || (car.stopped_for > 15.0 && car.last_gap > 8.0)
@@ -2355,7 +2388,7 @@ impl TrafficWorld {
             return;
         }
         if self.mp_mode == 2 {
-            self.build_guest_instances(player_native_pos, out_instances, out_ranges);
+            self.build_guest_instances(player_native_pos, ground, out_instances, out_ranges);
             return;
         }
         if !self.enabled || self.count == 0 || self.cars.is_empty() {
@@ -2375,7 +2408,13 @@ impl TrafficWorld {
             let start = out_instances.len() as u32;
             let sampler = RollSampler { ground, now: self.clock };
             for c in list {
-                let (pos, dir, roll) = c.pose_with_roll(&self.lanes, self.accumulator, &sampler);
+                let (mut pos, dir, roll) = c.pose_with_roll(&self.lanes, self.accumulator, &sampler);
+                if c.wreck.is_none() {
+                    // Lane elevation mismatch (connectors / authored variance):
+                    // sit flush on the real road mesh, never float or sink.
+                    let py = pos.y;
+                    pos.y = snap_y_to_ground(pos, &|x, z| ground(Vec3::new(x, py, z)), 1.5);
+                }
                 // traffic-fleet.js draw: anchor.position = (player.x - p.x, p.y + .025, player.z - p.z),
                 // anchor.rotation.set(pitch, yaw, roll * ROLL_SIGN) with order YXZ, ROLL_SIGN = -1
                 let world = world_position(pos, player_native_pos) + Vec3::Y * 0.025;
@@ -2408,9 +2447,12 @@ impl TrafficWorld {
     /// Guest render path (mp_mode == 2): matrices directly from `guest_cars`.
     /// Roll convention matches host: `ROLL_SIGN = -1` for lane cars,
     /// `0` for wrecks (host already exported the final pose).
+    /// `ground`: guest-local road mesh query — snaps each guest car flush so
+    /// a host tile that was never loaded on the guest can't float/sink it.
     pub fn build_guest_instances(
         &self,
         player_native_pos: Vec3,
+        ground: &dyn Fn(Vec3) -> f32,
         out_instances: &mut Vec<TrafficInstance>,
         out_ranges: &mut Vec<(usize, u32, u32)>,
     ) {
@@ -2430,7 +2472,13 @@ impl TrafficWorld {
             }
             let start = out_instances.len() as u32;
             for g in list {
-                let world = world_position(g.pos, player_native_pos) + Vec3::Y * 0.025;
+                let mut pos = g.pos;
+                {
+                    let py = pos.y;
+                    let max_delta = if g.is_wreck { 2.5 } else { 1.5 };
+                    pos.y = snap_y_to_ground(pos, &|x, z| ground(Vec3::new(x, py, z)), max_delta);
+                }
+                let world = world_position(pos, player_native_pos) + Vec3::Y * 0.025;
                 let roll_sign = if g.is_wreck { 0.0 } else { -1.0 };
                 let mat = Mat4::from_translation(world)
                     * Mat4::from_rotation_y(g.yaw)
@@ -4192,7 +4240,7 @@ mod tests {
         world.build_instances(Vec3::new(0.0, 0.0, 100.0), &ground, &mut host_inst, &mut host_rng);
         let mut guest_inst = Vec::new();
         let mut guest_rng = Vec::new();
-        guest.build_guest_instances(Vec3::new(0.0, 0.0, 100.0), &mut guest_inst, &mut guest_rng);
+        guest.build_guest_instances(Vec3::new(0.0, 0.0, 100.0), &ground, &mut guest_inst, &mut guest_rng);
         assert_eq!(host_inst.len(), 1);
         assert_eq!(guest_inst.len(), 1);
         for k in 0..4 {
@@ -4309,6 +4357,79 @@ mod tests {
         assert!(
             host2.cars.iter().find(|c| c.slot == 5).unwrap().wreck.is_none(),
             "stale spawn_gen must not wreck"
+        );
+    }
+
+    /// Guest cars sit flush on the guest-local road mesh: a 0.6 m drift snaps
+    /// to ground, while a 10 m overpass difference never teleports.
+    #[test]
+    fn guest_instances_snap_to_local_ground_within_threshold() {
+        let mut world = TrafficWorld::new();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        let ground = |_: Vec3| 10.0f32;
+        let player = Vec3::new(0.0, 10.0, 100.0);
+        let mk_guest = |y: f32| GuestCar {
+            slot: 0,
+            spawn_gen: 1,
+            model_idx: 0,
+            color: [1.0; 3],
+            braking: false,
+            is_wreck: false,
+            pos: Vec3::new(0.0, y, 100.0),
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            vel: Vec2::ZERO,
+        };
+        // 0.6 m off local ground -> snaps to ground + 0.025 render offset.
+        world.guest_cars.push(mk_guest(10.6));
+        let mut inst = Vec::new();
+        let mut rng = Vec::new();
+        world.build_guest_instances(player, &ground, &mut inst, &mut rng);
+        assert_eq!(inst.len(), 1);
+        assert!(
+            (inst[0].col3[1] - 10.025).abs() < 1e-4,
+            "guest 0.6 m off ground must snap: y={}",
+            inst[0].col3[1]
+        );
+        // 10 m overpass difference -> no teleport, keeps authored height.
+        world.guest_cars.clear();
+        world.guest_cars.push(mk_guest(0.0));
+        inst.clear();
+        rng.clear();
+        world.build_guest_instances(player, &ground, &mut inst, &mut rng);
+        assert_eq!(inst.len(), 1);
+        assert!(
+            (inst[0].col3[1] - 0.025).abs() < 1e-4,
+            "10 m overpass gap must not teleport: y={}",
+            inst[0].col3[1]
+        );
+    }
+
+    /// Normal lane car 0.5 m off ground renders at ground + 0.025.
+    #[test]
+    fn lane_car_snaps_to_ground_in_build_instances() {
+        let mut world = TrafficWorld::new();
+        let roads = r#"{"lanes":[{"id":1,"points":[[0,0.5,0],[0,0.5,600]]}]}"#;
+        world.load_roads(roads, r#"{"turns":[],"laneChanges":[]}"#).unwrap();
+        world
+            .profiles
+            .push(TrafficProfile::new("test", 1500.0, 125.0, 0.6, &[], &[]));
+        world.count = 1;
+        world.enabled = true;
+        world.cars.push(test_car(0, 0, 100.0));
+        // Lane pose y = 0.5, real road mesh at 0.0 -> snap, + 0.025 offset.
+        let ground = |_: Vec3| 0.0f32;
+        let mut inst = Vec::new();
+        let mut rng = Vec::new();
+        world.build_instances(Vec3::new(0.0, 0.0, 100.0), &ground, &mut inst, &mut rng);
+        assert_eq!(inst.len(), 1);
+        assert!(
+            (inst[0].col3[1] - 0.025).abs() < 1e-4,
+            "lane car 0.5 m off ground must render at ground + 0.025: y={}",
+            inst[0].col3[1]
         );
     }
 }

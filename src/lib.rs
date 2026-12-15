@@ -530,7 +530,7 @@ impl Engine {
             self.controls.shift = 0;
             return self.tick(0.0, 0, 0);
         }
-        let dt = if collision_ready { dt } else { 0.0 };
+        let dt = if collision_ready || (playing && self.physics.is_airborne_falling()) { dt } else { 0.0 };
         if pad {
             self.tick_pad_controls(dt, handbrake, shift, throttle, brake, steer, steering_speed, steering_filter, speed_sensitivity)
         } else {
@@ -1308,7 +1308,7 @@ impl Engine {
     }
 
     pub fn export_traffic_snapshot(&self) -> Vec<f32> {
-        self.traffic.export_snapshot(&PhysicsWorld::ground_height)
+        self.traffic.export_snapshot_grounded(&PhysicsWorld::ground_height)
     }
 
     pub fn set_traffic_guest_state(&mut self, data: &[f32]) {
@@ -2341,13 +2341,22 @@ impl Engine {
             .filter(|c| c[0].is_finite() && c[1].is_finite() && c[2].is_finite())
             .map(|c| {
                 let speed = if c[4].is_finite() { c[4] } else { 0.0 };
-                let reverse = (c[12] as u32 & 4) != 0;
+                let flags = c[12] as u32;
+                let reverse = (flags & 4) != 0;
+                let (x, y, z) = (c[0], c[1], c[2]);
+                // Yeniden doğan (bit 6) / bayat fizikli (bit 7) / yerden >4.5 m
+                // yüksekteki uzak araçla asla çarpışma: `active: false` →
+                // `sync_traffic` slotu `drive_traffic_disable` ile kapatır.
+                let ground = PhysicsWorld::ground_height(Vec3::new(x, y, z));
+                let high_above_ground = ground.is_finite() && (y - ground) > 4.5;
+                let inactive = high_above_ground || (flags & (64 | 128)) != 0;
                 physics::RemoteBody {
-                    position: Vec3::new(c[0], c[1], c[2]),
+                    position: Vec3::new(x, y, z),
                     yaw: c[3],
                     pitch: c[7],
                     speed,
-                    signed_speed: physics::remote_signed_speed(speed, reverse),
+                    signed_speed: if reverse { -speed.abs() } else { speed.abs() },
+                    active: !inactive,
                 }
             })
             .collect()
@@ -2812,14 +2821,18 @@ impl Engine {
                 if remote_blink && (hazards || sig_right) { 30.0 } else { 0.0 },
                 if hl > 0 { 10.0 } else { 0.0 },
             ];
-            remote_cars.push(renderer::RemoteCarRender {
-                body,
-                wheels,
-                lamps,
-                lamps2,
-                paint: [r, g, b],
-                skin_id: if peer_id == u32::MAX { None } else { self.remote_player_skins.get(&peer_id).cloned() },
-            });
+            // Yeniden doğma yüklemesindeki (flags bit 6) uzak araç havada
+            // asılı kalmasın: çizimi atla, temizçe kaybolur.
+            if (flags & 64) == 0 {
+                remote_cars.push(renderer::RemoteCarRender {
+                    body,
+                    wheels,
+                    lamps,
+                    lamps2,
+                    paint: [r, g, b],
+                    skin_id: if peer_id == u32::MAX { None } else { self.remote_player_skins.get(&peer_id).cloned() },
+                });
+            }
             // Closest lit remote car within 250 m lights road/walls/traffic/player car.
             if hl > 0 {
                 let dx = x - native_pos.x;

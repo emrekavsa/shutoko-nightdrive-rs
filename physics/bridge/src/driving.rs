@@ -618,12 +618,12 @@ fn step(mask: u32, gear_pulse: i32, gamepad: Option<([f32; 3], [f32; 3])>) {
 // relative velocities, horizontal motion and steering are preserved.
 fn limit_crash_launch(s: &mut Driving) {
     let car = &mut s.car.as_mut().unwrap().car;
-    if car.physics_events.iter().any(|e| e.kind == 0 && e.param4 >= 40.0) {
+    if car.physics_events.iter().any(|e| e.kind == 0 && e.param4 >= 20.0) {
         s.impact_steps = 100; // 300 ms at the fixed 3 ms step
     }
     if s.impact_steps == 0 { return; }
     s.impact_steps -= 1;
-    let excess = car.core.get_velocity(car.body).y - 4.5;
+    let excess = car.core.get_velocity(car.body).y - 2.0;
     if excess <= 0.0 || !excess.is_finite() { return; }
     let ids = car.own_bodies();
     let bodies: Vec<_> = car.core.bodies().filter(|b| ids.contains(&b.id)).collect();
@@ -1478,7 +1478,7 @@ mod crash_tests {
             limit_crash_launch(&mut s);
             let c = &mut s.car.as_mut().unwrap().car;
             let v = c.core.get_velocity(c.body);
-            assert_eq!((v.x, v.y, v.z), (10., 4.5, -8.));
+            assert_eq!((v.x, v.y, v.z), (10., 2.0, -8.));
             c.core.set_velocity(c.body, &Vec3f::new(0., -15., 0.));
             limit_crash_launch(&mut s);
             let c = &s.car.as_ref().unwrap().car;
@@ -1502,9 +1502,9 @@ mod crash_tests {
                     if e.kind == 0 {
                         contacts += 1;
                         closing = closing.max(e.param4);
-                        if e.param4 >= 40.0 {
+                        if e.param4 >= 20.0 {
                             assert!(s.impact_steps > 0);
-                            assert!(c.core.get_velocity(c.body).y <= 4.501);
+                            assert!(c.core.get_velocity(c.body).y <= 2.001);
                         }
                     }
                 }

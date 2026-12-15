@@ -648,7 +648,15 @@ async function main() {
       if (room) {
         const spots = reserved ? [reserved] : roomSpots(engine, target);
         if (!spots.length) throw new Error("Güvenli başlangıç yeri bulunamadı.");
-        position = await mp.requestSpawn(spots, targetName);
+        // MP kurtarma (aynı spawn): relay yanıt vermezse yerel noktaya dön,
+        // yoksa araç sonsuza kadar düşer.
+        const isMpRecovery = recovering && room.spawned && target === activeSpawn;
+        try {
+          position = await mp.requestSpawn(spots, targetName);
+        } catch (spawnErr) {
+          if (!isMpRecovery) throw spawnErr;
+          position = spots[0] ?? origin;
+        }
         if (epoch !== sessionEpoch || room !== roomSettings) return;
         if (!position) throw new Error(reserved ? "Başlangıç yerin dolu. Biraz sonra tekrar dene." : "Boş başlangıç yeri yok.");
         if (!spots.some(s => s.every((v, i) => v === position[i]))) throw new Error("Başlangıç yeri doğrulanamadı.");
@@ -671,6 +679,8 @@ async function main() {
       showToast(recovering ? "Araç başlangıç noktasına döndü." : "");
     } catch (err) {
       if (epoch !== sessionEpoch || room !== roomSettings) return;
+      // Başarısız kurtarma denemesi beklemesin: hemen yeniden denensin.
+      if (recovering) recoveryRetryAt = 0;
       const message = err?.message ?? String(err);
       if (respawn.open) $("respawn-status").textContent = message;
       else if (room && mode === "menu") roomStatus.textContent = message;
@@ -1824,7 +1834,7 @@ async function main() {
     const collisionReady = simRunning && map.collisionReady(position);
     const fallen = simRunning && !startingSpawn && engine.needs_recovery(dtSec, collisionReady);
     if (fallen && now >= recoveryRetryAt && !respawn.open && !roomPending) {
-      recoveryRetryAt = now + 3000;
+      recoveryRetryAt = now + 1500;
       engine.clear_controls();
       void startGame(undefined, true);
     }
@@ -1857,7 +1867,7 @@ async function main() {
         // Keep the pose stream continuous, including respawn loading, so peers
         // see smooth motion instead of gaps followed by snaps.
         const flags = (headlightMode & 3) | (tPost.gear < 0 ? 4 : 0) | (signal === -1 ? 8 : 0)
-          | (signal === 1 ? 16 : 0) | (hazards ? 32 : 0);
+          | (signal === 1 ? 16 : 0) | (hazards ? 32 : 0) | (startingSpawn ? 64 : 0);
         mp.sendPose(performance.now(), tPost.pos[0], tPost.pos[1], tPost.pos[2],
           tPost.heading ?? 0, tPost.speed ?? 0, tPost.brake ?? 0,
           frameData[48] ?? 0, frameData[49] ?? 0, frameData[50] ?? 0, activeSkinColor, flags,

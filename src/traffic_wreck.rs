@@ -197,7 +197,25 @@ impl Wreck {
                 // road is just underneath: confirm a snap-up with a low probe
                 // and prefer the lower surface when it sees one.
                 if self.position.y < surface {
-                    let low = ground(self.position + Vec3::Y * 0.3);
+                    // Overpass guard: a deck 2-3 m overhead is not the road below.
+                    // Require the low probe to confirm the same deck before
+                    // snapping up; otherwise hold the lower deck (grounded) or
+                    // keep falling (airborne) without teleporting onto it.
+                    if surface - self.position.y > 1.8 {
+                        let low = ground(self.position + Vec3::Y * 0.35);
+                        if !(low.is_finite() && (low - surface).abs() < 0.8) {
+                            if self.airborne {
+                                self.vertical_speed -= 9.81 * dt;
+                                self.position.y += self.vertical_speed * dt;
+                                self.settled = false;
+                                self.still = 0.0;
+                            } else {
+                                self.vertical_speed = 0.0;
+                            }
+                            return;
+                        }
+                    }
+                    let low = ground(self.position + Vec3::Y * 0.35);
                     if low.is_finite() && low < surface - 0.5 {
                         self.position.y = self.position.y.max(low);
                     } else {
@@ -240,12 +258,15 @@ impl Wreck {
                     self.position.y += lift;
                 }
             }
-        } else if !self.settled || self.airborne {
+        } else if self.airborne {
+            // Already airborne over a void/gap: keep ballistic fall.
             self.vertical_speed -= 9.81 * dt;
             self.position.y += self.vertical_speed * dt;
-            self.airborne = true;
-            self.settled = false;
-            self.still = 0.0;
+        } else {
+            // Grounded wreck on an unloaded tile (NaN ground, e.g. past the
+            // collision radius or near a distant MP guest): hold the last good
+            // height instead of falling through missing collision tiles.
+            self.vertical_speed = 0.0;
         }
     }
 
@@ -387,6 +408,7 @@ mod tests {
             1500.0,
             4.6,
         );
+        wreck.airborne = true;
         let mut landed = false;
         for _ in 0..200 {
             wreck.step(0.05, |_, _, _| f32::NAN, ground);
@@ -505,5 +527,20 @@ mod tests {
         let tail = wreck.position.y - wreck.pitch.sin() * reach;
         assert!(nose >= 0.92 - 1e-4, "nose buried: {nose}");
         assert!(tail >= 0.92 - 1e-4, "tail buried: {tail}");
+    }
+
+    #[test]
+    fn wreck_holds_altitude_on_nan_ground() {
+        // Unloaded tile (NaN): hold last good height, no gravity integration.
+        let mut wreck = Wreck::new(Vec3::new(0.0, 5.0, 0.0), 0.0, 0.0, 0.0, 1500.0, 4.6);
+        let start_y = wreck.position.y;
+        wreck.step(0.05, |_, _, _| f32::NAN, |_| f32::NAN);
+        assert!(
+            (wreck.position.y - start_y).abs() < 1e-6,
+            "wreck must hold altitude on NaN ground: y={}",
+            wreck.position.y
+        );
+        assert_eq!(wreck.vertical_speed, 0.0);
+        assert!(!wreck.airborne, "missing tile must not mark airborne");
     }
 }

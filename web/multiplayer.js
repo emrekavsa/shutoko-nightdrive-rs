@@ -21,7 +21,7 @@ const RECONNECT_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
 const BACKGROUND_TRIM_KEEP = 1; // samples kept per peer when the tab returns
 // Respawn/ışınlanma: bundan uzak paketler yumuşatılmaz, anında atlanır.
 const TELEPORT_DIST_SQ = 30 * 30;
-const TELEPORT_DY = 12;
+const TELEPORT_DY = 3.5;
 // Solo odada kare başına tahsis yapmamak için paylaşılan boş dizi.
 const EMPTY_REMOTES = new Float32Array(0);
 const CONNECT_TIMEOUT_MS = 8000;
@@ -32,7 +32,7 @@ const TRAFFIC_INTERP_DELAY_DEFAULT_MS = 120; // ~2 ticks at 15 Hz so renderTime 
 const TRAFFIC_INTERP_DELAY_MIN_MS = 90;
 const TRAFFIC_INTERP_DELAY_MAX_MS = 180;
 const TRAFFIC_STALE_TIMEOUT_MS = 3000;
-const TRAFFIC_DEAD_RECKON_MS = 220;
+const TRAFFIC_DEAD_RECKON_MS = 120;
 const TRAFFIC_MAX_CARS = 32;
 const TRAFFIC_SAMPLE_CAP = 12;
 const TRAFFIC_HIT_COOLDOWN_MS = 120;
@@ -71,7 +71,7 @@ export class MultiplayerClient {
     this.rttMs = 0;
     this.settings = null;
     this.peersMeta = new Map(); // id -> { id, name, color }
-    this.buffers = new Map(); // id -> Array<{ t, x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags }>
+    this.buffers = new Map(); // id -> Array<{ t, arrival, x, y, z, yaw, speed, brake, steer, pitch, roll, r, g, b, flags }>
     this.peerClocks = new Map(); // id -> { lastRaw, unwrapped, lastSeq, offsetMs, hasSeq }
     this.corrections = new Map(); // id -> { dx, dy, dz, t0 } dead-reckoning reconcile offset
     this.peerAudio = new Map(); // id -> { rpm, throttle } interpolated audio state per remote peer
@@ -422,7 +422,9 @@ export class MultiplayerClient {
           if (dt * 1000 > TRAFFIC_DEAD_RECKON_MS) continue;
           x = latest.x + latest.vx * dt;
           z = latest.z + latest.vz * dt;
-          y = latest.y; yaw = latest.yaw; pitch = latest.pitch; roll = latest.roll;
+          // Rampalarda süzülme hissi vermemek için y'yi eğim boyunca yürüt.
+          y = latest.y + Math.max(-0.8, Math.min(0.8, Math.tan(latest.pitch) * Math.hypot(latest.vx, latest.vz) * dt));
+          yaw = latest.yaw; pitch = latest.pitch; roll = latest.roll;
           vx = latest.vx; vz = latest.vz;
         }
         modelIdx = latest.modelIdx; r = latest.r; g = latest.g; b = latest.b;
@@ -643,6 +645,9 @@ export class MultiplayerClient {
         throttle = latest.throttle;
         r = latest.r; g = latest.g; b = latest.b; flags = latest.flags;
       }
+      // 500 ms sessizlik: hayalet 3000 ms'e kadar çizilir ama Rust
+      // çarpıştırıcıyı hemen kapatsın diye çıkış flags'ine 128 biti koy.
+      if (now - latest.arrival > 500) flags = flags | 128;
       // Yeni paket sonrası ani sıçrama yerine ~200 ms yumuşak toparlanma:
       // alımda hesaplanan (tahmin - gerçek) farkı üstel sönümle ekle.
       const corr = this.corrections.get(id);
@@ -748,7 +753,9 @@ export class MultiplayerClient {
         continue;
       }
       const prev = buf[buf.length - 1];
+      // Üst geçit katmanları arası dikey sıçramayı yumuşatma: tamponu sıfırla.
       if (prev && (prev.spawnGen !== sample.spawnGen ||
+          Math.abs(sample.y - prev.y) > 4.0 ||
           (sample.x - prev.x) * (sample.x - prev.x) +
           (sample.y - prev.y) * (sample.y - prev.y) +
           (sample.z - prev.z) * (sample.z - prev.z) > TRAFFIC_TELEPORT_DIST_SQ)) {
@@ -840,6 +847,7 @@ export class MultiplayerClient {
       }
       const sample = {
         t: sampleT,
+        arrival,
         x: v.getFloat32(3, true),
         y: v.getFloat32(7, true),
         z: v.getFloat32(11, true),

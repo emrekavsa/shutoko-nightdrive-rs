@@ -68,6 +68,10 @@ pub struct RemoteBody {
     /// İşaretli hız: geri viteste `-speed.abs()`, aksi halde `+speed.abs()`.
     /// Trafik gövde hızı (`drive_traffic_velocity`) ve tekerlek dönüş yönü için kullanılır.
     pub signed_speed: f32,
+    /// `false` ise bu uzak gövde artık sahnede değildir; `sync_traffic`
+    /// onun slotunu posing yapmadan boş bırakır (`drive_traffic_disable`
+    /// collider'ı temizler).
+    pub active: bool,
 }
 
 /// Uzak oyuncu işaretli hızı: geri viteste negatif, aksi halde pozitif.
@@ -87,7 +91,10 @@ pub fn remote_velocity(yaw: f32, pitch: f32, signed_speed: f32) -> Vec3 {
     }
     let (sy, cy) = yaw.sin_cos();
     let (sp, cp) = pitch.sin_cos();
-    Vec3::new(-sy * cp * signed_speed, sp * signed_speed, -cy * cp * signed_speed)
+    // Sonsuz kütleli kinematik uzak collider'a asla devasa `sin(pitch) * hız`
+    // dikey hızı enjekte etme (rampa + gürültülü ağ verisi gökyüzüne fırlatır).
+    let vy = (sp * signed_speed).clamp(-1.2, 1.2);
+    Vec3::new(-sy * cp * signed_speed, vy, -cy * cp * signed_speed)
 }
 
 /// Direksiyon kolon açısından (radyan) yol tekeri açısı (radyan).
@@ -193,6 +200,10 @@ struct FallGuard {
     road_y: Option<f32>,
     airborne: f32,
     missing: f32,
+    /// Başka bir arabanın üstünde havada asılı kalma süresi (tekerlek yükü
+    /// sıfırken ve hız ~0 iken birikir; kısa yol ray'i altındaki yolu
+    /// görebilir).
+    perched: f32,
 }
 
 impl FallGuard {
@@ -200,11 +211,28 @@ impl FallGuard {
               ground_below: impl FnOnce() -> bool) -> bool {
         let dt = dt.clamp(0.0, 0.1);
         if !loaded {
-            // Physics pauses at the streaming boundary. Do not count this as flight.
+            // road_y yoksa bu ilk streaming'dir: 3.0 sn bekle (spawn).
+            if self.road_y.is_none() {
+                // Physics pauses at the streaming boundary. Do not count this as flight.
+                self.missing += dt;
+                return self.missing >= 3.0 && !ground_below();
+            }
+            // Gerçek bir yoldan boşluğa (körfez/su) sürüldü: karo yok.
+            // 3.0 sn bekleme; düşüşü hemen say.
             self.missing += dt;
-            return self.missing >= 3.0 && !ground_below();
+            self.airborne += dt;
+            let below = ground_below();
+            let drop = self.road_y.unwrap_or(y) - y;
+            return (self.airborne >= 0.9 && drop > 4.0 && !below)
+                || drop > 18.0
+                || (self.missing >= 2.0 && !below);
         }
         self.missing = 0.0;
+        // Mutlak emniyet: son bilinen yolun 20 m altına düşüldüyse,
+        // alt ray ne görürse görsün kurtar.
+        if self.road_y.unwrap_or(y) - y > 20.0 {
+            return true;
+        }
         if supported {
             self.road_y = Some(y);
             self.airborne = 0.0;
@@ -212,7 +240,7 @@ impl FallGuard {
         }
         self.airborne += dt;
         let drop = *self.road_y.get_or_insert(y) - y;
-        self.airborne >= 0.65 && drop > 4.0 && !ground_below()
+        drop > 20.0 || (self.airborne >= 0.65 && drop > 4.0 && !ground_below())
     }
 }
 
@@ -278,10 +306,6 @@ pub struct PhysicsWorld {
     pub player_collision: bool,
     pub traffic_collision: bool,
 }
-
-/// Ağ gecikmeli teleport patlaması: tek karede bu mesafeden fazla sıçrayan uzak
-/// gövde önce kapatılıp yeniden yerleştirilir (temas artığı kalmaz).
-const REMOTE_TELEPORT_DIST2: f32 = 8.0 * 8.0;
 
 impl PhysicsWorld {
     pub fn new() -> Self {
@@ -354,18 +378,17 @@ impl PhysicsWorld {
         if self.player_collision {
             for (i, remote) in remotes.iter().take(11).enumerate() {
                 let slot = Self::REMOTE_SLOT_BASE + 1 + i;
+                // Ayrılan oyuncu: pozu yenilemeden slotu boş bırak ki
+                // `drive_traffic_disable` collider'ı temizlesin.
+                if !remote.active {
+                    self.last_remote[i] = None;
+                    continue;
+                }
                 if !self.traffic_shapes[slot] {
                     if drive_remote_register(slot) == 0 {
                         continue;
                     }
                     self.traffic_shapes[slot] = true;
-                }
-                // Ağ teleportu: büyük sıçramada eski teması kapatıp yeniden yerleştir.
-                if let Some(prev) = self.last_remote[i] {
-                    let d2 = (remote.position - prev).length_squared();
-                    if d2 > REMOTE_TELEPORT_DIST2 {
-                        drive_traffic_disable(slot);
-                    }
                 }
                 // Uzak pozun y'si doğrudan R35 fizik CoG'sidir; gerçek collider'ın
                 // mesh.matrix'i gövdeye göre taban ofsetini zaten içerir.
@@ -378,11 +401,28 @@ impl PhysicsWorld {
                 } else {
                     speed
                 };
+                // Karelik sıçrama filtresi: eksen başına bu eşiği aşan delta
+                // teleport/ışınlanmadır, hız değildir. Önce kapatıp yeniden
+                // yerleştir, o kare hıç hız enjekte etme (fırlatma yapar).
+                let jumped = match self.last_remote[i] {
+                    Some(prev) => {
+                        let d = p - prev;
+                        d.x.abs() > 2.5 || d.z.abs() > 2.5 || d.y.abs() > 1.0
+                    }
+                    None => false,
+                };
+                if jumped {
+                    drive_traffic_disable(slot);
+                }
                 drive_traffic_pose(slot, p.x, p.y, p.z, yaw, pitch, speed);
-                // `drive_traffic_pose` hızını, R35'in -Z ileri eksenine göre
-                // işaretli yatay ve eğim bileşenleriyle değiştir.
-                let velocity = remote_velocity(yaw, pitch, signed);
-                drive_traffic_velocity(slot, velocity.x, velocity.y, velocity.z);
+                if jumped {
+                    drive_traffic_velocity(slot, 0.0, 0.0, 0.0);
+                } else {
+                    // `drive_traffic_pose` hızını, R35'in -Z ileri eksenine göre
+                    // işaretli yatay ve eğim bileşenleriyle değiştir.
+                    let velocity = remote_velocity(yaw, pitch, signed);
+                    drive_traffic_velocity(slot, velocity.x, velocity.y, velocity.z);
+                }
                 near[slot] = true;
                 self.last_remote[i] = Some(p);
             }
@@ -428,11 +468,46 @@ impl PhysicsWorld {
         traffic.apply_impacts(&impacts, mass, &remote_pos);
     }
 
+    /// `step_frame` donma bekçisi için: otoyoldan düşerken `dt = 0.0`
+    /// dondurması yapılmamalı, yoksa kurtarma hiç tetiklenemez.
+    pub fn is_airborne_falling(&self) -> bool {
+        self.initialized && (self.fall.airborne > 0.15 || self.fall.missing > 0.15)
+    }
+
     pub fn needs_recovery(&mut self, dt: f32, loaded: bool) -> bool {
         let p = self.telemetry.native_pos;
         // RustyAC can retain nonzero tyre loads after all wheels leave the
         // collision mesh. Only advance the height reference on real geometry.
         if !self.initialized { return false; }
+        // Mutlak emniyet: son bilinen yolun 20 m altına düşüldüyse bekleme.
+        if let Some(road_y) = self.fall.road_y {
+            if road_y - p.y > 20.0 {
+                return true;
+            }
+            // Başka arabanın üstünde asılı kalma: yolun 1.2 m üstünde,
+            // hız ~0 ve tekerlek yükü sıfırken birikir. Kısa yol ray'i alttaki
+            // yolu görebilir; bu sayaç `supported`'dan bağımsız çalışır ve
+            // yol referansının yukarı sıçramasını da engeller.
+            let zero_load = self.telemetry.wheels.iter().all(|w| w[0] <= 1.0);
+            let perching = loaded
+                && p.y - road_y > 1.2
+                && self.telemetry.speed_mps.abs() < 2.0
+                && zero_load;
+            if perching {
+                self.fall.perched += dt.clamp(0.0, 0.1);
+                if self.fall.perched >= 2.2 {
+                    return true;
+                }
+            } else {
+                self.fall.perched = 0.0;
+            }
+            let supported = loaded
+                && !perching
+                && track_ray_height(p.x, p.y + 0.25, p.z, 1.75).is_finite();
+            return self.fall.update(dt, p.y, loaded, supported, || {
+                track_ray_height(p.x, p.y + 0.5, p.z, 32.0).is_finite()
+            });
+        }
         let supported = loaded && track_ray_height(p.x, p.y + 0.25, p.z, 1.75).is_finite();
         self.fall.update(dt, p.y, loaded, supported, || {
             track_ray_height(p.x, p.y + 0.5, p.z, 32.0).is_finite()
@@ -817,7 +892,10 @@ mod tests {
         let right_turn = remote_velocity(std::f32::consts::FRAC_PI_2, 0.0, 10.0);
         assert!(right_turn.x < -9.99 && right_turn.z.abs() < 1e-4);
         let uphill = remote_velocity(0.0, 0.2, 10.0);
-        assert!(uphill.y > 1.98 && uphill.z < -9.79);
+        // Dikey bileşen sonsuz kütleli kinematik collider'a fırlatma
+        // enjekte etmemek için kapılıdır; yatay bileşen aynı kalır.
+        assert!((uphill.y - 1.2).abs() < 1e-6);
+        assert!(uphill.z < -9.79);
         assert_eq!(remote_velocity(f32::NAN, 0.0, 10.0), Vec3::ZERO);
     }
 
@@ -846,5 +924,67 @@ mod tests {
     #[test]
     fn telemetry_default_steer_ratio_is_r35() {
         assert!((DriveTelemetry::default().steer_ratio - 14.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fall_guard_recovers_fast_when_driving_off_loaded_deck_into_void() {
+        // Yüklü tabliyeden körfez boşluğuna: karolar boşalır (!loaded) ama
+        // yol referansı bilinir. 3.0 sn streaming beklemesi yapılmaz.
+        let mut g = FallGuard::default();
+        g.road_y = Some(25.0);
+        let mut y = 25.0;
+        let mut fired_at: Option<usize> = None;
+        for i in 0..12 {
+            y -= 0.8;
+            if g.update(0.1, y, false, false, || false) {
+                fired_at = Some(i);
+                break;
+            }
+        }
+        let i = fired_at.expect("void fall must recover well before the 3.0 s streaming timeout");
+        assert!((i as f32 + 1.0) * 0.1 <= 1.2, "recovered only after {} s", (i as f32 + 1.0) * 0.1);
+    }
+
+    #[test]
+    fn fall_guard_recovers_on_large_drop_backstop() {
+        // 20 m'den büyük düşüş mutlak emniyettir: alt ray bir şey görse bile.
+        let mut g = FallGuard::default();
+        g.road_y = Some(0.0);
+        assert!(!g.update(0.1, -19.0, true, false, || true));
+        assert!(g.update(0.1, -21.0, true, false, || true));
+    }
+
+    #[test]
+    fn fall_guard_recovers_when_perched_in_air_with_zero_wheel_load() {
+        // Başka arabanın üstünde asılı: yolun 2 m üstünde, hız ~0, yük sıfır.
+        // Kısa destek ray'i alttaki yolu görebilir; 2.2 sn sonra kurtar.
+        let mut world = PhysicsWorld::new();
+        world.initialized = true;
+        world.fall.road_y = Some(0.0);
+        world.telemetry.native_pos = Vec3::new(0.0, 2.0, 0.0);
+        world.telemetry.speed_mps = 0.5;
+        world.telemetry.wheels = [[0.0; 6]; 4];
+        let mut fired_at: Option<usize> = None;
+        for i in 0..30 {
+            if world.needs_recovery(0.1, true) {
+                fired_at = Some(i);
+                break;
+            }
+        }
+        let i = fired_at.expect("perched car must eventually recover");
+        assert!(i >= 21, "perched recovery fired too early (call {i})");
+        assert!(world.fall.perched >= 2.2);
+    }
+
+    #[test]
+    fn remote_velocity_clamps_vertical_launch() {
+        // Dik pitch + yüksek hız gökyüzüne fırlatma üretmemeli.
+        let up = remote_velocity(0.0, 1.0, 30.0);
+        assert_eq!(up.y, 1.2);
+        let down = remote_velocity(0.0, -1.0, 30.0);
+        assert_eq!(down.y, -1.2);
+        // Yatay bileşenler kapıdan etkilenmez.
+        let flat = remote_velocity(0.0, 0.0, 10.0);
+        assert_eq!(flat, Vec3::new(0.0, 0.0, -10.0));
     }
 }

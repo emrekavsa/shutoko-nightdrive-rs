@@ -618,6 +618,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly track_ray_height: (a: number, b: number, c: number, d: number) => number;
     readonly track_drop_tile: (a: number) => void;
     readonly drive_init: (a: number) => number;
     readonly drive_config: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
@@ -635,7 +636,6 @@ export interface InitOutput {
     readonly drive_car_pack_buffer: (a: number) => number;
     readonly drive_car_pack_apply: (a: number) => number;
     readonly track_spawn: (a: number, b: number, c: number) => void;
-    readonly track_ray_height: (a: number, b: number, c: number, d: number) => number;
     readonly drive_gamepad_script_dt: (a: number) => void;
     readonly drive_traffic_disable: (a: number) => void;
     readonly drive_gamepad_race_tuning: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
