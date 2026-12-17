@@ -238,6 +238,14 @@ export class Engine {
      */
     rain3d_count(): number;
     read_frame(out: Float64Array): void;
+    /**
+     * Gamepad haptics girdisi (her kare, dokunmadan okunur):
+     * [0] |hız| m/s, [1..5] tekerlek yükleri N, [5..9] süspansiyon yolu m,
+     * [9..13] hub damper hızı m/s (+ kasis), [13..19] 3 temas kategorisi × (closing km/h, scrape m/s),
+     * [19] gövde dikey ivmesi (g), [20] oyuncu↔trafik kapanma hızı km/h (backstop dahil),
+     * [21] yan hız m/s, [22] dikey hız m/s, [23] ileri hız m/s (işaretli).
+     */
+    read_haptics(out: Float32Array): void;
     read_pose(out: Float64Array): void;
     reseed_traffic(): void;
     resize(width: number, height: number): void;
@@ -267,6 +275,10 @@ export class Engine {
     set_clouds_v2(count: number, uniforms: Float32Array | number[], instances: Float32Array | number[]): void;
     set_clouds_v2_assets(atlas: Uint8Array | number[], aw: number, ah: number, noise: Uint8Array | number[], nw: number, nh: number, nd: number): void;
     set_collision_flags(player_collision: boolean, traffic_collision: boolean): void;
+    /**
+     * `?dark=` yerel deneyi: gece gösterge kümesi görünümü (ibre parıltısı, beyaz LCD, kadran sızması). Bkz. Renderer::set_dark.
+     */
+    set_dark(on: boolean, fill: number, k: Float32Array | number[]): void;
     set_draw_mask(mask: number): void;
     set_exposure_debug(on: boolean): void;
     set_exposure_env(ambient: number, up_visibility: number): void;
@@ -624,14 +636,14 @@ export interface InitOutput {
     readonly drive_config: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly bridge_error_ptr: () => number;
     readonly bridge_error_len: () => number;
-    readonly drive_audio_frame_ptr: () => number;
-    readonly drive_audio_clear_contacts: () => void;
     readonly drive_traffic_impacts_ptr: () => number;
     readonly drive_traffic_impacts_clear: () => void;
     readonly track_ray_distance: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly drive_step_gamepad: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly drive_state_len: () => number;
     readonly drive_state_ptr: () => number;
+    readonly drive_audio_frame_ptr: () => number;
+    readonly drive_audio_clear_contacts: () => void;
     readonly drive_condition: (a: number) => number;
     readonly drive_car_pack_buffer: (a: number) => number;
     readonly drive_car_pack_apply: (a: number) => number;
@@ -743,6 +755,7 @@ export interface InitOutput {
     readonly engine_publish_collision_tiles: (a: number, b: number, c: number) => [number, number];
     readonly engine_rain3d_count: (a: number) => number;
     readonly engine_read_frame: (a: number, b: any) => void;
+    readonly engine_read_haptics: (a: number, b: any) => void;
     readonly engine_read_pose: (a: number, b: any) => void;
     readonly engine_reseed_traffic: (a: number) => void;
     readonly engine_resize: (a: number, b: number, c: number) => void;
@@ -759,6 +772,7 @@ export interface InitOutput {
     readonly engine_set_clouds_v2: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly engine_set_clouds_v2_assets: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number];
     readonly engine_set_collision_flags: (a: number, b: number, c: number) => void;
+    readonly engine_set_dark: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly engine_set_draw_mask: (a: number, b: number) => void;
     readonly engine_set_exposure_debug: (a: number, b: number) => void;
     readonly engine_set_exposure_env: (a: number, b: number, c: number) => void;

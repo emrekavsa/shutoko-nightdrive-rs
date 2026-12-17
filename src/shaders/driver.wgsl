@@ -27,6 +27,8 @@ struct FrameUniform {
     remote_hl_pos: vec4<f32>,
     remote_hl_dir: vec4<f32>,
     dbg: vec4<f32>,
+    dark2: vec4<f32>, // ?dark: x = gece ortam dolgusu çarpanı (hemisfer/ay/IBL), y = lamba şiddeti; kapalıyken 1.0
+    dark3: vec4<f32>, // ?dark: x = kabin ortamı, y = araç dış gövde, z = harita emissive, w = kabine giren lamba (kapalıyken 1)
 };
 
 // Three.js EnvironmentNode: rough surfaces gather light toward their normal.
@@ -179,7 +181,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let rx = mat.detail.w > 0.5 && cabin.params.x > 0.5;
     let cabin_pos = (cabin.world_to_cabin * vec4<f32>(in.world_pos, 1.0)).xyz;
     let ibl = env_diffuse(n) * 0.55;
-    var amb = ibl + world_irradiance(n);
+    var amb = (ibl + world_irradiance(n)) * frame.dark2.x;
     var env_cabin = 1.0;
     var cabin_ao = 1.0;
     if (rx) {

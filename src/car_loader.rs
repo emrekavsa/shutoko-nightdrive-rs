@@ -21,6 +21,12 @@ pub trait CarSink {
     fn cabin_add_window(&mut self, positions: &[f64], indices: &[u32]);
     fn cabin_build(&mut self) -> bool;
     fn set_headlight_anchors(&mut self, l: [f32; 3], r: [f32; 3]);
+    /// Gösterge kümesi (DISPLAY_GEAR) ve EVC ekranı konumu (model uzayı); kabin dolgu ışığı için. Varsayılan: yok say.
+    fn set_gauge_anchors(&mut self, _cluster: [f32; 3], _evc: Option<[f32; 3]>) {}
+    /// ?dark ibre halesi: ibre mesh'inin model uzayı uçları (a, b) ve o uçlardaki yarı genişlik. kind: 0 rpm, 1 hız, 2 yakıt, 3 su.
+    fn set_needle_segment(&mut self, _kind: u8, _a: [f32; 3], _b: [f32; 3], _wa: f32, _wb: f32) {}
+    /// Kadran düzlemi ışığı: ibre pivotu ve dönme ekseni (model uzayı).
+    fn set_needle_dial(&mut self, _kind: u8, _pivot: [f32; 3], _axis: [f32; 3]) {}
     fn set_mirror_bounds(&mut self, idx: usize, min: [f32; 3], max: [f32; 3]);
     fn set_mirror_geometry(&mut self, idx: u32, c: [f32; 3], n: [f32; 3]);
     fn add_wheel_halo(&mut self, led: u32, material_id: u32, vertices: &[u8]);
@@ -249,6 +255,116 @@ fn digits_then<'a>(s: &'a str) -> Option<&'a str> {
 
 fn is_glass_name(n: &str) -> bool {
     ["EXT_Glass", "INTERNAL_glass", "DASHgLassInt", "Glass_Int", "GlassClear"].iter().any(|g| ci_eq(n, g))
+}
+
+/// Gösterge ibresi mesh'i (düz ince şerit): PCA ile uzunluk/genişlik eksenini bulup genişliğe doğru kalınlaştırır (referans ibreler kalın).
+/// İbre mesh'inin (model uzayı, v_arr 8'li) uzun ekseni boyunca uçları ve uçlardaki yarı genişlik.
+fn needle_segment(v_arr: &[f32], v_count: usize) -> Option<([f32; 3], [f32; 3], f32, f32)> {
+    if v_count < 3 { return None; }
+    let p = |i: usize| [v_arr[i * 8] as f64, v_arr[i * 8 + 1] as f64, v_arr[i * 8 + 2] as f64];
+    let mut c = [0f64; 3];
+    for i in 0..v_count { let q = p(i); for a in 0..3 { c[a] += q[a]; } }
+    for a in 0..3 { c[a] /= v_count as f64; }
+    let mut m = [[0f64; 3]; 3];
+    for i in 0..v_count { let q = p(i); let d = [q[0] - c[0], q[1] - c[1], q[2] - c[2]]; for a in 0..3 { for b in 0..3 { m[a][b] += d[a] * d[b]; } } }
+    let mut e = [1.0f64, 0.7, 0.3];
+    for _ in 0..64 {
+        let w = [m[0][0] * e[0] + m[0][1] * e[1] + m[0][2] * e[2], m[1][0] * e[0] + m[1][1] * e[1] + m[1][2] * e[2], m[2][0] * e[0] + m[2][1] * e[1] + m[2][2] * e[2]];
+        let l = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        if l < 1e-30 { return None; }
+        e = [w[0] / l, w[1] / l, w[2] / l];
+    }
+    let (mut tmin, mut tmax) = (f64::MAX, f64::MIN);
+    let ts: Vec<f64> = (0..v_count).map(|i| { let q = p(i); (q[0] - c[0]) * e[0] + (q[1] - c[1]) * e[1] + (q[2] - c[2]) * e[2] }).collect();
+    for &t in &ts { tmin = tmin.min(t); tmax = tmax.max(t); }
+    let len = tmax - tmin;
+    if len < 1e-5 { return None; }
+    // Derinlik ekseni (2. PCA) ve görünen genişlik ekseni l = e x depth; genişlik yalnız l boyunca ölçülür.
+    let mut m2 = m;
+    let l1 = { let w = [m[0][0] * e[0] + m[0][1] * e[1] + m[0][2] * e[2], m[1][0] * e[0] + m[1][1] * e[1] + m[1][2] * e[2], m[2][0] * e[0] + m[2][1] * e[1] + m[2][2] * e[2]]; w[0] * e[0] + w[1] * e[1] + w[2] * e[2] };
+    for a in 0..3 { for b in 0..3 { m2[a][b] -= l1 * e[a] * e[b]; } }
+    let mut dp = [0.3f64, 1.0, 0.5];
+    for _ in 0..64 {
+        let w = [m2[0][0] * dp[0] + m2[0][1] * dp[1] + m2[0][2] * dp[2], m2[1][0] * dp[0] + m2[1][1] * dp[1] + m2[1][2] * dp[2], m2[2][0] * dp[0] + m2[2][1] * dp[1] + m2[2][2] * dp[2]];
+        let l = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        if l < 1e-30 { break; }
+        dp = [w[0] / l, w[1] / l, w[2] / l];
+    }
+    let dd = dp[0] * e[0] + dp[1] * e[1] + dp[2] * e[2];
+    dp = [dp[0] - dd * e[0], dp[1] - dd * e[1], dp[2] - dd * e[2]];
+    let lat = [e[1] * dp[2] - e[2] * dp[1], e[2] * dp[0] - e[0] * dp[2], e[0] * dp[1] - e[1] * dp[0]];
+    let ll = (lat[0] * lat[0] + lat[1] * lat[1] + lat[2] * lat[2]).sqrt().max(1e-12);
+    let lat = [lat[0] / ll, lat[1] / ll, lat[2] / ll];
+    let (mut wa, mut wb) = (0f64, 0f64);
+    for i in 0..v_count {
+        let q = p(i);
+        let r = ((q[0] - c[0]) * lat[0] + (q[1] - c[1]) * lat[1] + (q[2] - c[2]) * lat[2]).abs();
+        if ts[i] < tmin + 0.2 * len { wa = wa.max(r); }
+        if ts[i] > tmax - 0.2 * len { wb = wb.max(r); }
+    }
+    let a = [(c[0] + e[0] * tmin) as f32, (c[1] + e[1] * tmin) as f32, (c[2] + e[2] * tmin) as f32];
+    let b = [(c[0] + e[0] * tmax) as f32, (c[1] + e[1] * tmax) as f32, (c[2] + e[2] * tmax) as f32];
+    Some((a, b, wa as f32, wb as f32))
+}
+
+fn thicken_needle(pos: &[f32], factor: f64) -> Vec<f32> {
+    let n = pos.len() / 3;
+    if n < 3 { return pos.to_vec(); }
+    let (mut cx, mut cy, mut cz) = (0f64, 0f64, 0f64);
+    for i in 0..n { cx += pos[i * 3] as f64; cy += pos[i * 3 + 1] as f64; cz += pos[i * 3 + 2] as f64; }
+    cx /= n as f64; cy /= n as f64; cz /= n as f64;
+    let mut c = [[0f64; 3]; 3];
+    for i in 0..n {
+        let d = [pos[i * 3] as f64 - cx, pos[i * 3 + 1] as f64 - cy, pos[i * 3 + 2] as f64 - cz];
+        for a in 0..3 { for b in 0..3 { c[a][b] += d[a] * d[b]; } }
+    }
+    let power = |m: &[[f64; 3]; 3], start: [f64; 3]| -> [f64; 3] {
+        let mut v = start;
+        for _ in 0..64 {
+            let w = [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2], m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]];
+            let l = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+            if l < 1e-30 { break; }
+            v = [w[0] / l, w[1] / l, w[2] / l];
+        }
+        v
+    };
+    let e1 = power(&c, [1.0, 0.7, 0.3]);
+    let l1 = { let w = [c[0][0] * e1[0] + c[0][1] * e1[1] + c[0][2] * e1[2], c[1][0] * e1[0] + c[1][1] * e1[1] + c[1][2] * e1[2], c[2][0] * e1[0] + c[2][1] * e1[1] + c[2][2] * e1[2]]; w[0] * e1[0] + w[1] * e1[1] + w[2] * e1[2] };
+    let mut c2 = c;
+    for a in 0..3 { for b in 0..3 { c2[a][b] -= l1 * e1[a] * e1[b]; } }
+    let e2 = power(&c2, [0.3, 1.0, 0.5]);
+    // e2'yi e1'e dik tut
+    let dot = e2[0] * e1[0] + e2[1] * e1[1] + e2[2] * e1[2];
+    let mut e2 = [e2[0] - dot * e1[0], e2[1] - dot * e1[1], e2[2] - dot * e1[2]];
+    let el = (e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2]).sqrt();
+    if el < 1e-12 { return pos.to_vec(); }
+    e2 = [e2[0] / el, e2[1] / el, e2[2] / el];
+    // e2 = kadran normali/derinlik (kama şeklindeki mesh'te derinlik > genişlik); görünen genişlik ekseni e3 = e1 x e2.
+    let e2 = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    let mut half = 0f64;
+    for i in 0..n {
+        let lat = (pos[i * 3] as f64 - cx) * e2[0] + (pos[i * 3 + 1] as f64 - cy) * e2[1] + (pos[i * 3 + 2] as f64 - cz) * e2[2];
+        half = half.max(lat.abs());
+    }
+    // Referans ibresi sivri: pivot (yerel orijin) tarafı kalın, uca doğru incelir.
+    // Uç = pivottan e1 boyunca en uzak taraf; kalınlaştırma pivotta tam, uçta tip_k kadar.
+    let (mut tmin, mut tmax) = (f64::MAX, f64::MIN);
+    for i in 0..n {
+        let t = pos[i * 3] as f64 * e1[0] + pos[i * 3 + 1] as f64 * e1[1] + pos[i * 3 + 2] as f64 * e1[2];
+        tmin = tmin.min(t); tmax = tmax.max(t);
+    }
+    let tip = if tmax.abs() >= tmin.abs() { tmax } else { tmin };
+    let tip_k = 0.45;
+    let mut out = pos.to_vec();
+    for i in 0..n {
+        let lat = (pos[i * 3] as f64 - cx) * e2[0] + (pos[i * 3 + 1] as f64 - cy) * e2[1] + (pos[i * 3 + 2] as f64 - cz) * e2[2];
+        let t = pos[i * 3] as f64 * e1[0] + pos[i * 3 + 1] as f64 * e1[1] + pos[i * 3 + 2] as f64 * e1[2];
+        let sfrac = if tip.abs() > 1e-12 { (t / tip).clamp(0.0, 1.0) } else { 0.0 };
+        let delta = half * factor * (1.0 - (1.0 - tip_k) * sfrac);
+        let sg = if lat >= 0.0 { 1.0 } else { -1.0 };
+        for a in 0..3 { out[i * 3 + a] = (pos[i * 3 + a] as f64 + e2[a] * sg * delta) as f32; }
+    }
+    out
 }
 
 fn cabin_part(n: &str) -> bool {
@@ -657,6 +773,7 @@ impl<'a, S: CarSink> Loader<'a, S> {
             next_tag = 1;
         } else if let Some((k, tag)) = [("ARROW_RPM", (0u8, 2u8)), ("ARROW_SPEED", (1, 3)), ("ARROW_FUEL", (2, 30)), ("ARROW_TEMP", (3, 31))].iter().find(|(a, _)| *a == name).map(|(_, v)| *v) {
             self.sink.set_needle_pivot(k, world[12], world[13], world[14]);
+            self.sink.set_needle_dial(k, [world[12] as f32, world[13] as f32, world[14] as f32], [world[8] as f32, world[9] as f32, world[10] as f32]);
             self.sink.set_needle_axis(k, world[8], world[9], world[10]);
             next_tag = tag;
         } else if name.len() == 5 && name.starts_with("LED_") && matches!(name.as_bytes()[4], b'0'..=b'4') {
@@ -786,6 +903,9 @@ impl<'a, S: CarSink> Loader<'a, S> {
             None => { self.buckets.push(Bucket { mat_id, part_group, cockpit_hidden, cockpit_ext_hidden, verts: vec![], idxs: vec![], v_total: 0 }); self.bucket_index.insert((mat_id, part_group, cockpit_hidden, cockpit_ext_hidden), self.buckets.len() - 1); self.buckets.len() - 1 }
         };
         let base_v = self.buckets[b_index].v_total;
+        // Gösterge ibreleri: referansta kalın, ışın gibi parlak; mesh genişliğe doğru kalınlaştırılır.
+        let needle_pos: Vec<f32>;
+        let pos: &[f32] = if matches!(name, "spedook_SUB2" | "tahook_SUB2" | "petrolook_SUB2" | "oilook_SUB2") { needle_pos = thicken_needle(&pos, 0.9); &needle_pos } else { &pos };
         let mut v_arr = vec![0f32; v_count * 8];
         let (mut mn_x, mut mn_y, mut mn_z) = (0f64, 0f64, 0f64);
         for v in 0..v_count {
@@ -805,6 +925,10 @@ impl<'a, S: CarSink> Loader<'a, S> {
                 mb.n[0] += nx; mb.n[1] += ny; mb.n[2] += nz; mb.count += 1;
                 mn_x += nx; mn_y += ny; mn_z += nz;
             }
+        }
+        if matches!(name, "spedook_SUB2" | "tahook_SUB2" | "petrolook_SUB2" | "oilook_SUB2") {
+            let kind = match part_group { 2 => Some(0u8), 3 => Some(1), 30 => Some(2), 31 => Some(3), _ => None };
+            if let (Some(k), Some((a, b, wa, wb))) = (kind, needle_segment(&v_arr, v_count)) { self.sink.set_needle_segment(k, a, b, wa, wb); }
         }
         if mirror_idx >= 0 && v_count > 0 {
             let mut n_len = hypot3(mn_x, mn_y, mn_z);
@@ -1276,6 +1400,9 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
         let emissive: Vec<f64> = if index >= 8 { vec![150.0 / 255.0; 3] } else { [16u32, 8, 0].iter().map(|s| srgb_to_linear(((color >> s) & 255) as f64 / 255.0)).collect() };
         for name in names {
             let unmasked = *name == "ledrearbrake" || (2..=6).contains(&index);
+            // İbre mesh'leri (?dark gece parlaması yalnız bunlara): emissive 1.002 ile ayrışır (görsel fark ~0, shader r > 1.001 ile tanır).
+            let is_needle = matches!(*name, "spedook_SUB2" | "tahook_SUB2" | "petrolook_SUB2" | "oilook_SUB2");
+            let emissive: Vec<f64> = if is_needle { emissive.iter().map(|v| v * 1.002).collect() } else { emissive.clone() };
             lamp_nodes.insert((*name).to_string(), Lamp {
                 fields: vec![("lamp_kind", json!(index + 1)), ("emissive", json!(emissive)), ("lamp_unmasked", json!(unmasked))],
                 lamp_kind: index as i64 + 1, unmasked,
@@ -1490,6 +1617,10 @@ pub fn load_car<S: CarSink>(sink: &mut S, inp: &CarInputs, parsed: Parsed) -> Re
     let buckets = std::mem::take(&mut ld.buckets);
     for b in &buckets { ld.sink.add_car_mesh(b.mat_id, b.part_group, &pack_f32(&b.verts), &pack_u32(&b.idxs), b.cockpit_hidden, b.cockpit_ext_hidden); }
 
+    if let Some(c) = ld.anchors.get("DISPLAY_GEAR").copied() {
+        let e = ld.anchors.get("DISPLAY_EVC").copied();
+        ld.sink.set_gauge_anchors([c[12], c[13], c[14]], e.map(|m| [m[12], m[13], m[14]]));
+    }
     // ---- kadran ekranları (tuval çizimi tarayıcı tarafında)
     ld.sink.invalidate_instruments();
     for (index, spec) in display_specs().iter().enumerate() {

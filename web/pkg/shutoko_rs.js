@@ -1210,6 +1210,17 @@ export class Engine {
         wasm.engine_read_frame(this.__wbg_ptr, out);
     }
     /**
+     * Gamepad haptics girdisi (her kare, dokunmadan okunur):
+     * [0] |hız| m/s, [1..5] tekerlek yükleri N, [5..9] süspansiyon yolu m,
+     * [9..13] hub damper hızı m/s (+ kasis), [13..19] 3 temas kategorisi × (closing km/h, scrape m/s),
+     * [19] gövde dikey ivmesi (g), [20] oyuncu↔trafik kapanma hızı km/h (backstop dahil),
+     * [21] yan hız m/s, [22] dikey hız m/s, [23] ileri hız m/s (işaretli).
+     * @param {Float32Array} out
+     */
+    read_haptics(out) {
+        wasm.engine_read_haptics(this.__wbg_ptr, out);
+    }
+    /**
      * @param {Float64Array} out
      */
     read_pose(out) {
@@ -1368,6 +1379,19 @@ export class Engine {
      */
     set_collision_flags(player_collision, traffic_collision) {
         wasm.engine_set_collision_flags(this.__wbg_ptr, player_collision, traffic_collision);
+    }
+    /**
+     * `?dark=` yerel deneyi: gece gösterge kümesi görünümü (ibre parıltısı, beyaz LCD, kadran sızması). Bkz. Renderer::set_dark.
+     * @param {boolean} on
+     * @param {number} fill
+     * @param {Float32Array | number[]} k
+     */
+    set_dark(on, fill, k) {
+        const val2 = +on;
+        const val3 = +fill;
+        const ptr0 = passArrayF32ToWasm0(k, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.engine_set_dark(this.__wbg_ptr, val2, val3, ptr0, len0);
     }
     /**
      * @param {number} mask
@@ -3386,6 +3410,10 @@ function __wbg_get_imports() {
             const ret = arg0.length;
             return ret;
         },
+        __wbg_length_6e9d2869242cabf3: function(arg0) {
+            const ret = arg0.length;
+            return ret;
+        },
         __wbg_length_b03a0fabb109b1e9: function(arg0) {
             const ret = arg0.length;
             return ret;
@@ -3839,6 +3867,9 @@ function __wbg_get_imports() {
         },
         __wbg_set_cull_mode_6115d51ba799f9ee: function(arg0, arg1) {
             arg0.cullMode = __wbindgen_enum_GpuCullMode[arg1];
+        },
+        __wbg_set_d0e2abd6ed08e04c: function(arg0, arg1, arg2) {
+            arg0.set(getArrayF32FromWasm0(arg1, arg2));
         },
         __wbg_set_depth_bias_8acb13bf57c15d7a: function(arg0, arg1) {
             arg0.depthBias = arg1;
@@ -4361,7 +4392,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [F64], shim_idx: 56, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [F64], shim_idx: 55, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen__convert__closures_____invoke__h964a0841796975c7);
             return ret;
         },

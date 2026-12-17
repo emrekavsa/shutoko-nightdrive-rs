@@ -286,6 +286,9 @@ pub struct Engine {
     /// kaldırım sürtmesi 0.15); `update_instruments()` tüketir (sıfırlar).
     /// instruments.rs flaşı kareler arası sönümü kendi yapar.
     shake: f32,
+    /// Her fizik karesinde bir kez yakalanan ham temas karesi (grip×4 + 3×[closing, scrape, x, y, z, var]);
+    /// `audio_frame()` tüketir, `read_haptics()` dokunmadan okur.
+    contact_frame: [f32; 22],
     controls: controls::Controls,
     camera_mode: u8, // cockpit, chase, bonnet, bumper, exterior
     orbit_angle: f32,
@@ -440,6 +443,7 @@ impl Engine {
             shift: None,
             instruments: instruments::Instruments::default(),
             shake: 0.0,
+            contact_frame: [0.0; 22],
             controls: controls::Controls::default(),
             camera_mode: 0,
             orbit_angle: 0.0,
@@ -912,6 +916,7 @@ impl Engine {
         self.physics.sync_traffic(&self.traffic, &self.remote_bodies());
         self.physics.step_gamepad(dt, input_mask, gear_pulse, steer, throttle, brake,
             steering_speed, steering_filter, speed_sensitivity);
+        self.capture_contacts();
         self.render_frame(dt)
     }
 
@@ -1004,7 +1009,7 @@ impl Engine {
     /// `ContactAudio.update` darbe eşiği `closing >= 2/3.6` m/s → 1.0,
     /// altında kalan sürtme bordür kuralı → 0.15); `update_instruments` tüketir.
     pub fn audio_frame(&mut self) -> Vec<f32> {
-        let frame: Vec<f32> = unsafe { std::slice::from_raw_parts(shutoko_physics_bridge::driving::drive_audio_frame_ptr(), 22).to_vec() };
+        let frame = self.contact_frame;
         let mut out = vec![0.0f32; 22];
         out[0..4].copy_from_slice(&frame[0..4]);
         for i in 0..3 {
@@ -1031,9 +1036,36 @@ impl Engine {
                 out[k + 4] = local.z;
                 out[k + 5] = 1.0;
             }
-            shutoko_physics_bridge::driving::drive_audio_clear_contacts();
+            self.contact_frame[4..].fill(0.0);
         }
         out
+    }
+
+    /// Gamepad haptics girdisi (her kare, dokunmadan okunur):
+    /// [0] |hız| m/s, [1..5] tekerlek yükleri N, [5..9] süspansiyon yolu m,
+    /// [9..13] hub damper hızı m/s (+ kasis), [13..19] 3 temas kategorisi × (closing km/h, scrape m/s),
+    /// [19] gövde dikey ivmesi (g), [20] oyuncu↔trafik kapanma hızı km/h (backstop dahil),
+    /// [21] yan hız m/s, [22] dikey hız m/s, [23] ileri hız m/s (işaretli).
+    pub fn read_haptics(&self, out: &js_sys::Float32Array) {
+        let t = &self.physics.telemetry;
+        let mut data = [0.0f32; 24];
+        data[0] = t.speed_mps.abs();
+        for i in 0..4 {
+            data[1 + i] = t.wheels[i][0];
+            data[5 + i] = t.suspension_travel[i];
+            data[9 + i] = t.suspension_speed[i];
+        }
+        for i in 0..3 {
+            let k = 4 + i * 6;
+            data[13 + i * 2] = self.contact_frame[k];
+            data[14 + i * 2] = self.contact_frame[k + 1];
+        }
+        data[19] = t.acc_g[1];
+        data[20] = if self.traffic_collision { self.physics.traffic_impact } else { 0.0 };
+        data[21] = t.side_speed_mps;
+        data[22] = t.local_vertical_speed;
+        data[23] = t.speed_mps;
+        out.copy_from(&data);
     }
 
     /// Aracın sahne çerçevesindeki dünya matrisi (kolon-öncelikli 16 float); ses tıkanıklığı sondaları için.
@@ -1122,6 +1154,10 @@ impl Engine {
     /// `0` iken varsayılan render davranışı değişmez.
     pub fn set_opt_mask(&mut self, mask: u32) {
         self.renderer.set_opt_mask(mask);
+    }
+    /// `?dark=` yerel deneyi: gece gösterge kümesi görünümü (ibre parıltısı, beyaz LCD, kadran sızması). Bkz. Renderer::set_dark.
+    pub fn set_dark(&mut self, on: bool, fill: f32, k: Vec<f32>) {
+        self.renderer.set_dark(on, fill, &k);
     }
     pub fn gpu_profile(&mut self, on: bool) {
         self.renderer.gpu_profile(on);
@@ -2365,7 +2401,17 @@ impl Engine {
     pub fn tick(&mut self, dt: f32, input_mask: u32, gear_pulse: i32) -> Result<(), JsValue> {
         self.physics.sync_traffic(&self.traffic, &self.remote_bodies());
         self.physics.step(dt, input_mask, gear_pulse);
+        self.capture_contacts();
         self.render_frame(dt)
+    }
+
+    /// Bridge'in adım boyunca biriktirdiği temasları kare başına bir kez alır (ses + haptics aynı kareyi görür).
+    fn capture_contacts(&mut self) {
+        let raw = unsafe {
+            std::slice::from_raw_parts(shutoko_physics_bridge::driving::drive_audio_frame_ptr(), 22)
+        };
+        self.contact_frame.copy_from_slice(raw);
+        shutoko_physics_bridge::driving::drive_audio_clear_contacts();
     }
 
     fn render_frame(&mut self, dt: f32) -> Result<(), JsValue> {

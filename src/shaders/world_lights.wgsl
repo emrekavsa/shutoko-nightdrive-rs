@@ -227,6 +227,7 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
             }
             if (cvis == 0.0) { continue; }
             var color = cp.rgb * cutoff * cp.w / max(d2, 0.01);
+            color *= frame.dark2.y; // ?dark lamba şiddeti (1.0 = değişmez)
             color /= 1.0 + dot(color, weights) / 8.0;
             color *= cvis;
             irradiance += color * max(dot(n, world_dir), 0.0);
@@ -274,6 +275,7 @@ fn world_lamps(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f32>,
             if (vis == 0.0) { continue; }
         }
         var color = light.rgb * cutoff * power / max(d2,0.01);
+        color *= frame.dark2.y; // ?dark lamba şiddeti (1.0 = değişmez)
         color /= 1.0 + dot(color,weights) / 8.0;
         if (receiver) { color *= vis; }
         irradiance += color * max(dot(n,world_dir),0.0);
@@ -323,6 +325,7 @@ fn world_lamps_topk(pos: vec3<f32>, n: vec3<f32>, v: vec3<f32>, diffuse: vec3<f3
         }
         let world_dir = dir * axes;
         var color = cp.rgb * cutoff * cp.w / max(d2, 0.01);
+        color *= frame.dark2.y; // ?dark lamba şiddeti (1.0 = değişmez)
         color /= 1.0 + dot(color, weights) / 8.0;
         irradiance += color * max(dot(n, world_dir), 0.0);
         flux += color;

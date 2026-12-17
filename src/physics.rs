@@ -141,6 +141,9 @@ pub struct DriveTelemetry {
     pub upright: bool,
     /// Tekerlek başına: yük, kayma açısı, kayma oranı, açısal hız, kilitli
     pub wheels: [[f32; 6]; 4],
+    /// Tekerlek başına süspansiyon yolu (m) ve gövdeye göre hub hızı (m/s, + = kasis).
+    pub suspension_travel: [f32; 4],
+    pub suspension_speed: [f32; 4],
     pub limiter_active: bool,
     /// drive-physics.js `p.car.brakeLock`: max(f[43], f[51], f[59], f[67])
     pub brake_lock: f32,
@@ -183,6 +186,8 @@ impl Default for DriveTelemetry {
             rear_axle: None,
             upright: true,
             wheels: [[0.0; 6]; 4],
+            suspension_travel: [0.0; 4],
+            suspension_speed: [0.0; 4],
             limiter_active: false,
             brake_lock: 0.0,
             lateral_acceleration: 0.0,
@@ -291,6 +296,8 @@ fn fall_guard_waits_for_streaming() {
 pub struct PhysicsWorld {
     fall: FallGuard,
     pub initialized: bool,
+    /// Bu karedeki en sert oyuncu↔trafik teması (kapanma hızı, km/h); haptics için.
+    pub traffic_impact: f32,
     compound: i32,
     config: DriveConfig,
     config_dirty: bool,
@@ -312,6 +319,7 @@ impl PhysicsWorld {
         Self {
             fall: FallGuard::default(),
             initialized: false,
+            traffic_impact: 0.0,
             compound: 0,
             config: DriveConfig::default(),
             config_dirty: false,
@@ -448,7 +456,8 @@ impl PhysicsWorld {
         self.traffic_bodies = near;
     }
 
-    pub fn apply_traffic_impacts(&self, traffic: &mut TrafficWorld, remotes: &[RemoteBody]) {
+    pub fn apply_traffic_impacts(&mut self, traffic: &mut TrafficWorld, remotes: &[RemoteBody]) {
+        self.traffic_impact = 0.0;
         if !self.initialized || !self.traffic_bodies.iter().any(|active| *active) {
             return;
         }
@@ -463,6 +472,7 @@ impl PhysicsWorld {
             position: Vec3::new(impact[1], impact[2], impact[3]),
             normal: Vec2::new(impact[4], impact[6]),
         }).collect();
+        self.traffic_impact = impacts.iter().map(|i| i.closing).fold(0.0f32, f32::max);
         drive_traffic_impacts_clear();
         let remote_pos: Vec<Vec3> = remotes.iter().map(|r| r.position).collect();
         traffic.apply_impacts(&impacts, mass, &remote_pos);
@@ -816,6 +826,8 @@ impl PhysicsWorld {
                 let n = 36 + i * 8;
                 [f[n], f[n + 1], f[n + 2], f[n + 3], if f[n + 7] > 0.0 { 1.0 } else { 0.0 }, f[n + 4]]
             }),
+            suspension_travel: if len >= 166 { std::array::from_fn(|i| f[162 + i]) } else { [0.0; 4] },
+            suspension_speed: if len >= 170 { std::array::from_fn(|i| f[166 + i]) } else { [0.0; 4] },
             limiter_active: f[69] > 0.0,
             brake_lock: f[43].max(f[51]).max(f[59]).max(f[67]),
             lateral_acceleration: (f[3] - old_side) / PHYSICS_STEP + f[5] * f[31],

@@ -94,6 +94,9 @@ impl CarSink for Engine {
     fn cabin_add_window(&mut self, positions: &[f64], indices: &[u32]) { Engine::cabin_add_window(self, positions, indices) }
     fn cabin_build(&mut self) -> bool { Engine::cabin_build(self) }
     fn set_headlight_anchors(&mut self, l: [f32; 3], r: [f32; 3]) { Engine::set_headlight_anchors(self, l[0], l[1], l[2], r[0], r[1], r[2]) }
+    fn set_gauge_anchors(&mut self, cluster: [f32; 3], evc: Option<[f32; 3]>) { self.renderer.set_gauge_anchors(cluster, evc) }
+    fn set_needle_segment(&mut self, kind: u8, a: [f32; 3], b: [f32; 3], wa: f32, wb: f32) { self.renderer.set_needle_segment(kind, a, b, wa, wb) }
+    fn set_needle_dial(&mut self, kind: u8, pivot: [f32; 3], axis: [f32; 3]) { self.renderer.set_needle_dial(kind, pivot, axis) }
     fn set_mirror_bounds(&mut self, idx: usize, min: [f32; 3], max: [f32; 3]) { Engine::set_mirror_bounds(self, idx, min[0], min[1], min[2], max[0], max[1], max[2]) }
     fn set_mirror_geometry(&mut self, idx: u32, c: [f32; 3], n: [f32; 3]) { Engine::set_mirror_geometry(self, idx, c[0], c[1], c[2], n[0], n[1], n[2]) }
     fn add_wheel_halo(&mut self, led: u32, material_id: u32, vertices: &[u8]) { Engine::add_wheel_halo(self, led, material_id, vertices) }

@@ -27,6 +27,8 @@ struct FrameUniform {
     remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
     dbg: vec4<f32>, // ÖLÇÜM (car.wgsl): düzen eşleşmesi için eklendi, bu shader okumaz
+    dark2: vec4<f32>, // ?dark: x = gece ortam dolgusu çarpanı (hemisfer/ay/IBL), y = lamba şiddeti; kapalıyken 1.0
+    dark3: vec4<f32>, // ?dark: x = kabin ortamı, y = araç dış gövde, z = harita emissive, w = kabine giren lamba (kapalıyken 1)
 };
 
 // 1x mirror traffic pipeline sets this to true: skips the 7-tap env_diffuse +
@@ -216,9 +218,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let rough = clamp(mat.emissive.w, 0.08, 1.0);
     let f0 = 0.04;
     let ndotv_c = clamp(dot(n, v), 0.0, 1.0);
-    var lit = albedo * world_irradiance(n);
+    var lit = albedo * world_irradiance(n) * frame.dark2.x;
     if (!TRAFFIC_CHEAP) {
-        lit += albedo * (env_diffuse(n) * 0.55);
+        lit += albedo * (env_diffuse(n) * 0.55) * frame.dark2.x;
     }
     let fres = f0 + (max(1.0 - rough, f0) - f0) * pow(1.0 - ndotv_c, 5.0);
     if (!TRAFFIC_CHEAP) {
@@ -263,11 +265,14 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let night = frame.sun_dir.w < 0.55;
     if (mat.flags.z > 0.5) {
         if (in.color_brake.w > 0.5) { em += vec3<f32>(10.0, 0.176, 0.086); }
+        // Fren lens parçası gece frende değilken de kuyruk lambası olarak yanar (yoksa araç arkası lambasız görünür).
+        else if (night && mat.flags.w > 0.5) { em += vec3<f32>(5.0, 0.088, 0.043); } // flags.w=1: kuyruk+stop; 0: yalnız fren (üçüncü stop)
     } else if (night && mat.flags.w > 1.5) {
         em += vec3<f32>(1.3, 1.1543, 0.9304);
     } else if (night && mat.flags.w > 0.5) {
         em += vec3<f32>(5.0, 0.088, 0.043);
     }
+    lit *= pow(max(frame.dark3.y, 0.01), 0.6); // ?dark: trafik gövdesi gece kısma (gündüz/kapalı = 1)
     lit += em;
 
     let depth = 1.0 / in.clip_pos.w;

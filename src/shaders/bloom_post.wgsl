@@ -22,6 +22,9 @@ struct PostUniform {
     sslr_origin: vec4<f32>,    // xy = RainPuddles pencere orijini
     haze_world: mat4x4<f32>,   // rain-haze.js nativeWorld
     haze: vec4<f32>,           // x yoğunluk, y mesafe katsayısı, zw = 40% hedef boyutu
+    dark_post: vec4<f32>,      // ?dark: x = gece ağırlığı (0 = kapalı/gündüz)
+    needle_seg: array<vec4<f32>, 4>, // ?dark ibre: uv a.xy, b.xy
+    needle_w: array<vec4<f32>, 4>,   // x/y yarı genişlik (yükseklik birimi), z derinlik (m), w geçerli
 };
 
 struct ExposureState {
@@ -695,9 +698,16 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     if (post.p[7].z > 0.5) {
         let bloom = select(vec3<f32>(0.0), vec3<f32>(1.0), post.p[7].x > 0.0001);
         var hdr_bloom = hdr;
+        // ?dark küme kapısı: dark_post = [gece, küme uv.x, uv.y, yarıçap (yükseklik birimi)]
+        let aspect = post.out_size.x / max(post.out_size.y, 1.0);
+        let dcl = length((in.uv - post.dark_post.yz) * vec2<f32>(aspect, 1.0));
+        let gate = post.dark_post.x * (1.0 - smoothstep(0.75 * post.dark_post.w, 1.1 * post.dark_post.w, dcl));
         if (post.p[7].x > 0.0001) {
-            hdr_bloom = hdr + textureSample(t_bloom, s_lin, in.uv).rgb * (bloom * post.p[7].x);
+            let bloom_tex = textureSample(t_bloom, s_lin, in.uv).rgb;
+            // Küme içinde geniş bloom kısılır (referansta rakamlar/ibre çevresi kahverengi sis yok); hale aşağıda ayrı.
+            hdr_bloom = hdr + bloom_tex * (bloom * post.p[7].x) * (1.0 - 0.8 * gate);
         }
+        // Analitik ibre halesi artık main-pass içinde donanım MSAA derinlik testiyle çiziliyor (4x MSAA depth store yok).
         return vec4<f32>(pp_filter(hdr_bloom, in.uv), 1.0);
     }
     var bloom = vec3<f32>(0.0);

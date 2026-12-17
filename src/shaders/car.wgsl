@@ -34,6 +34,8 @@ struct FrameUniform {
     remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
     dbg: vec4<f32>, // ÖLÇÜM: x = draw_mask (f32, tam sayı), yzw = 0 (mask=0 iken davranış birebir aynı)
+    dark2: vec4<f32>, // ?dark: x = gece ortam dolgusu çarpanı, y = lamba şiddeti (kapalıyken 1), z = LCD rakam çarpanı, w = panel/düğme/ibre çarpanı (>0 = ?dark açık, 0 = kapalı)
+    dark3: vec4<f32>, // ?dark: x = kabin ortamı, y = araç dış gövde, z = harita emissive, w = kabine giren lamba (kapalıyken 1)
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
@@ -78,6 +80,7 @@ struct CabinUniform {
     params: vec4<f32>,
     planes: array<vec4<f32>, 18>,
     rects: array<vec4<f32>, 6>,
+    fill: array<vec4<f32>, 17>, // ?dark: ibre kümesi / EVC konumu (w=1 geçerli), fill[2].x = şiddet, [3] kadran merkezi (w=1), [4] kadran normali
 };
 @group(0) @binding(9) var<uniform> cabin: CabinUniform;
 @group(0) @binding(10) var t_cabin_mask: texture_2d_array<f32>;
@@ -100,9 +103,27 @@ fn cabin_irradiance(n: vec3<f32>, pos: vec3<f32>, ibl: vec3<f32>, ao: f32) -> ve
         let l = frame.sun_dir.xyz;
         direct += frame.sun_rgb.rgb * max(dot(n, l), 0.0) * grid_directional(1u, pos);
     }
-    return (hemi + ibl) * ao + direct / 3.14159265;
+    // ?dark gösterge dolgu ışığı: kümeden/EVC'den kısa menzilli, döngüsüz, yumuşak (sarma difüz). Gece ağırlıklı; şiddet 0 iken yok.
+    var fill = vec3<f32>(0.0);
+    let fk = cabin.fill[2].x;
+    if (fk > 0.0) {
+        let night = clamp(1.0 - frame.sun_dir.w, 0.0, 1.0);
+        let d0 = cabin.fill[0].xyz - pos;
+        let r0 = dot(d0, d0);
+        // (eski geniş kırmızı dolgu kapatıldı: tüm torpidoyu kahverengi-kırmızı yıkıyordu; yalnız aşağıdaki dar kenar ışığı kalır)
+        let d1 = cabin.fill[1].xyz - pos;
+        let r1 = dot(d1, d1);
+        fill += vec3<f32>(0.55, 0.75, 1.0) * 0.5 * (max(dot(n, d1 * inverseSqrt(r1 + 1.0e-6)) + 0.35, 0.0) / 1.35) / (r1 + 0.05) * cabin.fill[1].w;
+        fill *= fk * 0.02 * night * ao;
+    }
+    // ?dark: kabin ortamı mutlak çarpan (dark3.x); dünya ortamından bağımsız.
+    return ((hemi + ibl) * ao + direct / 3.14159265) * frame.dark3.x + fill;
 }
 
+const DIAL_L: f32 = 0.6; // gece kadran disklerinin ortalama parlaklığı (Emre 2026-12-17: kırmızı sızma dört kez kısıldı, 7.0 → 3.5 → 2.0 → 1.0 → 0.6)
+const NEEDLE_L: f32 = 0.05;
+const DIAL_SPEC_K: f32 = 0.28;
+const DIAL_SPEC_EXP: f32 = 24.0; // ?dark ibre sızma ışığı (ölçümle ayarlanır)
 @group(1) @binding(0) var<uniform> mat: CarMaterialUniform;
 @group(1) @binding(1) var t_diffuse: texture_2d<f32>;
 @group(1) @binding(2) var s_diffuse: sampler;
@@ -304,7 +325,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         }
         let alpha = coverage / 16.0;
         if (alpha < mat.pbr.y) { discard; }
-        return vec4<f32>(color / coverage * mat.emissive.rgb, alpha);
+        return vec4<f32>(color / coverage * mat.emissive.rgb, alpha); // LCD rakamları: canlıdaki renk (Emre 2026-12-17)
     }
 
     let alpha = tex.a * mat.base_color.a;
@@ -325,7 +346,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
             return vec4<f32>(pcol * 0.85, 1.0);
         }
     } else if (!LIT_SURFACE && mat.flags.w > 1.5) {
-        return vec4<f32>(tex.rgb * mat.emissive.rgb, alpha);
+        var pc = tex.rgb * mat.emissive.rgb;
+        // Gece panel çarpanı (dark2.w); LCD/vites mavi zemini canlıdaki renk ve parlaklıkta kalır (Emre 2026-12-17).
+        if (frame.dark2.w > 0.0 && !(pc.b > 2.5 * max(pc.r, pc.g))) { pc *= frame.dark2.w; }
+        return vec4<f32>(pc, alpha);
     }
     // Exhaust backfire flames (lamp_kind == 15): 0 cost when not firing.
     // exhaust-flames.js update(): zarf + boy ölçeği CPU'da (flame_anim),
@@ -516,10 +540,12 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     var amb = vec3<f32>(0.0);
     if ((dbg & 1048576u) == 0u) {
         ibl = env_diffuse(n) * 0.55;
-        amb = ibl + world_irradiance(n);
+        amb = (ibl + world_irradiance(n)) * frame.dark2.x;
         if (rx) { amb = cabin_irradiance(n, cabin_pos, ibl, cabin_ao); }
     }
-    var lit = albedo * (1.0 - metal) * amb + indirect_specular;
+    // ?dark: araç DIŞ gövdesi gece ek kısma (dark3.y); kabin alıcısı değişmez.
+    let ext_k = select(frame.dark3.y, 1.0, rx);
+    var lit = (albedo * (1.0 - metal) * amb + indirect_specular) * ext_k;
     // KHR_materials_clearcoat: ikinci, pürüzsüz yansıma katmanı (F0 0.04, kabinde kısık)
     // ÖLÇÜM 131072: clearcoat bloğunu atla (katkı yok). ?opt=4 (no_cc): aynı blok atlanır.
     if (has_surface && mat.glass_optics.y > 0.001 && (dbg & 131072u) == 0u && (opt & 4u) == 0u) {
@@ -530,7 +556,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         let cc_brdf = dot(vec2<f32>(0.04, 1.0), vec2<f32>(-1.04, 1.04) * cc_a004 + cc_dfg.zw);
         let cc_ao = cabin_ao;
         let coat = mat.glass_optics.y;
-        lit = lit * (1.0 - coat * cc_f) + coat * env_spec(n, v, cc_rough) * 0.55 * cc_ao * cc_brdf;
+        lit = lit * (1.0 - coat * cc_f) + coat * env_spec(n, v, cc_rough) * 0.55 * cc_ao * cc_brdf * ext_k;
     }
 
     // Camda lamba döngüsü yok: yansıma + tint baskın, difüz lamba katkısı
@@ -541,9 +567,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
         let lamp_spec = select(1.0, 0.0, is_interior && rough > 0.65);
         // Yerel araç dış gövdesi: CPU'dan gelen en güçlü K lamba (hücre yürüyüşü yok). 2097152 = eski yol (kıyas).
         if (!rx && xform.paint.w <= 0.5 && cabin_grid[0].x > 0.5 && (dbg & 2097152u) == 0u) {
-            lit += world_lamps_topk(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, lamp_spec);
+            lit += world_lamps_topk(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, lamp_spec) * ext_k;
         } else {
-            lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, lamp_spec, rx, cabin_pos);
+            lit += world_lamps(in.world_pos, n, v, albedo * (1.0 - metal), f0, f90, rough, lamp_spec, rx, cabin_pos) * select(1.0, frame.dark3.w, rx || is_interior);
         }
     }
     // Yerel aracın kendi farları: arkadaşının R35'ini ve dış gövdesini aydınlatır.
@@ -572,6 +598,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
             k = select(frame.car_lamps[lamp - 1u], xform.lamps[lamp - 1u], xform.paint.w > 0.5);
         } else if (lamp <= 8u) {
             k = select(frame.car_lamps2[lamp - 5u], xform.lamps2[lamp - 5u], xform.paint.w > 0.5);
+            // ?dark: gösterge kümesi aydınlatması (lamp 8) gece far durumundan bağımsız hep yanar (dark2.w > 0 = ?dark açık).
+            if (lamp == 8u && frame.dark2.w > 0.0) { k = max(k, 10.0 * clamp(1.0 - frame.sun_dir.w, 0.0, 1.0)); }
         } else if (lamp >= 20u && lamp <= 23u) {
             // car-model.js brakeDiscs: emissiveIntensity = glow / R35_BRAKE_GLOW_MAX[0]
             k = frame.car_discs[lamp - 20u];
@@ -580,9 +608,97 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
             let thr = array<f32, 5>(2900.0, 4500.0, 5500.0, 6500.0, 7000.0);
             k = select(0.0, 1.0, frame.car_lamps3.y > 0.5 && frame.car_lamps3.x >= thr[lamp - 9u]);
         }
-        lit += mask * mat.emissive.rgb * k;
+        var gem = mask * mat.emissive.rgb * k;
+        // Gece panel çarpanı (dark2.w) lamp 8'e; LCD/vites mavi zemini canlıdaki renk ve parlaklıkta kalır (Emre 2026-12-17).
+        if (lamp == 8u && frame.dark2.w > 0.0 && !(gem.b > 2.5 * max(gem.r, gem.g))) { gem *= frame.dark2.w; }
+        // ?dark: kırmızı ibreler referanstaki gibi parlar (doygun parlak kırmızı + bloom'a yakıt).
+        let dk_night = clamp(1.0 - frame.sun_dir.w, 0.0, 1.0);
+        if (lamp == 8u && frame.dark2.w > 0.0 && dk_night > 0.001 && mat.emissive.r > 1.001 && gem.r > 2.0 * gem.g) { // yalnız ibre mesh'leri (loader emissive*1.002)
+            gem = gem.r * vec3<f32>(5.0, 0.11, 0.045) * dk_night;
+        }
+        lit += gem;
     } else {
         lit += tex.rgb * mat.emissive.rgb;
+    }
+    // (?dark küme silüet kenar ışığı kaldırıldı: Emre'nin ekranında kalın bordo bant gibi duruyordu.)
+    // ?dark: kadran arka aydınlatmasının küme kapağı içine sızması. Her kadran, gerçek yarıçaplı, sürücüye bakan yaygın
+    // bir ışık diski: E ≈ L·R²·cosθe·cosθr/(d²+R²) (disk biçim faktörü yaklaşımı; yakında sınırlı, uzakta 1/d²).
+    // Böylece yalnız kadranları gören yüzeyler ışık alır: kapak ağzının alt kenarı, kadran çevresi halkaları/konileri;
+    // kadran düzlemindeki arka panel (cosθe≈0), arkadaki ve kapak dışındaki yüzeyler (direksiyon, düğmeler) almaz.
+    if (frame.dark2.w > 0.0 && frame.sun_dir.w < 0.5 && (is_interior || rx) && !glass && cabin.fill[3].w > 0.5 && cabin.fill[2].x > 0.0) {
+        let cp = (cabin.world_to_cabin * vec4<f32>(in.world_pos, 1.0)).xyz;
+        // Kaba kutu: kabinin geri kalanı döngülere girmesin (performans).
+        if (all(abs(cp - cabin.fill[3].xyz - vec3<f32>(-0.03, 0.02, 0.055)) < vec3<f32>(0.17, 0.12, 0.095))) {
+        let nc = normalize((cabin.world_to_cabin * vec4<f32>(n, 0.0)).xyz);
+        let dax = cabin.fill[4].xyz;
+        // Disk örnekleme: merkez + 0.65R'de 6 nokta (krom çerçevenin iç eğimi yakın kenardan ışık alsın). Küçük kadranların
+        // görsel merkezi pivotun ~9.5 mm, hız kadranınki ~3.3 mm solunda (GLB ölçümü).
+        let du = normalize(cross(dax, vec3<f32>(0.0, 1.0, 0.0)));
+        let dv = cross(dax, du);
+        var ff = 0.0;
+        var fs = 0.0; // parlak yansıma (krom çerçeve yayları: referansta kadran çevresinde yalnız yanlarda parlayan yaylar)
+        let vc = normalize((cabin.world_to_cabin * vec4<f32>(v, 0.0)).xyz);
+        for (var k = 0; k < 4; k++) {
+            let dk = cabin.fill[5 + k];
+            if (dk.w <= 0.0) { continue; }
+            // Işıyan yüz pivotun ~7 mm gerisinde; yüz yarıçapı büyüklerde ~ibre ucu, küçüklerde 18 mm (GLB ölçümü).
+            let shift = select(select(0.0, 0.0033, k == 1), 0.0095, k >= 2);
+            let c0 = dk.xyz + vec3<f32>(-shift, 0.0, 0.0) - dax * 0.007;
+            let rr = dk.w * select(0.9, 0.73, k >= 2);
+            let r2 = rr * rr;
+            for (var i = 0; i < 7; i++) {
+                var q = c0;
+                if (i > 0) {
+                    let a = f32(i - 1) * 1.0471976;
+                    q = c0 + (du * cos(a) + dv * sin(a)) * (0.65 * rr);
+                }
+                let dl = q - cp;
+                let d2 = dot(dl, dl);
+                let ld = dl * inverseSqrt(d2 + 1.0e-8);
+                // Krom çerçeveler (5-13 mm çıkıntı) kadran düzlemine yatık açılı ışığı keser: yan duvarlara sızma ince kalır.
+                let ce = smoothstep(0.2, 0.6, dot(dax, -ld)) * dot(dax, -ld);
+                let cr = max(dot(nc, ld), 0.0);
+                let g = ce * cr * (r2 / 7.0) / (d2 + 0.09 * r2);
+                ff += g;
+                fs += g * pow(max(dot(nc, normalize(ld + vc)), 0.0), DIAL_SPEC_EXP);
+            }
+        }
+        // İbreler (kırmızı, parlak): her ibre 4 noktasal ışık; yumuşatma 1 cm. Kırmızı sızmaların asıl kaynağı.
+        var fn_ = 0.0;
+        for (var k = 0; k < 4; k++) {
+            let na = cabin.fill[9 + 2 * k];
+            if (na.w < 0.5) { continue; }
+            let nb = cabin.fill[10 + 2 * k].xyz;
+            let len = length(nb - na.xyz);
+            for (var i = 0; i < 4; i++) {
+                let q = mix(na.xyz, nb, (f32(i) + 0.5) * 0.25);
+                let dl = q - cp;
+                let d2 = dot(dl, dl);
+                let ld = dl * inverseSqrt(d2 + 1.0e-8);
+                let ce = clamp(dot(dax, -ld) + 0.25, 0.0, 1.0);
+                let cr = max(dot(nc, ld), 0.0);
+                fn_ += ce * cr * len * 0.25 / (d2 + 1.0e-4);
+            }
+        }
+        // Kapak hacmi (GLB ölçümü, kadran merkezine göre kabin uzayı): x[-0.176,+0.116], y[-0.075,+0.115], z[-0.03,+0.125];
+        // direksiyon z>=+0.152 dışarıda kalır. Kadran düzleminin arkası almaz.
+        let rc = cp - cabin.fill[3].xyz;
+        let dz = dot(rc, dax);
+        let hood = smoothstep(-0.018, -0.012, dz)
+            * smoothstep(-0.19, -0.172, rc.x) * (1.0 - smoothstep(0.112, 0.13, rc.x))
+            * smoothstep(-0.09, -0.07, rc.y) * (1.0 - smoothstep(0.112, 0.125, rc.y))
+            * (1.0 - smoothstep(0.125, 0.145, rc.z));
+        // Kapağın dış ön yüzü (sürücüye bakan, ağız düzleminin önünde) kadranları göremez.
+        let outer = smoothstep(0.08, 0.10, rc.z) * smoothstep(0.3, 0.6, dot(nc, dax));
+        let dn = clamp(1.0 - frame.sun_dir.w, 0.0, 1.0) * (1.0 - outer);
+        let e_dial = (vec3<f32>(1.0, 0.16, 0.28) * DIAL_L * ff + vec3<f32>(1.0, 0.06, 0.04) * NEEDLE_L * fn_) * cabin.fill[2].x * hood * dn;
+        // Albedo 0.08'de kırpılır (açık renkli küçük parçalar sıcak leke yapmasın); krom çerçeveler (metal) de pürüzlü
+        // yansımayla aynı düzeyde alır (referansta kadran çevresi krom yaylar kırmızı parlıyor).
+        lit += min(albedo, vec3<f32>(0.08)) * e_dial * (1.0 - 0.5 * smoothstep(0.5, 0.85, abs(nc.x))); // yan duvarlar: referansta ince, sönük şerit
+        // Yan duvarlar (normali yanal) yalnız dağınık alır; yansıma ağız altı ve çerçevelerde.
+        let ks = DIAL_SPEC_K * (0.04 + 0.5 * metal) * (1.0 - smoothstep(0.5, 0.85, abs(nc.x)));
+        lit += vec3<f32>(1.0, 0.16, 0.28) * (DIAL_L * ks * fs * cabin.fill[2].x) * hood * dn;
+        }
     }
     return vec4<f32>(lit, opacity);
 }

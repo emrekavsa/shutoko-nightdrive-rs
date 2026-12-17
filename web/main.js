@@ -18,6 +18,7 @@ import { Color as MColor } from "./math-lite.js";
 import { createWorldEnvironment, syncCamera } from "./world-env.js";
 import { CSP_WEATHER_OPTIONS, makeNebulaTexture, normalizeWeatherName, PURE_WEATHER_OPTIONS, WEATHER_PRESETS } from "./vendor/src/environment.js";
 import { roomSpots } from "./room-spawn.js";
+import { Haptics } from "./haptics.js";
 import { MultiplayerClient, sanitizePlayerName, sanitizeRoomCode } from "./multiplayer.js";
 
 // scene.js: Pure yıldız haritası + prosedürel nebula, ham RGBA (flipY=false) olarak Rust gökyüzüne verilir.
@@ -200,6 +201,20 @@ async function main() {
       }
       engine.set_opt_mask(mask);
       console.info("[opt]", optStr, "mask=" + mask);
+    }
+  }
+  // Gece görünümü (varsayılan, canlı dahil): gösterge kümesi (kırmızı ibre, beyaz LCD, lacivert zemin, kadran sızması)
+  // + gece karartması = 16 Aralık deneyinin algısal yarısı (her çarpanın karekökü); yalnız ışık, doku değişmez; gündüz etkisiz.
+  // Yalnız yerelde ?dark=a,b,... ile ayar (sırayla: dolgu,rakam,panel,ortam,gökyüzü,kabin,pozlama,gama,lamba,gövde,ampul,kabin-lamba).
+  {
+    const darkStr = isLocalHost ? (new URLSearchParams(location.search).get("dark") || "") : "";
+    if (typeof engine.set_dark === "function") {
+      const n = darkStr.split(",").map(Number);
+      const def = [1.0, 1.5, 0.35, 0.28, 0.6, 0.17, 0.89, 0.92, 0.87, 0.45, 1.87, 0.25];
+      const a = def.map((d, i) => (darkStr.includes(",") && Number.isFinite(n[i]) ? n[i] : d));
+      engine.set_dark(true, a[0], new Float32Array(a.slice(1)));
+      if (import.meta.env.DEV) window.__darkDefaults = def;
+      if (isLocalHost) console.info("[dark] dolgu,rakam,panel,ortam,gökyüzü,kabin,pozlama,gama,lamba,gövde,ampul,kabin-lamba =", a.join(","));
     }
   }
   const scriptNeck = new URLSearchParams(location.search).get("neck") === "script";
@@ -843,6 +858,19 @@ async function main() {
   const fpsSelect = $("fps-limit");
   fpsSelect.value = String(fpsLimit);
   fpsSelect.addEventListener("change", () => { fpsLimit = Number(fpsSelect.value); set_frame_limit(fpsLimit); saveGeneral({ fps: fpsLimit }); });
+  const hapticsEnabledInput = $("haptics-enabled");
+  const hapticsStrengthInput = $("haptics-strength");
+  const storedGeneral = general();
+  if (hapticsEnabledInput) hapticsEnabledInput.checked = storedGeneral.haptics !== false;
+  if (hapticsStrengthInput) hapticsStrengthInput.value = String(Number.isFinite(storedGeneral.hapticsStrength) ? Math.max(0, Math.min(100, storedGeneral.hapticsStrength)) : 70);
+  hapticsEnabledInput?.addEventListener("change", (e) => saveGeneral({ haptics: e.target.checked }));
+  hapticsStrengthInput?.addEventListener("input", (e) => saveGeneral({ hapticsStrength: +e.target.value }));
+  const haptics = new Haptics({
+    engine,
+    getEnabled: () => hapticsEnabledInput ? hapticsEnabledInput.checked : true,
+    getStrength: () => (Number(hapticsStrengthInput?.value ?? 70) || 0) / 100,
+  });
+  if (import.meta.env.DEV) window.__haptics = haptics;
   if (loadingEl) loadingEl.hidden = true;
   document.body.dataset.mode = "menu";
   $("hud").hidden = true;
@@ -1859,6 +1887,8 @@ async function main() {
       wheel.locked = frameData[base + 4] > 0.5;
       wheel.ndSlip = frameData[base + 5];
     }
+    // Gamepad titreşimi: yalnız çarpışma + kasis/bordür (motor/kayma/vites yok). Ses bloğundan önce okur.
+    haptics.update(dtSec, { active: driving && !!padDrive && !startingSpawn });
     // Çok oyunculu: konum yayınla + uzak oyuncuları Rust'a ver (multiplayer.js uyarlanabilir 85–165 ms enterpolasyon).
     // tPost.pos = frameData[0..3) (read_frame konumu), heading/speed/brake üstte telemetriden gelir.
     let remotePlayers;

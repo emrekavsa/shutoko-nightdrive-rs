@@ -60,6 +60,9 @@ struct PostUniform {
     sslr_origin: [f32; 4], // RainPuddles pencere orijini xz
     haze_world: [[f32; 4]; 4],
     haze: [f32; 4],
+    dark_post: [f32; 4], // ?dark: x = gece ağırlığı (kırmızı halation), 0 = kapalı
+    needle_seg: [[f32; 4]; 4], // ?dark ibre halesi: ekran uv'sinde a.xy, b.xy
+    needle_w: [[f32; 4]; 4],   // x = a yarı genişlik, y = b yarı genişlik (yükseklik birimi), z = görüş derinliği (m), w = geçerli
 }
 
 #[repr(C)]
@@ -209,7 +212,10 @@ struct FrameUniform {
     remote_hl_pos: [f32; 4], // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: [f32; 4], // xyz = forward unit vec, w = half-width e.g. 0.6
     dbg: [f32; 4], // ÖLÇÜM: x = draw_mask sayısı (f32, <2^24 tam; car.wgsl u32() ile okur), y = opt_mask (?opt= deney bayrakları), zw = 0
+    dark2: [f32; 4], // ?dark: x = gece ortam dolgusu, y = lamba şiddeti, z = LCD rakam, w = panel/düğme/ibre (>0 = ?dark açık)
+    dark3: [f32; 4], // ?dark: x = kabin ortamı, y = araç dış gövde, z = harita emissive, w = kabine giren lamba
 }
+
 
 /// Pure SkyCloudV2 (referans src/webgpu/pure-clouds-v2.js): örnekli quad bulutları.
 struct CloudsV2 {
@@ -301,6 +307,7 @@ struct CabinUniform {
     params: [f32; 4], // x = cam sayısı (0 = kabin aydınlatması yok)
     planes: [[f32; 4]; 18],
     rects: [[f32; 4]; 6], // pencere maskesinde tam 1.0 olan uv dikdörtgeni (umin, vmin, umax, vmax)
+    fill: [[f32; 4]; 17], // [9+2k] ibre k kabin uzayı kök ucu (w=1 geçerli), [10+2k] uç; kare başı yazılır; ?dark: [0] küme xyz, [1] EVC xyz (w=1 geçerli), [2].x = dolgu şiddeti (0 = kapalı), [3] kadran düzlemi merkezi (w=1), [4] kadran normali (sürücüye, w = yanal yarı genişlik), [5..8] kadran i pivotu xyz + yarıçap w (0 = yok)
 }
 
 #[repr(C)]
@@ -578,6 +585,15 @@ pub struct Renderer {
     /// taşınır (`opt_mask as f32`, <2^24 tam). `0` iken varsayılan davranış
     /// birebir korunur; bilinen bitler `web/main.js` yorumunda belgelenir.
     opt_mask: u32,
+    /// `?dark=` (yerel deney): gece gösterge kümesi görünümü; dünya/kabin ışığına dokunmaz.
+    dark_on: bool,
+    dark: [f32; 11], // LCD rakam, panel, ortam, gökyüzü, kabin, pozlama, gama, lamba, gövde, emissive, kabin-lamba
+    gauge_fill_pos: [[f32; 4]; 2],
+    needle_cabin: [[f32; 4]; 8], // ?dark kadran sızma ışığı: ibre uçları kabin uzayında (kare başı)
+    needle_seg_model: [[f32; 8]; 4], // ?dark: ibre uçları (model) a.xyz b.xyz wa wb; wb<=0 geçersiz
+    dial_pivots: [[f32; 4]; 4], // ibre pivotları (model, w=1 geçerli)
+    dial_axes: [[f32; 3]; 4],
+    gauge_fill_k: f32,
     pub traffic_stats: (u64, u32),
     /// INDIRECT_FIRST_INSTANCE destekliyse trafik draw'ları önceden kaydedilmiş paketlerle çalışır.
     traffic_indirect: bool,
@@ -887,6 +903,7 @@ pub struct Renderer {
     // direksiyon LED halo'ları (webgpu/wheel-lights.js): (led, malzeme, vertex buffer, vertex sayısı)
     halo_meshes: Vec<(usize, u32, wgpu::Buffer, u32)>,
     halo_pipeline: wgpu::RenderPipeline,
+    needle_halo_pipeline: wgpu::RenderPipeline,
     clouds_v2: CloudsV2,
     halo_depth_bg: wgpu::BindGroup,
     display_sampler: wgpu::Sampler,
@@ -1313,7 +1330,7 @@ impl Renderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 9,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
@@ -1462,6 +1479,8 @@ impl Renderer {
                 remote_hl_pos: [0.0; 4],
                 remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
                 dbg: [0.0; 4],
+                dark2: [1.0, 1.0, 1.0, 0.0],
+                dark3: [1.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -2614,6 +2633,7 @@ impl Renderer {
                 params: [0.0; 4],
                 planes: [[0.0; 4]; 18],
             rects: [[1.0, 1.0, 0.0, 0.0]; 6],
+                fill: [[0.0; 4]; 17],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -3140,6 +3160,53 @@ impl Renderer {
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let needle_halo_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("needle_halo.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/needle_halo.wgsl").into()),
+        });
+        let needle_halo_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("needle-halo-pl"),
+            bind_group_layouts: &[&frame_bgl, &car_xform_bgl],
+            push_constant_ranges: &[],
+        });
+        let needle_halo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("needle-halo"),
+            layout: Some(&needle_halo_pl),
+            vertex: wgpu::VertexState {
+                module: &needle_halo_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &needle_halo_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: MSAA_SAMPLES, ..Default::default() },
             multiview: None,
             cache: None,
         });
@@ -3758,6 +3825,8 @@ impl Renderer {
                 remote_hl_pos: [0.0; 4],
                 remote_hl_dir: [0.0, 0.0, -1.0, 0.6],
                 dbg: [0.0; 4],
+                dark2: [1.0, 1.0, 1.0, 0.0],
+                dark3: [1.0; 4],
                 }),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
@@ -4019,6 +4088,9 @@ impl Renderer {
                 sslr_origin: [0.0; 4],
                 haze_world: Mat4::IDENTITY.to_cols_array_2d(),
                 haze: [0.0; 4],
+                dark_post: [0.0; 4],
+                needle_seg: [[0.0; 4]; 4],
+                needle_w: [[0.0; 4]; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -4524,6 +4596,14 @@ impl Renderer {
             prof,
             draw_mask: 0,
             opt_mask: 63,
+            dark_on: false,
+            dark: [1.0; 11],
+            gauge_fill_pos: [[0.0; 4]; 2],
+            needle_cabin: [[0.0; 4]; 8],
+            needle_seg_model: [[0.0; 8]; 4],
+            dial_pivots: [[0.0; 4]; 4],
+            dial_axes: [[0.0; 3]; 4],
+            gauge_fill_k: 0.0,
             traffic_stats: (0, 0),
             traffic_indirect: has_indirect_first,
             traffic_args_buf,
@@ -4761,6 +4841,7 @@ impl Renderer {
             display_tex_ids: HashSet::new(),
             halo_meshes: Vec::new(),
             halo_pipeline,
+            needle_halo_pipeline,
             clouds_v2,
             halo_depth_bg,
             display_sampler,
@@ -5085,6 +5166,21 @@ impl Renderer {
     pub fn set_draw_mask(&mut self, mask: u32) { self.draw_mask = mask; }
     /// Deneysel seçenek maskesi (`?opt=`): yalnız `FrameUniform.dbg.y`'yi
     /// sürer; `0` iken render davranışı değişmez.
+    /// `?dark` gece gösterge kümesi: fill = kadran sızma ışığı şiddeti, gauge = LCD rakam çarpanı,
+    /// panel = panel/düğme/ibre emissive çarpanı. Gece ağırlıklı (`1 - daylight`); dünya/kabin ışığı değişmez.
+    /// `?dark` gece çarpanları (yalnız ışık, doku/albedo değişmez; gece ağırlıklı, gündüz 1):
+    /// k = [rakam, panel, ortam, gökyüzü, kabin, pozlama, gama, lamba, gövde, emissive, kabin-lamba].
+    pub fn set_dark(&mut self, on: bool, fill: f32, k: &[f32]) {
+        self.gauge_fill_k = if on { fill.max(0.0) } else { 0.0 };
+        self.write_cabin_fill();
+        self.dark_on = on;
+        let lim = [(0.5, 6.0), (0.05, 3.0), (0.02, 1.0), (0.05, 1.0), (0.0, 1.0), (0.1, 1.0), (0.5, 1.0), (0.05, 1.0), (0.05, 1.0), (0.5, 12.0), (0.0, 1.0)];
+        for i in 0..11 {
+            let v = k.get(i).copied().unwrap_or(1.0);
+            self.dark[i] = if v.is_finite() { v.clamp(lim[i].0, lim[i].1) } else { 1.0 };
+        }
+    }
+
     pub fn set_opt_mask(&mut self, mask: u32) {
         if (self.opt_mask & (8 | 32)) != (mask & (8 | 32)) {
             // `fast` baytı kokpit statik paket sırasını, `cull` (32) kokpit
@@ -5811,6 +5907,9 @@ impl Renderer {
                 sslr_origin: [0.0; 4],
                 haze_world: Mat4::IDENTITY.to_cols_array_2d(),
                 haze: [0.0; 4],
+                dark_post: [0.0; 4],
+                needle_seg: [[0.0; 4]; 4],
+                needle_w: [[0.0; 4]; 4],
             }),
         );
     }
@@ -6277,6 +6376,7 @@ impl Renderer {
             params: [0.0; 4],
             planes: [[0.0; 4]; 18],
             rects: [[1.0, 1.0, 0.0, 0.0]; 6],
+            fill: self.cabin_fill(),
         };
         if let Some(c) = c {
             u.amb_min = [c.amb_min[0], c.amb_min[1], c.amb_min[2], 0.0];
@@ -6302,6 +6402,69 @@ impl Renderer {
             );
         }
         self.queue.write_buffer(&self.cabin_buf, 0, bytemuck::bytes_of(&u));
+    }
+
+    fn cabin_fill(&self) -> [[f32; 4]; 17] {
+        // Kadran düzlemi: 4 ibre pivotunun ortalaması; normal = devir ibresinin dönme ekseni, sürücüye (+z) çevrili.
+        let mut c = [0.0f32; 3];
+        let mut nvalid = 0.0f32;
+        for p in &self.dial_pivots { if p[3] > 0.5 { for a in 0..3 { c[a] += p[a]; } nvalid += 1.0; } }
+        let mut dial_c = [0.0f32; 4];
+        let mut dial_n = [0.0f32; 4];
+        let ax = self.dial_pivots.iter().position(|p| p[3] > 0.5).map(|i| self.dial_axes[i]);
+        if let (true, Some(ax)) = (nvalid > 0.0, ax) {
+            dial_c = [c[0] / nvalid, c[1] / nvalid, c[2] / nvalid, 1.0];
+            let l = (ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]).sqrt().max(1e-6);
+            let sg = if ax[2] >= 0.0 { 1.0 } else { -1.0 };
+            dial_n = [ax[0] / l * sg, ax[1] / l * sg, ax[2] / l * sg, 0.0];
+            // w: kadranların yanal yarı genişliği (pivotların merkezden en uzak x'i), visor ışığının yana sönmesi için.
+            dial_n[3] = self.dial_pivots.iter().filter(|p| p[3] > 0.5).map(|p| (p[0] - dial_c[0]).abs()).fold(0.0f32, f32::max);
+        }
+        // Her kadran: pivot + yarıçap (ibre ucunun pivottan uzaklığı x1.12; ibre bilinmiyorsa 0 = ışık yok).
+        let mut discs = [[0.0f32; 4]; 4];
+        for k in 0..4 {
+            let p = self.dial_pivots[k];
+            let n = self.needle_seg_model[k];
+            if p[3] > 0.5 && n[7] > 0.0 {
+                let la = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                let lb = (n[3] * n[3] + n[4] * n[4] + n[5] * n[5]).sqrt();
+                discs[k] = [p[0], p[1], p[2], la.max(lb) * 1.12];
+            }
+        }
+        let mut f = [[0.0f32; 4]; 17];
+        let aspect = self.config.width as f32 / (self.config.height.max(1) as f32);
+        f[..9].copy_from_slice(&[self.gauge_fill_pos[0], self.gauge_fill_pos[1], [self.gauge_fill_k, aspect, 0.0, 0.0], dial_c, dial_n, discs[0], discs[1], discs[2], discs[3]]);
+        f[9..].copy_from_slice(&self.needle_cabin);
+        f
+    }
+
+    fn write_cabin_fill(&self) {
+        let off = std::mem::offset_of!(CabinUniform, fill) as u64;
+        self.queue.write_buffer(&self.cabin_buf, off, bytemuck::bytes_of(&self.cabin_fill()));
+    }
+
+    /// Kadran düzlemi ışığı için ibre pivotu ve dönme ekseni (model uzayı).
+    pub fn set_needle_dial(&mut self, kind: u8, pivot: [f32; 3], axis: [f32; 3]) {
+        if (kind as usize) < 4 {
+            self.dial_pivots[kind as usize] = [pivot[0], pivot[1], pivot[2], 1.0];
+            self.dial_axes[kind as usize] = axis;
+            self.write_cabin_fill();
+        }
+    }
+
+    /// ?dark ibre halesi için ibre mesh'inin model uzayı uçları ve yarı genişlikleri.
+    pub fn set_needle_segment(&mut self, kind: u8, a: [f32; 3], b: [f32; 3], wa: f32, wb: f32) {
+        if (kind as usize) < 4 {
+            self.needle_seg_model[kind as usize] = [a[0], a[1], a[2], b[0], b[1], b[2], wa, wb.max(1e-5)];
+            self.write_cabin_fill();
+        }
+    }
+
+    /// Gösterge kümesi/EVC konumu (model uzayı) -> kabin dolgu ışığı (yalnız ?dark ile şiddet > 0).
+    pub fn set_gauge_anchors(&mut self, cluster: [f32; 3], evc: Option<[f32; 3]>) {
+        self.gauge_fill_pos[0] = [cluster[0], cluster[1], cluster[2], 1.0];
+        self.gauge_fill_pos[1] = evc.map_or([0.0; 4], |e| [e[0], e[1], e[2], 1.0]);
+        self.write_cabin_fill();
     }
 
     pub fn set_cabin_debug(&mut self, v: f32) { self.queue.write_buffer(&self.cabin_buf, 100, bytemuck::bytes_of(&v)); } // EXP (geçici)
@@ -7211,6 +7374,18 @@ impl Renderer {
         dt: f32,
         time: f32,
     ) -> Result<(), String> {
+        // ?dark gösterge kümesi çarpanları (yalnız gece; gündüz ve ?dark kapalıyken 1). night = 1 - daylight (sun_dir.w).
+        let night = if self.dark_on { (1.0 - day.sun_dir[3]).clamp(0.0, 1.0) } else { 0.0 };
+        let dk = |i: usize| 1.0 + (self.dark[i] - 1.0) * night;
+        let (dk_i, dk_p, dk_a, dk_s) = (dk(0), dk(1), dk(2), dk(3));
+        let (dk_c, dk_e, dk_g, dk_l, dk_x, dk_m, dk_cl) = (dk(4), dk(5), dk(6), dk(7), dk(8), dk(9), dk(10));
+        let mut day = day;
+        // Gökyüzü/ufuk ve sis rengi (sis = ufuk rengi): gökyüzü, sky-IBL probu ve uzak sis birlikte kısılır.
+        for v in [&mut day.top, &mut day.bottom, &mut day.fog] {
+            v[0] *= dk_s;
+            v[1] *= dk_s;
+            v[2] *= dk_s;
+        }
         if !traffic_instances.is_empty() {
             let n = traffic_instances.len().min(MAX_TRAFFIC_INSTANCES);
             self.queue.write_buffer(
@@ -7295,6 +7470,8 @@ impl Renderer {
                 remote_hl_pos: self.remote_hl_pos,
                 remote_hl_dir: self.remote_hl_dir,
                 dbg: [self.draw_mask as f32, self.opt_mask as f32, 0.0, 0.0],
+                dark2: [dk_a, dk_l, dk_i, if self.dark_on { dk_p } else { 0.0 }],
+            dark3: [dk_c, dk_x, dk_m, dk_cl],
             }),
         );
         self.queue.write_buffer(
@@ -8004,6 +8181,8 @@ impl Renderer {
                         remote_hl_pos: self.remote_hl_pos,
                         remote_hl_dir: self.remote_hl_dir,
                         dbg: [self.draw_mask as f32, self.opt_mask as f32, 0.0, 0.0],
+                dark2: [dk_a, dk_l, dk_i, if self.dark_on { dk_p } else { 0.0 }],
+                    dark3: [dk_c, dk_x, dk_m, dk_cl],
                     }),
                 );
 
@@ -8219,6 +8398,32 @@ mpass.set_bind_group(2, &self.road_bg, &[]);
             || self.road_wet > 0.002
             || mb_active_for_depth
             || halo_needs_depth;
+
+        // İbre uçlarını ve ekran en-boy oranını main-pass öncesi kabin tamponuna yaz:
+        // böylece analitik ibre halesi main-pass içinde 4x MSAA derinlik tamponunu belleğe yazmadan çizilir.
+        if self.dark_on && cockpit_view {
+            let mats = [rpm_needle_matrix, speed_needle_matrix, fuel_needle_matrix, water_needle_matrix];
+            let inv = car_model_matrix.inverse();
+            let mut nc = [[0.0f32; 4]; 8];
+            for k in 0..4 {
+                let n = self.needle_seg_model[k];
+                if n[7] <= 0.0 { continue; }
+                let m = inv * mats[k];
+                let a = m * glam::Vec4::new(n[0], n[1], n[2], 1.0);
+                let b = m * glam::Vec4::new(n[3], n[4], n[5], 1.0);
+                nc[2 * k] = [a.x, a.y, a.z, 1.0];
+                nc[2 * k + 1] = [b.x, b.y, b.z, 1.0];
+            }
+            if nc != self.needle_cabin {
+                self.needle_cabin = nc;
+                let off = (std::mem::offset_of!(CabinUniform, fill) + 9 * 16) as u64;
+                self.queue.write_buffer(&self.cabin_buf, off, bytemuck::bytes_of(&nc));
+            }
+            let aspect = self.config.width as f32 / (self.config.height.max(1) as f32);
+            let fill2 = [self.gauge_fill_k, aspect, 0.0f32, 0.0f32];
+            let off2 = (std::mem::offset_of!(CabinUniform, fill) + 2 * 16) as u64;
+            self.queue.write_buffer(&self.cabin_buf, off2, bytemuck::bytes_of(&fill2));
+        }
 
         if !self.remote_car_mats.is_empty() && !self.car_meshes.is_empty() {
             for slot in 0..self.remote_car_mats.len() {
@@ -8516,6 +8721,13 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                         draw_calls += 1;
                     }
                 }
+                if self.dark_on && cockpit_view && night > 0.001 && self.gauge_fill_pos[0][3] > 0.5 {
+                    pass.set_pipeline(&self.needle_halo_pipeline);
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    pass.set_bind_group(1, &self.car_xform_bg_body, &[]);
+                    pass.draw(0..24, 0..1);
+                    draw_calls += 1;
+                }
             }
             // weather-particles.js (renderOrder 3): kar/kül noktaları
             if self.wp_draw.iter().any(|d| d.is_some()) {
@@ -8580,6 +8792,56 @@ pass.set_bind_group(2, &self.road_bg, &[]);
             0.0, 0.0, -1.0, 0.0,
             native_pos.x + self.haze_params[2], self.haze_params[3], native_pos.z + self.haze_params[4], 1.0,
         ]) * sslr_view.inverse();
+        // ?dark: ibre halesi yalnız kümenin ekran bölgesinde (trafik stop lambalarına bulaşmasın). [gece, uv.x, uv.y, yarıçap(yükseklik birimi)]
+        let dark_cluster: [f32; 4] = {
+            let mut out = [0.0f32; 4];
+            if self.dark_on && cockpit_view && self.gauge_fill_pos[0][3] > 0.5 {
+                let p = self.gauge_fill_pos[0];
+                let aspect = self.config.width as f32 / (self.config.height.max(1) as f32);
+                let proj = |q: Vec3| -> Option<(f32, f32)> {
+                    let w = car_model_matrix * glam::Vec4::new(q.x, q.y, q.z, 1.0);
+                    let c = view_proj * w;
+                    if c.w <= 0.01 { None } else { Some((c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5)) }
+                };
+                let base = Vec3::new(p[0], p[1], p[2]);
+                if let Some(c0) = proj(base) {
+                    let mut r = 0.0f32;
+                    for off in [Vec3::new(0.26, 0.0, 0.0), Vec3::new(0.0, 0.26, 0.0), Vec3::new(0.0, 0.0, 0.26)] {
+                        if let Some(c1) = proj(base + off) {
+                            r = r.max((((c1.0 - c0.0) * aspect).powi(2) + (c1.1 - c0.1).powi(2)).sqrt());
+                        }
+                    }
+                    out = [night, c0.0, c0.1, r.max(0.02)];
+                }
+            }
+            out
+        };
+        // ?dark ibre halesi: her ibrenin uçlarını ibre matrisiyle (araç dahil) ekrana yansıt.
+        let dark_needles: ([[f32; 4]; 4], [[f32; 4]; 4]) = {
+            let mut seg = [[0.0f32; 4]; 4];
+            let mut wid = [[0.0f32; 4]; 4];
+            if dark_cluster[0] > 0.0 {
+                let mats = [rpm_needle_matrix, speed_needle_matrix, fuel_needle_matrix, water_needle_matrix];
+                let aspect = self.config.width as f32 / (self.config.height.max(1) as f32);
+                for k in 0..4 {
+                    let n = self.needle_seg_model[k];
+                    if n[7] <= 0.0 { continue; }
+                    let pa = Vec3::new(n[0], n[1], n[2]);
+                    let pb = Vec3::new(n[3], n[4], n[5]);
+                    let ca = view_proj * (mats[k] * glam::Vec4::new(pa.x, pa.y, pa.z, 1.0));
+                    let cb = view_proj * (mats[k] * glam::Vec4::new(pb.x, pb.y, pb.z, 1.0));
+                    if ca.w <= 0.01 || cb.w <= 0.01 { continue; }
+                    let ua = (ca.x / ca.w * 0.5 + 0.5, 0.5 - ca.y / ca.w * 0.5);
+                    let ub = (cb.x / cb.w * 0.5 + 0.5, 0.5 - cb.y / cb.w * 0.5);
+                    let ls = (((ub.0 - ua.0) * aspect).powi(2) + (ub.1 - ua.1).powi(2)).sqrt();
+                    let lm = (pb - pa).length().max(1e-5);
+                    let sc = ls / lm;
+                    seg[k] = [ua.0, ua.1, ub.0, ub.1];
+                    wid[k] = [n[6] * sc, n[7] * sc, 0.5 * (ca.w + cb.w), 1.0];
+                }
+            }
+            (seg, wid)
+        };
         let (haze_w, haze_h) = self.haze_size;
         // Update per-frame PostUniform (inv_view_proj, prev_view_proj, rain/wet/speed for accSSAO, SSLR, RainHaze, Motion Blur)
         let near = if cockpit_view { 0.035 } else { 0.05 };
@@ -8590,8 +8852,8 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                 texel_size: [1.0 / self.bloom_w as f32, 1.0 / self.bloom_h as f32, 1.35, 0.42],
                 profile: self.post_profile,
                 out_size: [self.config.width as f32, self.config.height as f32, self.post_debug[0], self.post_debug[1]],
-                gpu_tone_scale: self.post_gpu_tone_scale,
-                gpu_flags: self.post_gpu_flags,
+                gpu_tone_scale: [self.post_gpu_tone_scale[0] * dk_e, self.post_gpu_tone_scale[1], self.post_gpu_tone_scale[2], self.post_gpu_tone_scale[3]],
+                gpu_flags: [self.post_gpu_flags[0] * dk_g, self.post_gpu_flags[1] * dk_g, self.post_gpu_flags[2], self.post_gpu_flags[3]],
                 inv_view_proj: inv_vp.to_cols_array_2d(),
                 prev_view_proj: self.prev_view_proj.to_cols_array_2d(),
                 camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, near],
@@ -8605,6 +8867,9 @@ pass.set_bind_group(2, &self.road_bg, &[]);
                 sslr_origin: [(native_pos.x / 256.0).floor() * 256.0, (native_pos.z / 256.0).floor() * 256.0, 0.0, 0.0],
                 haze_world: haze_world.to_cols_array_2d(),
                 haze: [self.haze_params[0], self.haze_params[1], haze_w as f32, haze_h as f32],
+                dark_post: dark_cluster,
+                needle_seg: dark_needles.0,
+                needle_w: dark_needles.1,
             }),
         );
         self.prev_view_proj = view_proj;

@@ -27,6 +27,8 @@ struct FrameUniform {
     remote_hl_pos: vec4<f32>, // xyz = world headlight center, w = power 0.0 / 900.0 / 1700.0
     remote_hl_dir: vec4<f32>, // xyz = forward unit vec, w = half-width
     dbg: vec4<f32>, // x = draw_mask (car.wgsl ile aynı düzen), y = opt_mask (?opt=; opt&8 fast IBL burada okunur)
+    dark2: vec4<f32>, // ?dark: x = gece ortam dolgusu çarpanı (hemisfer/ay/IBL), y = lamba şiddeti; kapalıyken 1.0
+    dark3: vec4<f32>, // ?dark: x = kabin ortamı, y = araç dış gövde, z = harita emissive, w = kabine giren lamba (kapalıyken 1)
 };
 
 // world-environment.js: Hemisphere + Moonlight + Sunlight, Three.js difüz BRDF (albedo/π). Işık renk×şiddet CPU'da hazırlanır.
@@ -382,7 +384,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     } else {
         ibl = env_diffuse(n) * 0.55;
     }
-    var lit = albedo * (world_irradiance(n, moon_l) + ibl);
+    var lit = albedo * (world_irradiance(n, moon_l) + ibl) * frame.dark2.x;
     // IBL speküler (Schlick, pürüzlülük payıyla) + doğrudan ay/güneş GGX (ksTree/foliage speküler kapalı)
     // Sıfır-katkı eleme (bit-eşdeğer): spec_on==0 / ışık sönük / arka-yüz
     // terimleri zaten +0 toplardı; env_spec ve ggx_spec sonlu girdide
@@ -440,7 +442,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) is_front: bool) -> @location(0) vec
     let emissive_scale = mix(1.0, mat.detail.w, daylight);
     if (mat.params.z > 0.5) {
         let em_tex = textureSample(t_emissive, s_diffuse, in.uv);
-        lit += em_tex.rgb * mat.emissive.rgb * emissive_scale;
+        lit += em_tex.rgb * mat.emissive.rgb * emissive_scale * frame.dark3.z; // ?dark ampul/tabela/pencere
     }
 
     // three FogExp2: 1 − exp(−(yoğunluk·derinlik)²), derinlik = görüş uzayı z

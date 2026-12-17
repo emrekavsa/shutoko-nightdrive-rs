@@ -77,7 +77,7 @@ impl RayTrackCollisionProvider for Road {
             })
     }
 }
-const DRIVE_FRAME_WORDS: usize = 162;
+const DRIVE_FRAME_WORDS: usize = 170;
 const AUDIO_WHEELS: usize = 4;
 const AUDIO_CONTACT_WORDS: usize = 6;
 const AUDIO_FRAME_WORDS: usize = AUDIO_WHEELS + 3 * AUDIO_CONTACT_WORDS;
@@ -1051,6 +1051,10 @@ fn update_frame(s: &mut Driving) {
         let local = xm_matrix_multiply(&hub, &inverse_graphics);
         f[88 + i * 16..104 + i * 16].copy_from_slice(local.m.as_flattened());
         f[152 + i] = suspension.damage_amount();
+        // Gamepad haptics: per-wheel spring travel (m) and hub damper speed along body up (m/s, + = bump).
+        let status = suspension.get_status();
+        f[162 + i] = status.travel;
+        f[166 + i] = status.damper_speed_ms;
     }
     f[156..159].copy_from_slice(&[car.acc_g.x, car.acc_g.y, car.acc_g.z]);
     let mut ground = [0.0f32; 3];
