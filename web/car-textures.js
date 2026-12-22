@@ -8,6 +8,26 @@ export const getCarAssets = () => loadAssets();
 const loadAssets = () => (assetsPromise ??= CarAssets.fetch(CAR_ID).catch((error) => { assetsPromise = null; throw error; }));
 
 let parsedImages = null;
+// Mobil bellek sınırı (en uzun kenar, piksel). null = PC: görüntüler eskisi gibi tam boy yüklenir.
+let textureLimit = null;
+export const limitCarTextures = (pixels) => { textureLimit = pixels; };
+
+// Alfa ve renk ayrı ayrı ortalanır; tuval kullanılmadığı için şeffaf piksellerin rengi bozulmaz.
+function fitTexture(image) {
+  if (!textureLimit) return image;
+  let { width, height, data } = image;
+  while (Math.max(width, height) > textureLimit && width > 1 && height > 1) {
+    const w = width >> 1, h = height >> 1, out = new Uint8Array(w * h * 4), row = width * 4;
+    for (let y = 0, o = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * 2 * row + x * 8;
+        for (let c = 0; c < 4; c++, o++) out[o] = (data[i + c] + data[i + 4 + c] + data[i + row + c] + data[i + row + 4 + c] + 2) >> 2;
+      }
+    }
+    width = w; height = h; data = out;
+  }
+  return { width, height, data };
+}
 const remoteSkinPromises = new Map();
 
 // Canvas premultiplies transparent pixels, erasing RGB on the R35 cage and
@@ -31,7 +51,7 @@ async function decodeOpaqueAO(blob) {
         }
         data[i + 3] = 255;
       }
-      return { width, height, data };
+      return fitTexture({ width, height, data });
     } finally {
       image.close();
     }
@@ -65,7 +85,7 @@ async function decodeExactRGBA(blob) {
           data[i + 2] = blue;
         }
       }
-      return { width, height, data };
+      return fitTexture({ width, height, data });
     } finally {
       image.close();
     }
@@ -77,7 +97,7 @@ async function decodeExactRGBA(blob) {
 async function decodeCarRGBA(blob) {
   const bmp = await createImageBitmap(blob);
   try {
-    const maxD = 4096;
+    const maxD = textureLimit ?? 4096;
     const scale = Math.min(1, maxD / Math.max(bmp.width, bmp.height));
     const w = Math.max(1, Math.round(bmp.width * scale));
     const h = Math.max(1, Math.round(bmp.height * scale));
@@ -190,7 +210,7 @@ export async function ensureRemoteSkin(engine, skinId) {
           } else {
             try {
               const bmp = await createImageBitmap(blob);
-              const maxD = 4096;
+              const maxD = textureLimit ?? 4096;
               const scale = Math.min(1, maxD / Math.max(bmp.width, bmp.height));
               w = Math.max(1, Math.round(bmp.width * scale));
               h = Math.max(1, Math.round(bmp.height * scale));

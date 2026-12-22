@@ -1,0 +1,46 @@
+/* Yalnız mobil profil (html.is-mobile) altında yüklenir. */
+.is-mobile, .is-mobile body { overscroll-behavior: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+.is-mobile body[data-mode="playing"] { touch-action: none; user-select: none; -webkit-user-select: none; }
+.is-mobile #apps-edge, .is-mobile #touch-controls { display: none !important; }
+
+.is-mobile { --u: 1; }
+.is-tablet { --u: 1.35; }
+#mobile-controls { position: fixed; inset: 0; z-index: 11; pointer-events: none; font-family: Barlow, Arial, sans-serif; }
+#mobile-controls[hidden] { display: none; }
+#mobile-controls button, .mc-stick {
+  pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none;
+  background: #10181d66; border: 1px solid #ebf6d244; color: #ebf6d2cc; box-shadow: none;
+}
+#mobile-controls button { padding: 0; border-radius: 12px; font-size: calc(12px * var(--u)); font-weight: 600; line-height: 1; }
+#mobile-controls button.on { background: #63784bcc; border-color: #ebf6d2; color: #fff; }
+.mc-top { position: absolute; top: max(12px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right)); display: flex; gap: 10px; }
+.mc-top button { height: 44px; min-width: 52px; padding: 0 12px !important; }
+.mc-stick {
+  position: absolute; left: max(22px, env(safe-area-inset-left)); bottom: max(22px, env(safe-area-inset-bottom));
+  width: calc(190px * var(--u)); height: calc(76px * var(--u)); border-radius: 999px; display: grid; place-items: center;
+}
+.mc-stick i { width: calc(58px * var(--u)); height: calc(58px * var(--u)); border-radius: 50%; background: #63784baa; border: 1px solid #ebf6d288; }
+.mc-pedals {
+  position: absolute; right: max(22px, env(safe-area-inset-right)); bottom: max(22px, env(safe-area-inset-bottom));
+  display: flex; align-items: flex-end; gap: 10px;
+}
+.mc-pedals > div { display: flex; flex-direction: column; gap: 10px; }
+.mc-pedals button { width: calc(58px * var(--u)); height: calc(48px * var(--u)); }
+.mc-pedals .mc-pedal { height: calc(84px * var(--u)); }
+.mc-pedals .mc-gas { height: calc(132px * var(--u) + 10px); }
+
+/* FPS yazısı joystick ile çakışmasın: haritanın yanına, üste alınır. */
+.is-mobile #fps-counter { top: max(14px, env(safe-area-inset-top)); bottom: auto; left: 50%; transform: translateX(-50%); }
+
+/* Gösterge pedalların altında kalmasın: ortaya alınır. */
+.is-mobile #hud .ac-gauge { right: auto; left: 50%; transform: translateX(-50%); bottom: max(8px, env(safe-area-inset-bottom)); width: calc(104px * var(--u)); }
+.is-mobile #hud .route-hud { top: max(12px, env(safe-area-inset-top)); left: max(16px, env(safe-area-inset-left)); }
+.is-phone #hud #minimap { width: 150px; height: auto; }
+
+#rotate-hint { display: none; }
+@media (orientation: portrait) {
+  .is-mobile body[data-mode="playing"] #rotate-hint {
+    display: grid; place-items: center; position: fixed; inset: 0; z-index: 60; padding: 30px;
+    background: #0b0b0bee; color: #efefeb; font: 500 18px/1.4 Barlow, Arial, sans-serif; text-align: center;
+  }
+}

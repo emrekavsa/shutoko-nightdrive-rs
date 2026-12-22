@@ -2,7 +2,7 @@ import { buildWebGpuLightGrid } from "./vendor/src/light-pages.js";
 import init, { Engine, GamepadControls, start_loop, stop_loop, set_frame_limit, frame_history, cpu_frame_summary } from "./pkg/shutoko_rs.js";
 import { MapStreamer, readManifest } from "./map-stream.js";
 import { recordEngine } from "./dev-recorder.js";
-import { ensureRemoteSkin, loadR35Car, updateDigitalDash, updatePioneerScreen } from "./car-textures.js";
+import { ensureRemoteSkin, limitCarTextures, loadR35Car, updateDigitalDash, updatePioneerScreen } from "./car-textures.js";
 import { connectDeviceMusic, PioneerMusicDisplay } from "./vendor/src/device-music.js";
 import { loadR35Driver } from "./driver-textures.js";
 import { loadTrafficSystem, loadTrafficRoads, trafficProfileForSpawn } from "./traffic-textures.js";
@@ -20,6 +20,7 @@ import { CSP_WEATHER_OPTIONS, makeNebulaTexture, normalizeWeatherName, PURE_WEAT
 import { roomSpots } from "./room-spawn.js";
 import { Haptics } from "./haptics.js";
 import { MultiplayerClient, sanitizePlayerName, sanitizeRoomCode } from "./multiplayer.js";
+import { mobileProfile, webGpuHelp } from "./device-profile.js";
 
 // scene.js: Pure yıldız haritası + prosedürel nebula, ham RGBA (flipY=false) olarak Rust gökyüzüne verilir.
 async function loadSkyTextures(engine) {
@@ -131,6 +132,15 @@ function pushClouds(engine, sky) {
 }
 
 async function main() {
+  // Telefon/tablet profili; PC'de null (aşağıdaki bütün mobil dallar atlanır).
+  const mobile = mobileProfile();
+  if (mobile && !navigator.gpu) {
+    if (loadingLabel) loadingLabel.textContent = webGpuHelp();
+    return;
+  }
+  if (mobile) limitCarTextures(mobile.carTexture);
+  // Mobil katalog derlemede üretilir (package-assets.mjs); geliştirme sunucusunda normal katalog kullanılır.
+  const manifestBase = mobile && import.meta.env.PROD ? `${MAP_BASE}${mobile.mapManifest}/` : MAP_BASE;
   // scene.js resize(): iç render sabit 1920×1080 (Rust tarafı); canvas pencerenin native boyutunda,
   // pixelRatioFor('high') = min(dpr, 2, sqrt(6,4M / (w·h))). Son geçiş sabit görüntüyü canvas'a büyütür.
   // Yerel test kısayolu: ?lab=1080|1200|WxH -> canvas tam o boyutta (DPR/pencere yok sayılır), FSR kapalı, FPS sınırı yok.
@@ -145,7 +155,7 @@ async function main() {
   const sizeCanvas = () => {
     if (lab) { canvas.width = lab.w; canvas.height = lab.h; return; }
     const w = innerWidth, h = innerHeight;
-    const ratio = Math.min(devicePixelRatio || 1, 2, Math.sqrt(6_400_000 / Math.max(1, w * h)));
+    const ratio = Math.min(devicePixelRatio || 1, mobile?.pixelRatio ?? 2, Math.sqrt(6_400_000 / Math.max(1, w * h)));
     canvas.width = Math.max(1, Math.round(w * ratio));
     canvas.height = Math.max(1, Math.round(h * ratio));
   };
@@ -155,7 +165,7 @@ async function main() {
   if (loadingLabel) loadingLabel.textContent = "Oyun başlatılıyor…";
   const carPackRequest = fetch(CAR_PACK_URL).catch(() => null);
   const [manifest, compounds] = await Promise.all([
-    readManifest(),
+    readManifest(manifestBase),
     fetch(CAR_PACK_URL.replace("physics.pack", "car.json"))
       .then(r => r.json()).then(meta => meta.tyreCompounds ?? []).catch(() => []),
     init(),
@@ -165,7 +175,9 @@ async function main() {
   // (16:9'da 1920x1080 = referans, 16:10'da 1920x1200). ?render=1080 referans gibi sabit 16:9, 1440 | native | WxH.
   const renderParam = new URLSearchParams(location.search).get("render") || "auto";
   const even = (v) => Math.max(2, Math.round(v / 2) * 2);
-  const internal = lab ? [lab.w, lab.h] : renderParam === "auto" ? [1920, even(1920 * canvas.height / canvas.width)]
+  const renderWidth = mobile?.renderWidth;
+  const internal = lab ? [lab.w, lab.h] : mobile && renderParam === "auto" ? [renderWidth, even(renderWidth * Math.min(canvas.height, canvas.width) / Math.max(canvas.height, canvas.width))]
+    : renderParam === "auto" ? [1920, even(1920 * canvas.height / canvas.width)]
     : renderParam === "native" ? [canvas.width, canvas.height]
     : /^\d+x\d+$/.test(renderParam) ? renderParam.split("x").map(Number)
     : [Math.round((Number(renderParam) || 1080) * 16 / 9), Number(renderParam) || 1080];
@@ -240,7 +252,7 @@ async function main() {
   }).catch(() => {});
   const { env, owner } = createWorldEnvironment(engine);
   window.__env = env; window.__owner = owner;
-  if (new URLSearchParams(location.search).get("clouds") !== "off") owner.pureCloudsV2 = new RustPureCloudsV2(owner, engine);
+  if (new URLSearchParams(location.search).get("clouds") !== "off" && !mobile) owner.pureCloudsV2 = new RustPureCloudsV2(owner, engine);
   loadSkyTextures(engine).catch((e) => console.error("sky textures", e));
   owner.ppFilter = {
     baseCloudTint: new MColor(1, 1, 1),
@@ -286,7 +298,7 @@ async function main() {
   let lastSyncSpawn = null;
   let guestTrafficCleared = false;
   engine.load_manifest(JSON.stringify({ ...manifest, tiles: {} }), spawn.name);
-  const map = await MapStreamer.create(engine);
+  const map = await MapStreamer.create(engine, manifestBase);
   // ground-fog.js: fast_lane.ai orta çizgisinden billboard sis alanı (hacim gürültüsü yalnız sis hava durumunda yüklenir)
   fetch(`${MAP_BASE}source-data/ai/fast_lane.ai`).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`fast_lane.ai HTTP ${r.status}`))))
     .then((buffer) => { const a = manifest.anchor || [0, 0, 0]; engine.init_ground_fog(new Uint8Array(buffer), a[0], a[1], a[2]); })
@@ -1453,6 +1465,19 @@ async function main() {
       b.addEventListener(name, () => engine.control_event(b.dataset.control, false));
     }
   }
+  let touch = null, touchHandbrake = false;
+  if (mobile) {
+    const { mountTouchControls, enterImmersive } = await import("./touch-controls.js");
+    touch = mountTouchControls({
+      kind: mobile.kind,
+      isPlaying: () => mode === "playing" && !respawn.open,
+      onShift: (step) => engine.control_event(step > 0 ? "KeyE" : "KeyQ", true),
+      onHandbrake: (on) => { touchHandbrake = on; },
+      onPause: pauseGame,
+      onView: () => changeView(),
+    });
+    for (const id of ["start", "resume"]) $(id)?.addEventListener("click", enterImmersive);
+  }
   const gamepadMenu = createGamepadMenuController({
     getMode: () => mode,
     ui: {
@@ -1749,8 +1774,10 @@ async function main() {
     rafRate = rate;
     const pad = gamepad.poll(!document.hidden && document.hasFocus?.() !== false, gamepadTuning.values.steeringDeadzone);
     // drive-physics.js: boşta kol klavyeyi kesmez (pad.drive null → klavye yolu).
-    const padDrive = mode === "playing" && !respawn.open ? pad?.drive : null;
-    const gpSteerFiltered = shapeGamepadSteering((padDrive ?? { steer: 0 }).steer,
+    // Dokunmatik yalnız mobilde ve kol bağlı değilken devreye girer; PC'de touch null'dır.
+    const touchDrive = touch?.poll(dtSec, mode === "playing" && !respawn.open && !pad) ?? null;
+    const padDrive = touchDrive ?? (mode === "playing" && !respawn.open ? pad?.drive : null);
+    const gpSteerFiltered = touchDrive ? touchDrive.steer : shapeGamepadSteering((padDrive ?? { steer: 0 }).steer,
       gamepadTuning.values.steeringDeadzone, gamepadTuning.values.steeringGamma);
     const choosingSpawn = respawn.open;
     if (choosingSpawn) {
@@ -1806,7 +1833,7 @@ async function main() {
       const boost = sky.cloudMaskBoost.value, offset = sky.cloudMaskOffset.value;
       wiperPhase = env.rs.apply_frame(engine, dtSec, wiperMode, performance.now(),
         moon.r, moon.g, moon.b, boost.x, boost.y, boost.z, offset.x, offset.y, sky.horizonOffset.value ?? 0);
-      if (!fogVolumeLoading && engine.ground_fog_wants_volume()) {
+      if (!fogVolumeLoading && !mobile && engine.ground_fog_wants_volume()) {
         fogVolumeLoading = true;
         fetch("/presets/pure/groundfog/smoke3D.r8").then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`smoke3D HTTP ${r.status}`))))
           .then((buffer) => engine.set_ground_fog_volume(new Uint8Array(buffer)))
@@ -1820,6 +1847,13 @@ async function main() {
     }
 
     let gpHorn = false;
+    if (touchDrive) {
+      const gt = gamepadTuning.values;
+      engine.apply_gamepad_race_tuning(gt.returnSpeed, gamepadModel, gt.raceForce, gt.raceDamping,
+        gt.feedbackGain, gt.feedbackSame, gt.feedbackOpposite, gt.feedbackGamma);
+      scriptDt += (Math.min(dtSec, 1 / 20) - scriptDt) * 0.1;
+      engine.gamepad_script_dt(scriptDt);
+    }
     if (pad && !choosingSpawn) {
       if (pad.pause) {
         if (mode === "playing") pauseGame();
@@ -1866,7 +1900,7 @@ async function main() {
       engine.clear_controls();
       void startGame(undefined, true);
     }
-    engine.step_frame(dtSec, simRunning && !fallen && !startingSpawn, collisionReady, driving && !!padDrive, driving && !!pad?.handbrake,
+    engine.step_frame(dtSec, simRunning && !fallen && !startingSpawn, collisionReady, driving && !!padDrive, driving && (!!pad?.handbrake || touchHandbrake),
       driving ? pad?.shift || 0 : 0, padDrive?.throttle ?? 0, padDrive?.brake ?? 0, gpSteerFiltered,
       gamepadTuning.values.steeringSpeed, gamepadTuning.values.steeringFilter, gamepadTuning.values.speedSensitivity);
 
@@ -1888,7 +1922,7 @@ async function main() {
       wheel.ndSlip = frameData[base + 5];
     }
     // Gamepad titreşimi: yalnız çarpışma + kasis/bordür (motor/kayma/vites yok). Ses bloğundan önce okur.
-    haptics.update(dtSec, { active: driving && !!padDrive && !startingSpawn });
+    haptics.update(dtSec, { active: driving && !!padDrive && !touchDrive && !startingSpawn });
     // Çok oyunculu: konum yayınla + uzak oyuncuları Rust'a ver (multiplayer.js uyarlanabilir 85–165 ms enterpolasyon).
     // tPost.pos = frameData[0..3) (read_frame konumu), heading/speed/brake üstte telemetriden gelir.
     let remotePlayers;
