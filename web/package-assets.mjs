@@ -47,30 +47,5 @@ export async function packageAssets(root, out) {
   const meta = JSON.parse(read(manifest));
   meta.delivery = { ...meta.delivery, gzipDds: true };
   fs.writeFileSync(path.join(out, manifest), JSON.stringify(meta));
-  const mobileDir = path.join(out, map, "mobile");
-  fs.mkdirSync(mobileDir, { recursive: true });
-  fs.writeFileSync(path.join(mobileDir, "manifest.json"), JSON.stringify(mobileManifest(meta)));
   console.log('Verified DDS files:', count, 'Traffic models:', models.size);
-}
-
-// Telefon/tablet kataloğu: aynı karolar, ama malzemeler zaten var olan 512'lik LOD dokularını gösterir.
-// Taban ".../mobile/" olduğu için yollar bir üst klasördeki aynı dosyalara çıkar; yeni doku üretilmez.
-export function mobileManifest(meta, cap = 512) {
-  const slots = ["map", "normalMap", "emissiveMap", "detailMap", "detailNormalMap", "roughnessMap", "metalnessMap", "aoMap", "alphaMap"];
-  const pick = file => {
-    const size = Math.max(...(meta.textureDimensions[file] ?? [0]));
-    const lods = meta.textureLods[file];
-    return "../" + ((size > cap && (lods?.[cap] ?? lods?.[1024])) || file);
-  };
-  const materials = meta.materials.map(source => {
-    const material = { ...source };
-    for (const slot of slots) if (material[slot]) material[slot] = pick(material[slot]);
-    return material;
-  });
-  const tiles = Object.fromEntries(Object.entries(meta.tiles).map(([id, tile]) => {
-    const out = { bounds: tile.bounds };
-    for (const key of ["render", "collision", "positions"]) if (tile[key]) out[key] = "../" + tile[key];
-    return [id, out];
-  }));
-  return { ...meta, materials, tiles, textureDimensions: {}, textureLods: {} };
 }
