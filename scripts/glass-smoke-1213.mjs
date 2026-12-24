@@ -4,7 +4,7 @@
 // Kapi (GLASS_WATER_LIVE) kapali kalir; dogrulanan: 0 WebGPU/JS hatasi,
 // tipli cerceve tampona isleniyor (bound), pencere kapisi + probe gercek
 // kaynaklarla raporlaniyor, yagmurda damla simi canlaniyor.
-import { chromium } from '/Users/emrekavsa/Projects/shutoko-nightdrive/node_modules/playwright/index.mjs';
+import { launchChrome } from './browser.mjs';
 import fs from 'node:fs';
 
 const spawn = process.argv[2] || 'shibaura_pa';
@@ -12,9 +12,7 @@ const outDir = 'outputs/bench/glass-smoke-1213';
 fs.mkdirSync(outDir, { recursive: true });
 
 const errors = [];
-const browser = await chromium.launch({ channel: 'chrome', headless: false,
-  args: ['--enable-unsafe-webgpu', '--enable-gpu', '--disable-background-timer-throttling',
-    '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'] });
+const browser = await launchChrome();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.on('pageerror', e => errors.push('PAGEERROR ' + e.message.slice(0, 300)));

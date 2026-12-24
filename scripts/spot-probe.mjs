@@ -1,12 +1,12 @@
-import { chromium } from '/Users/emrekavsa/Projects/shutoko-nightdrive/node_modules/playwright/index.mjs';
+import { launchChrome } from './browser.mjs';
 import fs from 'node:fs';
-const OUT = '/Users/emrekavsa/Projects/shutoko-nightdrive-rs/outputs/bench/faz2-tour-1212';
+const OUT = new URL('../outputs/bench/faz2-tour-1212', import.meta.url).pathname;
+fs.mkdirSync(OUT, { recursive: true });
 const spots = [
   { name: 'alpha01', x: -6020, z: 6160 },
   { name: 'hfts', x: -10800, z: -4600 },
 ];
-const browser = await chromium.launch({ channel: 'chrome', headless: false,
-  args: ['--enable-unsafe-webgpu','--enable-gpu','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'] });
+const browser = await launchChrome();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.on('pageerror', e => console.log('PAGEERROR', e.message.slice(0, 200)));

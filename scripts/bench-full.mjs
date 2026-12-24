@@ -2,17 +2,11 @@
 // kare-ici GPU span, gürültü aralığı, git hash. Sakin makinede çalıştır.
 // Kullanim: node scripts/bench-full.mjs [etiket]
 // Cikti: outputs/bench/<etiket>.json + konsol tablosu.
+// BENCH_HEADLESS=1: pencere acmadan calisma denemesi (GPU yavas; sayilari olcum sayma).
+// Kurulum:   npm --prefix scripts ci
+import { chromium } from 'playwright';
 import fs from 'node:fs';
 import { execSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-let chromium;
-try { ({ chromium } = require('@playwright/test')); }
-catch {
-  const sibling = process.env.PLAYWRIGHT_FROM || `${process.env.HOME}/Projects/shutoko-nightdrive/node_modules/@playwright/test`;
-  ({ chromium } = require(sibling));
-}
 
 const label = process.argv[2] || 'run';
 const url = (process.env.BENCH_URL || 'http://127.0.0.1:8781/') + (process.env.BENCH_QUERY ? `?${process.env.BENCH_QUERY}` : '');
@@ -32,7 +26,7 @@ const CONDS = [
 ];
 
 const browser = await chromium.launch({
-  channel: 'chrome', headless: false,
+  channel: 'chrome', headless: process.env.BENCH_HEADLESS === '1',
   args: ['--enable-unsafe-webgpu', '--enable-gpu', '--disable-gpu-vsync', '--disable-frame-rate-limit',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
 });

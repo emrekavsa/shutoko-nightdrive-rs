@@ -9,6 +9,9 @@
 # /web/pkg/
 # Node bağımlılıkları
 /web/node_modules/
+/scripts/node_modules/
+# Bırakılan JS sürümünün yerel referans kopyası (özel depo; buraya eklenmez)
+/scripts/.js-reference/
 # macOS
 .DS_Store
 # Loglar

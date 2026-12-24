@@ -24,3 +24,10 @@ Geliştirme sunucusu ve testler için `scripts/` altına bak.
 - İç render sabit 1920×1080, 4× MSAA.
 - Trafik kuyruk/fren lambaları yalnız gece yanar (`daylight < 0.55`).
 - `PORT-GAPS.md`: referanstan bilinen farklar.
+
+## Ölçüm betikleri ve test verisi üreticileri
+
+`scripts/` kendi paketini kullanır, `web/` yayınına girmez. Kurulum: `npm --prefix scripts ci`.
+
+- Tarayıcı betikleri 8781'deki geliştirme sunucusunu bekler. Kontrol betikleri görünmez çalışır; pencere için `HEADED=1`.
+- `tests/gen_*_fixture.mjs` bırakılan JS sürümünü okur; bir kez indir: `npm --prefix scripts run reference` (özel depo erişimi gerekir).

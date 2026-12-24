@@ -1,8 +1,9 @@
 // node tests/gen_acoustics_fixture.mjs > tests/fixtures/acoustics.json  (referans: JS acoustics.js)
 import fs from "fs";
-import { acousticEnvironment, REVERB_KEYS } from "/Users/emrekavsa/Projects/shutoko-nightdrive/src/acoustics.js";
+import { reference } from "../scripts/reference.mjs";
+const { acousticEnvironment, REVERB_KEYS } = await reference("src/acoustics.js");
 import { createRequire } from "module";
-const zones = JSON.parse(fs.readFileSync("/Users/emrekavsa/Projects/shutoko-nightdrive-rs/web/public/maps/srp-093/acoustics.json", "utf8")).zones;
+const zones = JSON.parse(fs.readFileSync(new URL("../web/public/maps/srp-093/acoustics.json", import.meta.url), "utf8")).zones;
 const I = [1,0,0, 0,1,0, 0,0,1], RX = [1,0,0, 0,0,-1, 0,1,0], RZ = [0,-1,0, 1,0,0, 0,0,1];
 // Gerçek bölgeler hep 'parking' çıkıyor; tünel/köprü/dönük dalları için sentetik bölgeler.
 zones.push(

@@ -1,6 +1,6 @@
 //! R35 egzoz alevi CPU modeli — `src/exhaust-flames.js` 1:1 portu.
 //!
-//! Kaynak: `/Users/emrekavsa/Projects/shutoko-nightdrive/src/exhaust-flames.js`
+//! Kaynak: `shutoko-nightdrive@arsiv/son-hal-20261224:src/exhaust-flames.js`
 //! (`prepare`/`update`), geometri sabitleri `public/cars/r34/effects.json`
 //! (`flame` + `header.INTENSITY`; R35 paketinde alev ini'si yok — JS tarafı da
 //! `setupFlames`'i hiç çağırmıyor, bkz. `car-model.js:1260`, ölü yol).

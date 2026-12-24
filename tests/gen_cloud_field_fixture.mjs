@@ -1,7 +1,8 @@
 // JS referansından (shutoko-nightdrive/src/pure-clouds-v2.js, değiştirilmeden) PureCloudField fixture'ı üretir.
 //   node tests/gen_cloud_field_fixture.mjs > tests/fixtures/cloud_field.json
 // Her adımın params değeri 6 ondalığa yuvarlanır; hem JS hem Rust aynı JSON sayılarını kullanır.
-import { PureCloudField, FLOATS_PER_CLOUD } from "/Users/emrekavsa/Projects/shutoko-nightdrive/src/pure-clouds-v2.js";
+import { reference } from "../scripts/reference.mjs";
+const { PureCloudField, FLOATS_PER_CLOUD } = await reference("src/pure-clouds-v2.js");
 
 const r6 = (v) => Math.round(v * 1e6) / 1e6;
 const base = { clouds: 0.5, cloudsDensity: 0.2, humidity: 0.5, clear: 0.6, overcast: 0.1, fog: 0.05, sunDirY: 0.5,

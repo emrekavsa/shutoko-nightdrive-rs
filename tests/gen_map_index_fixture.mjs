@@ -1,7 +1,8 @@
 // node tests/gen_map_index_fixture.mjs > tests/fixtures/map_index.json  (referans: JS map-tile-index.js)
 import fs from "fs";
-import { buildTileIndex, nearbyTiles } from "/Users/emrekavsa/Projects/shutoko-nightdrive/src/map-tile-index.js";
-const m = JSON.parse(fs.readFileSync("/Users/emrekavsa/Projects/shutoko-nightdrive-rs/web/public/maps/srp-093/manifest.json", "utf8"));
+import { reference } from "../scripts/reference.mjs";
+const { buildTileIndex, nearbyTiles } = await reference("src/map-tile-index.js");
+const m = JSON.parse(fs.readFileSync(new URL("../web/public/maps/srp-093/manifest.json", import.meta.url), "utf8"));
 const ids = Object.keys(m.tiles); const tiles = ids.map((id) => ({ id, bounds: m.tiles[id].bounds }));
 const index = buildTileIndex(tiles);
 let s = 987654321; const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
