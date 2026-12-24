@@ -1,7 +1,6 @@
-import { chromium } from '/Users/emrekavsa/Projects/shutoko-nightdrive/node_modules/playwright/index.mjs';
+import { launchChrome } from './browser.mjs';
 const spawn = process.argv[2] || 'daishi_pa';
-const browser = await chromium.launch({ channel: 'chrome', headless: false,
-  args: ['--enable-unsafe-webgpu','--enable-gpu','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'] });
+const browser = await launchChrome();
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   page.on('pageerror', e => console.log('PAGEERROR', e.message.slice(0, 300)));

@@ -13,17 +13,9 @@
 //            BENCH_HEADED=1 gerçek pencereyle aç (headless Chrome'un GPU'su ~3,5x yavaş çıktı; güvenilir ölçüm için bunu kullan)
 // Çıktı:     outputs/bench/<etiket>.json + konsol tablosu.
 // Not: Aynı anda başka bir sekmede oyun açıksa GPU'yu paylaşırlar ve ölçüm bozulur; ölçerken kapat.
+// Kurulum:   npm --prefix scripts ci
+import { chromium } from 'playwright';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-let chromium;
-try { ({ chromium } = require('@playwright/test')); }
-catch {
-  // Rust projesinde Playwright yok; kardeş Three.js deposundaki kurulumu kullan.
-  const sibling = process.env.PLAYWRIGHT_FROM || `${process.env.HOME}/Projects/shutoko-nightdrive/node_modules/@playwright/test`;
-  ({ chromium } = require(sibling));
-}
 
 const label = process.argv[2] || 'run';
 const url = (process.env.BENCH_URL || 'http://127.0.0.1:8781/') + (process.env.BENCH_QUERY ? `?${process.env.BENCH_QUERY}` : '');

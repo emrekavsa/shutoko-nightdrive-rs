@@ -2,14 +2,15 @@
 // Run: `node tests/gen_windscreen_particles_fixture.mjs` (from the rs repo root).
 // Deterministic: fixed seeds, no wall-clock input.
 import fs from "fs";
-import {
+import { reference } from "../scripts/reference.mjs";
+const {
   WindscreenParticles,
   PARTICLE_LIFESPAN,
   PARTICLE_SCALE,
   MIN_WIPERS_SPEED,
   WINDSCREEN_PARTICLE_CAPACITY,
   noise2,
-} from "/Users/emrekavsa/Projects/shutoko-nightdrive/src/windscreen-particles.js";
+} = await reference("src/windscreen-particles.js");
 
 const pane = (extra = {}) => ({
   enabled: true, dirX: [1, 0, 0], dirY: [0, 1, 0], normal: [0, 0, 1],

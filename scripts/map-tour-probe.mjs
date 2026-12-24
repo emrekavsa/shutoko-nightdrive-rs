@@ -1,14 +1,13 @@
-import { chromium } from '/Users/emrekavsa/Projects/shutoko-nightdrive/node_modules/playwright/index.mjs';
+import { launchChrome } from './browser.mjs';
 import fs from 'node:fs';
-fs.mkdirSync('/Users/emrekavsa/Projects/shutoko-nightdrive-rs/outputs/bench/faz2-tour-1212', { recursive: true });
-const OUT = '/Users/emrekavsa/Projects/shutoko-nightdrive-rs/outputs/bench/faz2-tour-1212';
+const OUT = new URL('../outputs/bench/faz2-tour-1212', import.meta.url).pathname;
+fs.mkdirSync(OUT, { recursive: true });
 const stops = [
   { name: 'tunnel', route: true },   // manifest override: shibaura_pa -> tünel girişi
   { name: 'heiwajima', spawn: 'heiwajima_pa_n' },
   { name: 'daishi', spawn: 'daishi_pa' },
 ];
-const browser = await chromium.launch({ channel: 'chrome', headless: false,
-  args: ['--enable-unsafe-webgpu','--enable-gpu','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'] });
+const browser = await launchChrome();
 try {
   for (const s of stops) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 810 }, deviceScaleFactor: 2 });

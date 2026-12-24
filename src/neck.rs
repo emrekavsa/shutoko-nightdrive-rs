@@ -1,6 +1,6 @@
 use glam::{Mat3, Quat, Vec3};
 
-/// Exact 1-to-1 port of `/Users/emrekavsa/Projects/shutoko-nightdrive/src/neck-basic.js`
+/// Exact 1-to-1 port of `shutoko-nightdrive@arsiv/son-hal-20261224:src/neck-basic.js`
 /// + `src/neck-preset.js` (CSP BASIC Neck FX / BLOOB Standard preset).
 /// Steering yaw is intentionally disabled (`ALIGN_STEERING = 0.0`, rule S029).
 

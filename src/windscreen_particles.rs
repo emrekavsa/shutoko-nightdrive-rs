@@ -1,6 +1,6 @@
 //! CPU port of `src/windscreen-particles.js` (CSP `pfxWindscreen` particle sim).
 //!
-//! Source of truth: `/Users/emrekavsa/Projects/shutoko-nightdrive/src/windscreen-particles.js`
+//! Source of truth: `shutoko-nightdrive@arsiv/son-hal-20261224:src/windscreen-particles.js`
 //! (itself a port of `pfxWindscreen_cs_emit/simulate.fx`; DXBC authoritative).
 //!
 //! Scope / boundaries (read before changing the feed path):

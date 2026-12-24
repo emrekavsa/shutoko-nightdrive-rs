@@ -1,6 +1,7 @@
 // JS GamepadControls referansından sahte pad dizisi → çıktı fixture'ı.
 import fs from "fs";
-import { GamepadControls } from "/Users/emrekavsa/Projects/shutoko-nightdrive/src/gamepad.js";
+import { reference } from "../scripts/reference.mjs";
+const { GamepadControls } = await reference("src/gamepad.js");
 let seed = 12345; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
 const steps = [];
 let current = null; Object.defineProperty(globalThis, "navigator", { value: { getGamepads: () => [current] }, configurable: true });

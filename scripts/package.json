@@ -1,0 +1,14 @@
+{
+  "name": "shutoko-nightdrive-rs-scripts",
+  "private": true,
+  "type": "module",
+  "description": "Ölçüm betikleri ve test fixture üreticileri. web/ paketinden ayrıdır, yayına girmez.",
+  "scripts": {
+    "reference": "node fetch-reference.mjs"
+  },
+  "devDependencies": {
+    "pako": "3.0.3",
+    "playwright": "1.64.1",
+    "three": "0.187.0"
+  }
+}

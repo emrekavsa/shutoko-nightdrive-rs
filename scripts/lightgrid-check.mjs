@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-const refL = await import('/Users/emrekavsa/Projects/shutoko-nightdrive/src/webgpu/light-pages.js');
-const venL = await import('/Users/emrekavsa/Projects/shutoko-nightdrive-rs/web/vendor/src/light-pages.js');
-const man = JSON.parse(fs.readFileSync('/Users/emrekavsa/Projects/shutoko-nightdrive-rs/web/public/maps/srp-093/manifest.json', 'utf8'));
+import { reference } from './reference.mjs';
+const refL = await reference('src/webgpu/light-pages.js');
+const venL = await import('../web/vendor/src/light-pages.js');
+const man = JSON.parse(fs.readFileSync(new URL('../web/public/maps/srp-093/manifest.json', import.meta.url), 'utf8'));
 const lights = man.lights ?? man.Lights ?? [];
 console.log('lights:', lights.length);
 const a = refL.buildWebGpuLightGrid(lights), b = venL.buildWebGpuLightGrid(lights);

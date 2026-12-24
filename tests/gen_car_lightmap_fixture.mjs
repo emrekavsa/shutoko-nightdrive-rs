@@ -1,5 +1,6 @@
 // node tests/gen_car_lightmap_fixture.mjs > tests/fixtures/car_lightmap.json  (JS referansı, değiştirilmeden)
-import { CarLightmap } from "/Users/emrekavsa/Projects/shutoko-nightdrive/src/car-lightmap.js";
+import { reference } from "../scripts/reference.mjs";
+const { CarLightmap } = await reference("src/car-lightmap.js");
 const r6 = (v) => Math.round(v * 1e6) / 1e6;
 const mk = (i, f) => { const t = i / 600; return f(t, i); };
 const scen = {

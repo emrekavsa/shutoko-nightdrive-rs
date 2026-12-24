@@ -1,9 +1,9 @@
 // node tests/gen_meshopt_fixture.mjs > tests/fixtures/meshopt.json
 // Gerçek varlıklar (glb bufferView'ları + harita karoları) üretim (wasm) çözücüsüyle çözülür; FNV-1a 64 özetleri saklanır.
 import fs from "fs"; import path from "path"; import zlib from "zlib";
-import { MeshoptDecoder } from "/Users/emrekavsa/Projects/shutoko-nightdrive-rs/web/node_modules/meshoptimizer/meshopt_decoder.module.js";
+import { MeshoptDecoder } from "../web/node_modules/meshoptimizer/meshopt_decoder.module.js";
 await MeshoptDecoder.ready;
-const root = "/Users/emrekavsa/Projects/shutoko-nightdrive-rs/web/public/";
+const root = new URL("../web/public/", import.meta.url).pathname;
 const fnv = (b) => { let h = 0xcbf29ce484222325n; for (const x of b) { h ^= BigInt(x); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; } return h.toString(16); };
 const out = { glb: [], tiles: [] };
 const glbs = []; const walk = (d) => { for (const f of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, f.name); if (f.isDirectory()) walk(p); else if (/\.glb$/.test(f.name)) glbs.push(p); } };

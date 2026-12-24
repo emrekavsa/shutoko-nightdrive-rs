@@ -1,4 +1,4 @@
-import {chromium} from '/Users/emrekavsa/Projects/shutoko-nightdrive/node_modules/playwright/index.mjs';
+import {chromium} from '../../../scripts/node_modules/playwright/index.mjs';
 const browser=await chromium.launch({channel:'chrome',headless:false,args:['--enable-unsafe-webgpu','--enable-gpu','--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']});
 try{
 const page=await browser.newPage({viewport:{width:1440,height:810},deviceScaleFactor:2});
