@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Interfaces from rustyAC, same pinned revision.
 pub(crate) mod gamepad_force;
+pub(crate) mod pad_steer;
 pub mod keyboard;
 pub mod ini;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

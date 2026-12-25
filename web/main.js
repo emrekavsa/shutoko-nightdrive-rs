@@ -65,7 +65,7 @@ async function loadSkyTextures(engine) {
 }
 import { cspLightPollution } from "./vendor/src/pure-runtime.js";
 import { FmodAudio } from "./vendor/src/fmod-audio.js";
-import { DEFAULT_GAMEPAD_TUNING, mountGamepadTuning, shapeGamepadSteering } from "./vendor/src/gamepad-tuning.js";
+import { mountGamepadTuning, shapeGamepadSteering } from "./vendor/src/gamepad-tuning.js";
 import { createGamepadMenuController } from "./vendor/src/ui/gamepad-menu.js";
 import { CabinAudio } from "./vendor/src/wiper-audio.js";
 import { ContactAudio } from "./vendor/src/road-audio.js";
@@ -1417,16 +1417,8 @@ async function main() {
   // Real R35 FMOD engine/turbo/shift/rain audio + procedural CabinAudio (wiper/rain-on-roof)
   const fmod = new FmodAudio();
   const gamepad = new GamepadControls();
-  // Emre kararı (2026-12-12): Rust varsayılan gamepad+müzik ayarı = kendi JS ayarı.
-  // Vendor dosyası referansla birebir tutulur; Rust varsayılanı burada tohumlanır
-  // (kayıt yoksa yazılır, kullanıcı değişikliği ezilmez).
-  const RUST_DEFAULT_GAMEPAD_TUNING = { steeringSpeed: .18, steeringFilter: .7,
-    speedSensitivity: .13, steeringGamma: 1, steeringDeadzone: .07, returnSpeed: .6,
-    raceForce: 1, raceDamping: .988, feedbackGain: 1, feedbackSame: .5,
-    feedbackOpposite: 1, feedbackGamma: 1 };
+  // Emre kararı (2026-12-12): varsayılan müzik ayarı "auto" (kayıt yoksa yazılır). Gamepad varsayılanı gamepad-tuning.js'te.
   try {
-    if (localStorage.getItem("nightdrive-gamepad-force") == null)
-      localStorage.setItem("nightdrive-gamepad-force", JSON.stringify(RUST_DEFAULT_GAMEPAD_TUNING));
     if (localStorage.getItem("nightdrive-device-music") == null)
       localStorage.setItem("nightdrive-device-music", "auto");
   } catch {}
