@@ -3,6 +3,7 @@
 use crate::input::{
     gamepad_force::{GamepadForce, RaceTuning},
     keyboard::{KeyboardCarControl, Keys, NoMouse},
+    pad_steer::{PadRates, PadSteer},
     CarProbe, Extra,
 };
 use rustyac_physics::{
@@ -96,7 +97,7 @@ struct Driving {
     car: Option<VanillaCar<ScriptedDevice>>,
     keyboard: KeyboardCarControl,
     /// Kolun kendi direksiyon modeli: klavyeyle hiçbir alanı ve durumu paylaşmaz.
-    pad_steer: KeyboardCarControl,
+    pad_steer: PadSteer,
     pad_was_steering: bool,
     gamepad_force: GamepadForce,
     race_tuning: RaceTuning,
@@ -133,7 +134,7 @@ impl Default for Driving {
         Self {
             car: None,
             keyboard: keyboard(),
-            pad_steer: KeyboardCarControl::defaults(),
+            pad_steer: PadSteer::default(),
             pad_was_steering: false,
             gamepad_force: GamepadForce::default(),
             race_tuning: RaceTuning::default(),
@@ -325,7 +326,7 @@ pub fn drive_init(heading: f32) -> i32 {
         s.keyboard = keyboard_from_bytes(&s.controls_file)?;
         s.keyboard.line = s.ai_spline.clone();
         s.gamepad_force = GamepadForce::default();
-        s.pad_steer = KeyboardCarControl::defaults();
+        s.pad_steer = PadSteer::default();
         s.pad_was_steering = false;
         s.compound = 0;
         s.shift_recovery = 0.0;
@@ -525,17 +526,19 @@ fn step(mask: u32, gear_pulse: i32, gamepad: Option<([f32; 3], [f32; 3])>) {
         if let Some(([steer, throttle, brake], tuning)) = gamepad {
             if use_pad_steering {
                 if race_tuning.reversal_speed >= 2.5 {
-                    // Klavye direksiyon modeli, analog hedefle ve klavyeden tamamen ayrı durumla.
+                    // Kendi yumuşak modeli; durumu klavyeden tamamen ayrı.
                     if !was_pad {
-                        pad_steer.int_steer = c.car.controls.steer;
+                        *pad_steer = PadSteer::resume(c.car.controls.steer);
                     }
-                    pad_steer.steer_speed = tuning[0] * 5.5;
-                    pad_steer.steer_opposite_direction_factor = tuning[1].max(0.1) * (2.0 / 0.7);
-                    pad_steer.steer_reset_factor = 1.5 * race_tuning.return_speed;
-                    pad_steer.speed_sensitivity = tuning[2] * 10.0;
-                    let v = input.speed * pad_steer.speed_sensitivity;
+                    let turn = tuning[0] * 5.5;
+                    let rates = PadRates {
+                        turn,
+                        centre: turn * 1.5 * race_tuning.return_speed,
+                        reverse: turn * tuning[1].max(0.1) * (2.0 / 0.7),
+                    };
+                    let v = input.speed * tuning[2] * 10.0;
                     let cap = ((1.0 / (v.abs() * 0.5 + 1.0)) * 3.141_592_7).min(1.0);
-                    controls.steer = pad_steer.steering_movement(steer * cap, 0.003, v);
+                    controls.steer = pad_steer.step(steer, cap, 0.003, rates);
                 } else {
                     let steering_steps = keyboard.steering_steps(0.003, input.speed);
                     controls.steer = gamepad_force.steer(&c.car, steer, tuning, *race_tuning, steering_steps);
@@ -1296,6 +1299,31 @@ mod crash_tests {
                 .map(|v| v[0] * m.m[0][1] + v[1] * m.m[1][1] + v[2] * m.m[2][1] + m.m[3][1])
                 .fold(f32::INFINITY, f32::min)
         })
+    }
+    #[test]
+    fn pad_steering_carries_through_the_centre() {
+        flat_long();
+        drive_gamepad_race_tuning(0.77, 3.0, 1.0, 0.988, 1.0, 0.5, 1.0, 1.0, 0.8, 0.12, 0.88);
+        let step = |stick: f32| {
+            drive_step_gamepad(0, 0, stick, 0.6, 0.0, 0.18, 0.7, 0.13);
+            DRIVE.with(|s| {
+                let s = s.borrow();
+                let c = &s.car.as_ref().unwrap().car;
+                (c.controls.steer, c.speed * 3.6)
+            })
+        };
+        while step(0.0).1 < 80.0 {}
+        for _ in 0..400 { step(-0.5); }
+        let (left, kmh) = step(-0.5);
+        let mut steps = 0;
+        while step(0.5).0 < -left * 0.9 {
+            steps += 1;
+            assert!(steps < 1000);
+        }
+        println!("{kmh:.0} km/h: {left:.3} -> {:.3}, {:.2} s", -left * 0.9, steps as f32 * 0.003);
+        assert!(steps < 200, "{steps}");
+        let mut released = 0;
+        while step(0.0).0.abs() > 0.001 { released += 1; assert!(released < 300); }
     }
     #[test]
     fn roof_drop_keeps_original_body_collider_above_road() {

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Emre'nin ayarı (2026-12-25). Hem ilk açılış hem "Varsayılan" düğmesi bunu kullanır.
 export const DEFAULT_GAMEPAD_TUNING = Object.freeze({
-  steeringSpeed: .2,
+  steeringSpeed: .18,
   steeringFilter: .7,
-  speedSensitivity: .1,
+  speedSensitivity: .13,
   steeringGamma: 1, // klavye modelinde hız sınırı zaten küçük girişi daraltır; CSP Gamepad Force (?csp) için Controller Tweaks X360 varsayılanı 2
-  steeringDeadzone: 0,
-  returnSpeed: 1, // CSP'de yok: çubuk bırakılınca direksiyonun merkeze dönüş gücü (1 = varsayılan)
+  steeringDeadzone: .11,
+  returnSpeed: .77, // CSP'de yok: çubuk bırakılınca direksiyonun merkeze dönüş gücü (1 = varsayılan)
   raceForce: 1,
   raceDamping: .988,
   feedbackGain: 1,

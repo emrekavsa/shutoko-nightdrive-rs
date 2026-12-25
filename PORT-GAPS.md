@@ -15,9 +15,9 @@ Güven notu: "kodda karşılık yok" derken Rust kaynağında anahtar kelime ara
 - [x] Harita akışı, araç, sürücü, trafik yükleyicileri Rust'ta. JS referansla motor çağrı transkripti eşleşti (araç 515, sürücü 10, trafik 33 model + 579 batch + 259 doku hash'i).
 - [x] Gamepad yoklaması Rust'ta (`src/gamepad.rs`, 400 rastgele yoklama JS ile eşleşti).
 - [x] Rust varsayılan gamepad+müzik ayarı = Emre'nin JS ayarı (2026-12-12):
-  steeringSpeed .18, speedSensitivity .13, deadzone .07, returnSpeed .6 (diğerleri
-  JS varsayılanıyla aynı); müzik `auto`. Vendor dosyası referansla birebir,
-  tohumlama `web/main.js`'te (kayıt yoksa yazar, kullanıcı değişikliğini ezmez).
+  steeringSpeed .18, speedSensitivity .13, deadzone .11, returnSpeed .77 (2026-12-25'e
+  kadar .07 ve .6; diğerleri JS varsayılanıyla aynı); müzik `auto`. Gamepad varsayılanı artık
+  `gamepad-tuning.js`'te, "Varsayılan" düğmesi de aynı değerlere döner.
   Doğrulama: temiz profilde localStorage'a aynen yazılıyor, build ✓.
 - [x] Gamepad ≠ JS farkları kapatıldı (2026-12-12, satır-satır karşılaştırma):
   boşta kol artık klavyeyi kesmiyor (`pad.drive` null → klavye yolu; dokununca
